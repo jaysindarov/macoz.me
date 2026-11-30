@@ -11,7 +11,12 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done · **R:** risk · **X:** e
 
 ---
 
-## Phase 0 — Foundations (1–2 weeks)
+## Phase 0 — Foundations (1–2 weeks) — **in progress**
+
+> Scaffolded and committed 2026-11-30 (`9fb2901`). Code written on macOS and **not yet
+> compiled** — the MSVC toolchain cannot link there. First action on a Windows box or in
+> CI: `cargo check --workspace`, then fix what the compiler says. Everything still
+> unticked below needs Windows hardware, a designer, or money.
 
 Goal: a signed-ish, installable, do-nothing tray app that builds on CI, plus the
 design system. Nothing visual yet. This phase prevents 80% of later pain.
@@ -22,25 +27,26 @@ design system. Nothing visual yet. This phase prevents 80% of later pain.
       Win11 Home 24H2, Win11 Pro 24H2, Win11 22H2, and one 21H2 image for the
       no-Mica + classic-tray path. 21H2 is the one that catches capability-gating bugs
 - [ ] **Take a snapshot of every VM before Lumen ever touches the shell**
-- [ ] **`lumen-winapi::caps`** — the OS capability module (`knowledge.md` §17):
+- [x] **`lumen-winapi::caps`** — the OS capability module (`knowledge.md` §17):
       `RtlGetVersion` build detection, feature probing over version checks, `Caps` struct,
       `managed_device` policy detection. Built once at startup, immutable, queried everywhere.
       Nothing else in the codebase is allowed to check a Windows version
-- [ ] Lint/CI guard: fail the build on any `#[cfg]` or literal build-number check outside
+- [x] Lint/CI guard: fail the build on any `#[cfg]` or literal build-number check outside
       `lumen-winapi::caps`
-- [ ] `tokens.json` carries one material set with a `mica` → `acrylic` → `custom`
+- [x] `tokens.json` carries one material set with a `mica` → `acrylic` → `custom`
       resolution chain, picked from `caps` at startup
-- [ ] `git init`, Cargo workspace, crate skeletons per `knowledge.md` §4
-- [ ] `lumen-winapi` crate: the only `unsafe` crate; `#![forbid(unsafe_code)]` everywhere else
-- [ ] `lumen-core`: config (`config.toml` + serde + hot reload), logging (`tracing` to file),
-      error types, design-token loader
-- [ ] Named-pipe IPC: versioned message enum, server in `lumen-shell`, client helper
-- [ ] `lumen-shell`: tray icon, quit, autostart toggle, **panic hotkey Ctrl+Alt+Shift+L**
-- [ ] `restore.json` write-through module + `lumen-restore.exe` stub (safety rules §11)
-- [ ] GitHub Actions: `windows-latest`, build x64 + arm64 from one tree, clippy, fmt, tests
+- [x] `git init`, Cargo workspace, crate skeletons per `knowledge.md` §4
+- [x] `lumen-winapi` crate: the only `unsafe` crate; `#![forbid(unsafe_code)]` everywhere else
+- [x] `lumen-core`: config (`config.toml` + serde), logging (`tracing` to file), paths,
+      error types — *hot reload and the token loader land with the first surface*
+- [~] Named-pipe IPC: versioned message enum **defined** (`lumen_core::ipc`); server and
+      client transport land with the first surface in Phase 1
+- [x] `lumen-shell`: tray icon, quit, autostart toggle, **panic hotkey Ctrl+Alt+Shift+L**
+- [x] `restore.json` write-through module + `lumen-restore.exe` stub (safety rules §11)
+- [x] GitHub Actions: `windows-latest`, build x64 + arm64 from one tree, clippy, fmt, tests
 - [ ] Installer probes for WebView2 and chains the Evergreen bootstrapper if absent —
       preinstalled on Win11, but removable by users and enterprise images
-- [ ] `design/tokens.json`: colours (light/dark), radii, blur levels, type scale,
+- [x] `design/tokens.json`: colours (light/dark), radii, blur levels, type scale,
       spring constants, spacing grid — consumed by Rust *and* CSS
 - [ ] Figma pass on dock, menu bar, widget canvas, Launchpad — matched to
       `design/reference/` — exported to `design/`
