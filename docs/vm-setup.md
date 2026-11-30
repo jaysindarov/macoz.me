@@ -152,6 +152,26 @@ back with `exec` (`VerifiedAndReputablePolicyState` under
 
 ---
 
+## Building the Windows ARM64 ISO on the Mac (UUP dump)
+
+Microsoft's download page refuses automated access, so the ISO can be assembled locally
+from Microsoft's own update servers with the UUP dump converter. What was done and why it is
+safe enough to repeat:
+
+- The file list is requested from the uupdump.net API; every file URL points at
+  `tlu.dl.delivery.mp.microsoft.com` and carries a checksum.
+- The converter (`convert.sh`) is downloaded at a pinned git commit and checked against a
+  pinned SHA-256 before it runs. Read the package scripts before running them.
+- Tools: `brew install aria2 cabextract wimlib cdrtools hivex`.
+- The converter also demands `chntpw`, which Homebrew core does not carry. It is packaged
+  only in a personal third-party tap that depends on end-of-life OpenSSL 1.0, so
+  `scripts/vm/shims/chntpw` stands in for it. It supports exactly the converter's command
+  script (two REG_SZ values in the boot image's SOFTWARE hive), refuses anything else, and
+  re-reads what it wrote through `hivexget`, because the converter ignores its exit status.
+  Put `scripts/vm/shims` on PATH for the conversion run only.
+
+---
+
 ## What a VM cannot tell you
 
 Real touchpad gestures (Phase 5), GPU and refresh-rate behaviour (the dock renderer), true
