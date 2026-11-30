@@ -149,6 +149,26 @@ If you have a second screen, or can set scaling to 150%: check that the window c
 scaled behind our back. The dock does not exist yet, so there is nothing to misplace —
 this is a dry run of the DPI plumbing.
 
+## 4b. If the build dies on `serde`, `proc-macro2`, `quote`, `windows_x86_64_msvc`…
+
+Errors like `could not compile serde (build script)` on third-party crates are **not a
+Lumen bug** — those crates build before any Lumen code is touched. It means rustc cannot
+link, i.e. the toolchain is incomplete. Almost always one of:
+
+1. **C++ build tools not installed.** Build Tools are present but "Desktop development
+   with C++" was not ticked. Visual Studio Installer → Modify → tick it.
+2. **Windows SDK missing.** Same installer, same workload — make sure a Windows 11 SDK is
+   ticked on the right-hand side.
+3. **Installed during the session.** Open a *new* terminal; the old one has a stale PATH.
+4. **Git Bash.** Its Unix `link.exe` shadows the real one. Use PowerShell.
+
+`scripts\windows-check.ps1` now runs a preflight that names which one. To see the real
+message yourself, read the **first** error, not the list at the end:
+
+```powershell
+cargo build -p lumen-core 2>&1 | Select-Object -First 25
+```
+
 ## 5. If something goes wrong
 
 ```powershell
