@@ -1,0 +1,141 @@
+//! The installed-app inventory — `plan.md` Phase 1, `knowledge.md` §6.
+//!
+//! Everything comes from the shell namespace folder `shell:AppsFolder`, which is the one
+//! place that lists **both** classic Win32 programs and MSIX/UWP apps with the same
+//! interface. Enumerating Start-menu shortcuts instead misses every Store app; reading
+//! the registry's uninstall list finds things that are not launchable.
+//!
+//! An app's identity here is its AppUserModelID. That is also how it is launched
+//! (`shell:AppsFolder\<aumid>`), so the dock never needs to know whether a pinned item
+//! is a `.exe` or a package.
+
+use anyhow::{Context, Result};
+use windows::core::{HSTRING, PCWSTR};
+use windows::Win32::System::Com::{
+    CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::UI::Shell::{
+    BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName, ShellExecuteW,
+    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
+};
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+/// Shell namespace path of the folder that lists every launchable app.
+const APPS_FOLDER: &str = "shell:AppsFolder";
+
+/// One installed, launchable application.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AppEntry {
+    /// AppUserModelID — stable across updates, and what we launch and pin by.
+    pub aumid: String,
+    /// What the user calls it.
+    pub display_name: String,
+}
+
+/// COM apartment guard. COM is per-thread, so whichever thread enumerates apps must hold
+/// one of these for as long as it touches shell interfaces.
+pub struct ComApartment;
+
+impl ComApartment {
+    pub fn enter() -> Result<Self> {
+        // SAFETY: balanced by `CoUninitialize` in `Drop` on this same thread.
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if hr.is_err() {
+            anyhow::bail!("CoInitializeEx failed: {hr:?}");
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        // SAFETY: matches the `CoInitializeEx` in `enter`, same thread.
+        unsafe { CoUninitialize() };
+    }
+}
+
+/// Every launchable app on the machine, sorted by display name.
+///
+/// The caller must already be in a COM apartment (`ComApartment::enter`).
+pub fn list() -> Result<Vec<AppEntry>> {
+    let folder: IShellItem = unsafe {
+        SHCreateItemFromParsingName(&HSTRING::from(APPS_FOLDER), None)
+            .context("opening shell:AppsFolder")?
+    };
+
+    let items: IEnumShellItems = unsafe {
+        folder
+            .BindToHandler(None, &BHID_EnumItems)
+            .context("binding the app folder enumerator")?
+    };
+
+    let mut apps = Vec::new();
+    loop {
+        let mut batch: [Option<IShellItem>; 1] = [None];
+        let mut fetched = 0u32;
+        // SAFETY: `batch` is sized to match; `fetched` says how much was written.
+        let hr = unsafe { items.Next(&mut batch, Some(&mut fetched)) };
+        if hr.is_err() || fetched == 0 {
+            break;
+        }
+        let Some(item) = batch[0].take() else { break };
+
+        if let Some(entry) = describe(&item) {
+            apps.push(entry);
+        }
+    }
+
+    apps.sort();
+    apps.dedup();
+    Ok(apps)
+}
+
+fn describe(item: &IShellItem) -> Option<AppEntry> {
+    let display_name = display_name_raw(item, SIGDN_NORMALDISPLAY)?;
+    // Comes back as `shell:AppsFolder\<aumid>`; we want the id itself.
+    let parsing = display_name_raw(item, SIGDN_DESKTOPABSOLUTEPARSING)?;
+    let aumid = parsing
+        .rsplit_once('\\')
+        .map(|(_, id)| id.to_string())
+        .unwrap_or(parsing);
+
+    if aumid.is_empty() || display_name.is_empty() {
+        return None;
+    }
+    Some(AppEntry {
+        aumid,
+        display_name,
+    })
+}
+
+fn display_name_raw(item: &IShellItem, kind: windows::Win32::UI::Shell::SIGDN) -> Option<String> {
+    // SAFETY: the shell allocates the string; we free it with `CoTaskMemFree`, as the
+    // contract requires, on every path.
+    unsafe {
+        let pwstr = item.GetDisplayName(kind).ok()?;
+        let text = pwstr.to_string().ok();
+        CoTaskMemFree(Some(pwstr.0 as *const core::ffi::c_void));
+        text
+    }
+}
+
+/// Launch an app by its AppUserModelID. Works for Win32 and packaged apps alike.
+pub fn launch(aumid: &str) -> Result<()> {
+    let target = HSTRING::from(format!("{APPS_FOLDER}\\{aumid}"));
+    // SAFETY: both strings outlive the call; a failure is reported via the return value.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR::null(),
+            PCWSTR(target.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecuteW returns a fake HINSTANCE; <= 32 means failure.
+    if result.0 as isize <= 32 {
+        anyhow::bail!("ShellExecuteW refused to launch {aumid}");
+    }
+    Ok(())
+}

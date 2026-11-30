@@ -9,8 +9,20 @@ built as native shell surfaces rather than a theme pack.
 
 ## Status
 
-**Phase 0 — foundations.** The workspace, the capability gate, config, logging, the
-restore ledger, the tray host and CI exist. No visible surface does anything yet.
+**Phase 1 — the dock, shell side.** Phase 0 (workspace, capability gate, config, logging,
+restore ledger, tray host, CI) is done. Phase 1's background services are in:
+
+- taskbar coexistence — auto-hide via `SHAppBarMessage`, recorded and reversible, with an
+  **Explorer-restart watchdog** on `TaskbarCreated` that puts the tray icon, the shell
+  hook and the taskbar state back
+- the **window registry** — seeded by `EnumWindows`, kept current by shell hooks, with
+  DWM-cloaked ghost windows filtered out
+- the **app inventory** — `shell:AppsFolder`, so Win32 and MSIX apps enumerate and launch
+  through one AppUserModelID
+- `lumen-shell --dump` — prints capabilities, taskbar state, open windows and installed
+  apps, changes nothing, exits
+
+No pixels yet: the dock renderer is next, and it wants a screen.
 
 Verified from macOS against both Windows targets: `cargo check`, `cargo clippy
 -D warnings` and `cargo fmt --check` are clean for `x86_64-pc-windows-msvc` and
@@ -57,9 +69,15 @@ cargo test -p lumen-core
 
 `lumen-core` is platform-independent on purpose, so its tests run anywhere.
 
-`lumen-shell` puts an icon in the notification area. Right-click it for About, "Restore
-Windows shell and quit", and Quit. **Ctrl+Alt+Shift+L is the panic hotkey**: it restores
-the Windows shell and exits, from anywhere, always.
+Start with the read-only diagnostic, which touches nothing:
+
+```powershell
+cargo run -p lumen-shell -- --dump
+```
+
+Then the real thing. `lumen-shell` puts an icon in the notification area; right-click it
+for About, "Restore Windows shell and quit", and Quit. **Ctrl+Alt+Shift+L is the panic
+hotkey**: it restores the Windows shell and exits, from anywhere, always.
 
 ## Layout
 
@@ -67,7 +85,7 @@ the Windows shell and exits, from anywhere, always.
 |---|---|---|
 | `lumen-winapi` | **the only crate allowed to use `unsafe`** — Win32/COM/WinRT wrapped safely | 0 |
 | `lumen-core` | config, paths, logging, restore ledger, IPC schema | 0 |
-| `lumen-shell` | background process: capability gate, tray, hotkeys, later the window registry | 0 |
+| `lumen-shell` | background process: capability gate, tray, hotkeys, taskbar, window registry, app inventory | 0–1 |
 | `lumen-restore` | standalone revert tool, works when nothing else does | 0 |
 | `lumen-dock` | the Dock | 1 |
 | `lumen-menubar` | menu bar + mirrored status items | 2 |

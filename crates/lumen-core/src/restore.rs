@@ -83,6 +83,19 @@ impl RestoreLedger {
         }
     }
 
+    /// Drop a change once it has actually been reverted. Keeping it would make
+    /// `lumen-restore` try to undo something that is already undone.
+    pub fn forget(&mut self, id: &str) -> Result<()> {
+        if self.changes.remove(id).is_some() {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Change> {
+        self.changes.get(id)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.changes.is_empty()
     }

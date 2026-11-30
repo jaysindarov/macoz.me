@@ -1,22 +1,31 @@
 //! `lumen-shell` — the background process that owns global state.
 //!
-//! Phase 0 scope: capability gate, config, logging, the restore ledger, a tray icon and
-//! the panic hotkey. Phases 1+ add the window registry, app inventory, shell hooks,
-//! virtual desktops, IPC and surface supervision (`plan.md`).
+//! Phase 0: capability gate, config, logging, restore ledger, tray, panic hotkey.
+//! Phase 1 (here): taskbar coexistence with an Explorer-restart watchdog, the window
+//! registry, and the app inventory. The dock renderer is a separate process that will
+//! consume these over IPC.
 //!
-//! Built as a console binary for now so Phase 0 debugging is easy; it becomes
-//! `#![windows_subsystem = "windows"]` the moment the dock ships.
+//! Built as a console binary while Phase 1 is in progress so `--dump` is readable; it
+//! becomes `#![windows_subsystem = "windows"]` when the dock ships.
 
 #![forbid(unsafe_code)]
 
+mod window_registry;
+
 use anyhow::Result;
+use lumen_core::restore::Change;
 use lumen_core::{logging, paths, Config, RestoreLedger, APP_NAME, VERSION};
 use lumen_winapi::caps::MIN_SUPPORTED_BUILD;
-use lumen_winapi::tray::{drain_events, pump_one, HostWindow, TrayEvent, TrayIcon};
-use lumen_winapi::{dialog, hotkey, Caps};
-use tracing::{error, info, warn};
+use lumen_winapi::tray::{drain_events, pump_one, HostEvent, HostWindow, TrayIcon};
+use lumen_winapi::window_list::ShellEvent;
+use lumen_winapi::{apps, dialog, hotkey, taskbar, window_list, Caps};
+use tracing::{debug, error, info, warn};
+
+use crate::window_registry::WindowRegistry;
 
 const WINDOW_CLASS: &str = "LumenShellHost";
+/// Ledger id for the taskbar's original auto-hide state.
+const LEDGER_TASKBAR: &str = "taskbar.autohide";
 
 fn main() -> Result<()> {
     let _log_guard = logging::init("shell")?;
@@ -35,6 +44,10 @@ fn main() -> Result<()> {
         std::process::exit(1);
     }
 
+    if std::env::args().any(|arg| arg == "--dump") {
+        return dump(&caps);
+    }
+
     if caps.managed_device {
         warn!("managed device: Group Policy may refuse notification access or startup tasks");
     }
@@ -45,24 +58,43 @@ fn main() -> Result<()> {
     let config = Config::load_or_create()?;
     info!(config_file = %paths::config_file()?.display(), "config loaded");
 
-    let ledger = RestoreLedger::load()?;
+    let mut ledger = RestoreLedger::load()?;
     info!(
         recorded_changes = ledger.changes.len(),
         "restore ledger loaded"
     );
 
     let host = HostWindow::create(WINDOW_CLASS)?;
-    let _tray = TrayIcon::add(&host, &format!("{APP_NAME} {VERSION}"))?;
+    let tray = TrayIcon::add(&host, &format!("{APP_NAME} {VERSION}"))?;
 
-    if let Err(err) = hotkey::register_panic(&host) {
+    match hotkey::register_panic(&host) {
+        Ok(()) => info!("panic hotkey registered: Ctrl+Alt+Shift+L"),
         // Not fatal, but the user loses their escape hatch — say so loudly.
-        warn!(error = %err, "panic hotkey unavailable");
-    } else {
-        info!("panic hotkey registered: Ctrl+Alt+Shift+L");
+        Err(err) => warn!(error = %err, "panic hotkey unavailable"),
     }
 
-    info!(dock_enabled = config.dock.enabled, "shell ready");
-    run_message_loop(&caps);
+    // Shell events before the taskbar is touched: if anything below fails, we have not
+    // changed the user's system yet.
+    let shell_hook = window_list::subscribe_to_shell_events(&host)?;
+    let taskbar_created = taskbar::taskbar_created_message();
+    lumen_winapi::tray::watch_messages(shell_hook, taskbar_created);
+
+    let mut registry = WindowRegistry::seed();
+    info!(windows = registry.len(), "window registry ready");
+
+    if config.dock.enabled {
+        apply_taskbar_autohide(&mut ledger)?;
+    }
+
+    info!("shell ready");
+    run_message_loop(
+        &caps,
+        &tray,
+        &host,
+        &mut registry,
+        config.dock.enabled,
+        &mut ledger,
+    );
 
     hotkey::unregister_panic(&host);
     restore_windows_state()?;
@@ -70,24 +102,69 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn run_message_loop(caps: &Caps) {
+/// Auto-hide the Windows taskbar, recording the user's original state **first** so it
+/// survives a crash between the two (`knowledge.md` §11.2).
+fn apply_taskbar_autohide(ledger: &mut RestoreLedger) -> Result<()> {
+    let previous = taskbar::state();
+    ledger.record(
+        LEDGER_TASKBAR,
+        Change::TaskbarAutoHide {
+            previous: previous.autohide,
+        },
+    )?;
+
+    match taskbar::hide() {
+        Ok(_) => {
+            info!(was_autohide = previous.autohide, "taskbar set to auto-hide");
+            Ok(())
+        }
+        Err(err) => {
+            // Nothing changed, so do not leave a restore entry claiming otherwise.
+            warn!(error = %err, "could not auto-hide the taskbar");
+            ledger.forget(LEDGER_TASKBAR)?;
+            Ok(())
+        }
+    }
+}
+
+fn run_message_loop(
+    caps: &Caps,
+    tray: &TrayIcon,
+    host: &HostWindow,
+    registry: &mut WindowRegistry,
+    dock_enabled: bool,
+    ledger: &mut RestoreLedger,
+) {
     while pump_one() {
         for event in drain_events() {
             match event {
-                TrayEvent::About => {
+                HostEvent::ShellHook { code, handle } => {
+                    let change = registry.apply(ShellEvent::decode(code, handle));
+                    debug!(?change, windows = registry.len(), "window registry updated");
+                }
+                HostEvent::TaskbarCreated => {
+                    on_explorer_restart(tray, host, registry, dock_enabled, ledger);
+                }
+                HostEvent::About => {
                     dialog::info(
                         &format!("{APP_NAME} {VERSION}"),
                         &format!(
-                            "{APP_NAME} {VERSION}\n\n{}\n\nPanic hotkey: Ctrl+Alt+Shift+L",
-                            caps.summary()
+                            "{APP_NAME} {VERSION}\n\n{}\n\nOpen windows: {}\nFocused: {}\n\n\
+                             Panic hotkey: Ctrl+Alt+Shift+L",
+                            caps.summary(),
+                            registry.len(),
+                            registry
+                                .focused()
+                                .map(|w| w.title.as_str())
+                                .unwrap_or("desktop")
                         ),
                     );
                 }
-                TrayEvent::Quit => {
+                HostEvent::Quit => {
                     info!("quit requested from the tray");
                     return;
                 }
-                TrayEvent::RestoreAndQuit => {
+                HostEvent::RestoreAndQuit => {
                     info!("restore-and-quit requested");
                     if let Err(err) = restore_windows_state() {
                         error!(error = %err, "restore failed");
@@ -99,19 +176,109 @@ fn run_message_loop(caps: &Caps) {
     }
 }
 
-/// Put every system change back. Phase 0 changes nothing, so this only reports — but the
-/// call site exists from day one so no later phase can forget it.
+/// Explorer restarting throws away our tray icon, our shell-hook registration and every
+/// taskbar tweak, and tells us only through `TaskbarCreated`. Put it all back.
+fn on_explorer_restart(
+    tray: &TrayIcon,
+    host: &HostWindow,
+    registry: &mut WindowRegistry,
+    dock_enabled: bool,
+    ledger: &mut RestoreLedger,
+) {
+    warn!("Explorer restarted; re-applying shell state");
+
+    if let Err(err) = tray.refresh() {
+        error!(error = %err, "could not restore the tray icon");
+    }
+    match window_list::subscribe_to_shell_events(host) {
+        Ok(_) => registry.resync(),
+        Err(err) => error!(error = %err, "could not re-subscribe to shell events"),
+    }
+    if dock_enabled {
+        // The original state is already recorded; re-applying must not overwrite it,
+        // which `record` guarantees by keeping the first value for an id.
+        if let Err(err) = apply_taskbar_autohide(ledger) {
+            error!(error = %err, "could not re-apply taskbar auto-hide");
+        }
+    }
+}
+
+/// Put every system change back. Safe to call twice.
 fn restore_windows_state() -> Result<()> {
-    let ledger = RestoreLedger::load()?;
+    let mut ledger = RestoreLedger::load()?;
     if ledger.is_empty() {
         info!("no system changes to restore");
         return Ok(());
     }
-    // TODO(Phase 1): replay `Change::TaskbarAutoHide` and `Change::RegistryValue`.
-    warn!(
-        changes = ledger.changes.len(),
-        "restore not implemented yet for these changes; run lumen-restore.exe"
+
+    if let Some(Change::TaskbarAutoHide { previous }) = ledger.get(LEDGER_TASKBAR).cloned() {
+        let target = taskbar::TaskbarState {
+            autohide: previous,
+            always_on_top: true,
+        };
+        match taskbar::restore(target) {
+            Ok(()) => {
+                info!(autohide = previous, "taskbar restored");
+                ledger.forget(LEDGER_TASKBAR)?;
+            }
+            Err(err) => error!(error = %err, "could not restore the taskbar"),
+        }
+    }
+
+    if !ledger.is_empty() {
+        warn!(
+            changes = ledger.changes.len(),
+            "some changes are not revertible by this build yet; run lumen-restore.exe"
+        );
+    }
+    Ok(())
+}
+
+/// `--dump`: print what Lumen can see, change nothing, exit. The first thing to run on a
+/// new Windows machine, and the fastest way to tell a capability problem from a bug.
+fn dump(caps: &Caps) -> Result<()> {
+    println!("{APP_NAME} {VERSION}");
+    println!("{}\n", caps.summary());
+
+    let state = taskbar::state();
+    println!(
+        "taskbar: present={} autohide={} always_on_top={}\n",
+        taskbar::exists(),
+        state.autohide,
+        state.always_on_top
     );
+
+    // Go through the registry rather than the raw list, so `--dump` exercises the same
+    // filtering the dock will see.
+    let registry = WindowRegistry::seed();
+    if registry.is_empty() {
+        println!("open windows: none");
+    } else {
+        println!("open windows: {}", registry.len());
+    }
+    for window in registry.windows().take(40) {
+        let exe = window
+            .executable
+            .as_deref()
+            .and_then(|p| p.rsplit('\\').next())
+            .unwrap_or("<unreadable>");
+        let state = if window.minimized {
+            "minimized"
+        } else {
+            "visible"
+        };
+        println!("  [{exe}] {state}: {}", window.title);
+    }
+
+    let _com = apps::ComApartment::enter()?;
+    let installed = apps::list()?;
+    println!("\ninstalled apps: {}", installed.len());
+    for app in installed.iter().take(40) {
+        println!("  {} — {}", app.display_name, app.aumid);
+    }
+    if installed.len() > 40 {
+        println!("  … and {} more", installed.len() - 40);
+    }
     Ok(())
 }
 

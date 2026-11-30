@@ -4,7 +4,7 @@
 //! Windows shell and quit" (`knowledge.md` §11), and so later phases have a host window
 //! for hotkeys, shell-hook messages and `TaskbarCreated` handling.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 
 use anyhow::{bail, Result};
@@ -31,28 +31,46 @@ const MENU_QUIT: usize = 1;
 const MENU_RESTORE_AND_QUIT: usize = 2;
 const MENU_ABOUT: usize = 3;
 
-/// Something the user did. Drained by the caller after each message pump turn.
+/// Something that happened to the host window: a user action, or a message Windows sent
+/// us. Drained by the caller after each message pump turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TrayEvent {
+pub enum HostEvent {
     /// Quit normally (shell state is restored either way).
     Quit,
     /// Panic hotkey or "restore and quit": get the user's desktop back, now.
     RestoreAndQuit,
     /// Show the about/diagnostics dialog.
     About,
+    /// A shell hook notification: a window was created, destroyed or activated.
+    /// Decode with `window_list::ShellEvent::decode`.
+    ShellHook { code: u32, handle: isize },
+    /// Explorer restarted. Every tray icon and taskbar tweak we made is gone, and the
+    /// shell hook registration is gone with them — re-apply everything.
+    TaskbarCreated,
 }
 
 thread_local! {
-    static EVENTS: RefCell<Vec<TrayEvent>> = const { RefCell::new(Vec::new()) };
+    static EVENTS: RefCell<Vec<HostEvent>> = const { RefCell::new(Vec::new()) };
+    /// Message ids Windows hands out at runtime, so the window procedure can recognise
+    /// them. `(shell hook, TaskbarCreated)`; 0 means "not watching".
+    static DYNAMIC_MESSAGES: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
 }
 
-fn push(event: TrayEvent) {
+fn push(event: HostEvent) {
     EVENTS.with(|e| e.borrow_mut().push(event));
 }
 
 /// Take everything queued since the last call.
-pub fn drain_events() -> Vec<TrayEvent> {
+pub fn drain_events() -> Vec<HostEvent> {
     EVENTS.with(|e| std::mem::take(&mut *e.borrow_mut()))
+}
+
+/// Tell the window procedure which runtime-registered messages to report.
+///
+/// Must be called on the thread that owns the host window, from the same thread that
+/// pumps messages.
+pub fn watch_messages(shell_hook: u32, taskbar_created: u32) {
+    DYNAMIC_MESSAGES.with(|m| m.set((shell_hook, taskbar_created)));
 }
 
 /// The hidden window that owns our hotkeys and the tray icon.
@@ -139,6 +157,16 @@ impl TrayIcon {
         }
         Ok(Self { data })
     }
+
+    /// Re-add the icon after Explorer restarted. Windows throws every tray icon away
+    /// when it does, and never tells the app except through `TaskbarCreated`.
+    pub fn refresh(&self) -> Result<()> {
+        // SAFETY: `self.data` is still the fully initialised structure from `add`.
+        if unsafe { Shell_NotifyIconW(NIM_ADD, &self.data) } == 0 {
+            bail!("Shell_NotifyIconW(NIM_ADD) failed while restoring the tray icon");
+        }
+        Ok(())
+    }
 }
 
 impl Drop for TrayIcon {
@@ -168,6 +196,20 @@ pub fn pump_one() -> bool {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // Runtime-registered message ids are not constants, so they cannot be match arms.
+    let (shell_hook, taskbar_created) = DYNAMIC_MESSAGES.with(|m| m.get());
+    if msg != 0 && msg == shell_hook {
+        push(HostEvent::ShellHook {
+            code: wparam as u32,
+            handle: lparam,
+        });
+        return 0;
+    }
+    if msg != 0 && msg == taskbar_created {
+        push(HostEvent::TaskbarCreated);
+        return 0;
+    }
+
     match msg {
         WM_TRAY => {
             if lparam as u32 == WM_RBUTTONUP {
@@ -177,7 +219,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_HOTKEY => {
             if wparam as i32 == HOTKEY_PANIC {
-                push(TrayEvent::RestoreAndQuit);
+                push(HostEvent::RestoreAndQuit);
             }
             0
         }
@@ -220,9 +262,9 @@ unsafe fn show_menu(hwnd: HWND) {
     DestroyMenu(menu);
 
     match cmd as usize {
-        MENU_QUIT => push(TrayEvent::Quit),
-        MENU_RESTORE_AND_QUIT => push(TrayEvent::RestoreAndQuit),
-        MENU_ABOUT => push(TrayEvent::About),
+        MENU_QUIT => push(HostEvent::Quit),
+        MENU_RESTORE_AND_QUIT => push(HostEvent::RestoreAndQuit),
+        MENU_ABOUT => push(HostEvent::About),
         _ => {}
     }
 }

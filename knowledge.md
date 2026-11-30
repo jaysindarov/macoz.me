@@ -375,6 +375,8 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 | 15 | 2026-11-30 | Runtime capability gating only — no compile-time OS branching | one binary, one test surface, no "Windows 10 edition" to maintain |
 | 16 | 2026-11-30 | Missing capability = feature removed from the UI, not greyed out | 21H2 must feel complete, not crippled |
 | 17 | 2026-11-30 | Installer probes WebView2 and chains the bootstrapper if absent | preinstalled on Win11 but removable by users/enterprise; every Tauri surface depends on it |
+| 18 | 2026-11-30 | Both `windows-sys` and `windows` crates, deliberately | `windows-sys` gives raw, stable signatures for plain Win32 (windows, messages, the tray) with no generics to guess at; the `windows` crate is required for COM and WinRT (shell namespace, notification listener). Using one for everything costs either COM ergonomics or compile time |
+| 19 | 2026-11-30 | App identity is the AppUserModelID, from `shell:AppsFolder` | the only enumeration that lists Win32 and MSIX apps uniformly, and the same id launches both — the dock never needs to know which kind an item is |
 
 ---
 
