@@ -1,0 +1,204 @@
+//! App icon extraction — `plan.md` Phase 1, `knowledge.md` §15.2.
+//!
+//! Icons come from `IShellItemImageFactory`, **not** `SHGetFileInfo`. `SHGetFileInfo`
+//! tops out at 32×32 and knows nothing about packaged apps; the image factory returns the
+//! real asset at whatever size we ask for, including the 256px and larger images modern
+//! apps ship, and it works for Win32 and MSIX alike.
+//!
+//! The result is straight (non-premultiplied) RGBA, because that is what both our `wgpu`
+//! renderer and a PNG encoder want. Windows hands back premultiplied BGRA, so there is a
+//! conversion here — getting it wrong makes every icon look like it has a dark halo.
+
+use anyhow::{bail, Context, Result};
+use windows::core::{Interface, HSTRING};
+use windows::Win32::Foundation::SIZE;
+use windows::Win32::Graphics::Gdi::{
+    DeleteObject, GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, DIB_RGB_COLORS, HGDIOBJ,
+};
+use windows::Win32::UI::Shell::{
+    IShellItem, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
+    SIIGBF_RESIZETOFIT,
+};
+
+/// An icon as straight RGBA8, top-down, `width * height * 4` bytes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct IconBitmap {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl std::fmt::Debug for IconBitmap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IconBitmap")
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("bytes", &self.rgba.len())
+            .finish()
+    }
+}
+
+/// Fetch an app's icon at `size` logical-to-physical pixels square.
+///
+/// The caller must already be in a COM apartment (`apps::ComApartment::enter`). Ask for
+/// the size you will actually draw at: the shell picks the best source asset for it, so
+/// asking for 48 and scaling up looks worse than asking for 96.
+pub fn for_app(aumid: &str, size: u32) -> Result<IconBitmap> {
+    let path = HSTRING::from(format!("shell:AppsFolder\\{aumid}"));
+    // SAFETY: `path` outlives the call; the returned interface is reference counted.
+    let item: IShellItem = unsafe {
+        SHCreateItemFromParsingName(&path, None).with_context(|| format!("resolving {aumid}"))?
+    };
+    from_shell_item(&item, size)
+}
+
+/// Fetch the icon for any shell item — a file, a folder, a pinned document.
+pub fn for_path(path: &str, size: u32) -> Result<IconBitmap> {
+    let path = HSTRING::from(path);
+    // SAFETY: as above.
+    let item: IShellItem =
+        unsafe { SHCreateItemFromParsingName(&path, None).context("resolving the shell path")? };
+    from_shell_item(&item, size)
+}
+
+fn from_shell_item(item: &IShellItem, size: u32) -> Result<IconBitmap> {
+    let factory: IShellItemImageFactory = item
+        .cast()
+        .context("this shell item has no image factory")?;
+
+    // SAFETY: the bitmap is deleted on every path below, including the error paths.
+    let hbitmap = unsafe {
+        factory
+            .GetImage(
+                SIZE {
+                    cx: size as i32,
+                    cy: size as i32,
+                },
+                // RESIZETOFIT keeps the aspect ratio; BIGGERSIZEOK lets the shell hand
+                // back a larger source asset rather than upscaling a small one.
+                SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK,
+            )
+            .context("the shell has no image for this item")?
+    };
+
+    let result = convert(hbitmap);
+    // SAFETY: we own the bitmap; deleting it twice is prevented by doing it exactly here.
+    unsafe {
+        let _ = DeleteObject(HGDIOBJ(hbitmap.0));
+    }
+    result
+}
+
+fn convert(hbitmap: windows::Win32::Graphics::Gdi::HBITMAP) -> Result<IconBitmap> {
+    // SAFETY: every pointer below points at a local that outlives its call, and the
+    // device context is released on every path.
+    unsafe {
+        let mut bitmap = BITMAP::default();
+        let written = GetObjectW(
+            HGDIOBJ(hbitmap.0),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some(&mut bitmap as *mut BITMAP as *mut core::ffi::c_void),
+        );
+        if written == 0 || bitmap.bmWidth <= 0 || bitmap.bmHeight <= 0 {
+            bail!("GetObjectW could not describe the icon bitmap");
+        }
+
+        let width = bitmap.bmWidth as u32;
+        let height = bitmap.bmHeight as u32;
+
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: bitmap.bmWidth,
+                // Negative height asks for a top-down image, which saves flipping it.
+                biHeight: -bitmap.bmHeight,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let mut buffer = vec![0u8; (width * height * 4) as usize];
+        let hdc = GetDC(None);
+        let rows = GetDIBits(
+            hdc,
+            hbitmap,
+            0,
+            height,
+            Some(buffer.as_mut_ptr() as *mut core::ffi::c_void),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        ReleaseDC(None, hdc);
+
+        if rows == 0 {
+            bail!("GetDIBits returned no rows");
+        }
+
+        Ok(IconBitmap {
+            width,
+            height,
+            rgba: bgra_to_rgba(buffer),
+        })
+    }
+}
+
+/// Windows gives premultiplied BGRA; we want straight RGBA.
+///
+/// Icons with no alpha channel at all come back fully transparent, which would render as
+/// nothing. Treating an all-zero alpha plane as opaque is the standard fix.
+fn bgra_to_rgba(mut pixels: Vec<u8>) -> Vec<u8> {
+    let opaque = pixels.chunks_exact(4).all(|px| px[3] == 0);
+
+    for px in pixels.chunks_exact_mut(4) {
+        px.swap(0, 2); // BGRA -> RGBA
+
+        if opaque {
+            px[3] = 255;
+            continue;
+        }
+
+        let alpha = px[3];
+        if alpha != 0 && alpha != 255 {
+            // Un-premultiply, saturating so a rounding error cannot wrap a channel.
+            for channel in &mut px[..3] {
+                *channel = ((*channel as u32 * 255) / alpha as u32).min(255) as u8;
+            }
+        }
+    }
+    pixels
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swaps_blue_and_red() {
+        // One opaque pixel: B=10, G=20, R=30, A=255.
+        let out = bgra_to_rgba(vec![10, 20, 30, 255]);
+        assert_eq!(out, vec![30, 20, 10, 255]);
+    }
+
+    #[test]
+    fn an_all_zero_alpha_plane_is_treated_as_opaque() {
+        let out = bgra_to_rgba(vec![10, 20, 30, 0, 40, 50, 60, 0]);
+        assert_eq!(out, vec![30, 20, 10, 255, 60, 50, 40, 255]);
+    }
+
+    #[test]
+    fn un_premultiplies_partial_alpha() {
+        // Half-transparent white, premultiplied: 128,128,128,128 -> 255,255,255,128.
+        let out = bgra_to_rgba(vec![128, 128, 128, 128]);
+        assert_eq!(out, vec![255, 255, 255, 128]);
+    }
+
+    #[test]
+    fn leaves_fully_transparent_pixels_alone_when_others_are_visible() {
+        let out = bgra_to_rgba(vec![0, 0, 0, 0, 128, 128, 128, 255]);
+        assert_eq!(out, vec![0, 0, 0, 0, 128, 128, 128, 255]);
+    }
+}

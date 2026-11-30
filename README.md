@@ -18,9 +18,11 @@ restore ledger, tray host, CI) is done. Phase 1's background services are in:
 - the **window registry** — seeded by `EnumWindows`, kept current by shell hooks, with
   DWM-cloaked ghost windows filtered out
 - the **app inventory** — `shell:AppsFolder`, so Win32 and MSIX apps enumerate and launch
-  through one AppUserModelID
-- `lumen-shell --dump` — prints capabilities, taskbar state, open windows and installed
-  apps, changes nothing, exits
+  through one AppUserModelID, with icons from `IShellItemImageFactory` and a PNG cache
+- **per-monitor DPI awareness**, set before any window exists, and an **appbar** module
+  so the dock can reserve screen edge space that maximized windows respect
+- `lumen-shell --dump` — prints capabilities, taskbar state, open windows, installed apps
+  and a live icon-extraction check; changes nothing outside Lumen's own cache, then exits
 
 No pixels yet: the dock renderer is next, and it wants a screen.
 

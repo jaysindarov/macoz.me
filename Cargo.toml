@@ -19,6 +19,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 directories = "5"
+png = "0.17"
 windows-sys = "0.59"
 winreg = "0.52"
 

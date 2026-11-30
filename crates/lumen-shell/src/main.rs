@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod icon_service;
 mod window_registry;
 
 use anyhow::Result;
@@ -18,9 +19,10 @@ use lumen_core::{logging, paths, Config, RestoreLedger, APP_NAME, VERSION};
 use lumen_winapi::caps::MIN_SUPPORTED_BUILD;
 use lumen_winapi::tray::{drain_events, pump_one, HostEvent, HostWindow, TrayIcon};
 use lumen_winapi::window_list::ShellEvent;
-use lumen_winapi::{apps, dialog, hotkey, taskbar, window_list, Caps};
+use lumen_winapi::{apps, dialog, dpi, hotkey, taskbar, window_list, Caps};
 use tracing::{debug, error, info, warn};
 
+use crate::icon_service::IconService;
 use crate::window_registry::WindowRegistry;
 
 const WINDOW_CLASS: &str = "LumenShellHost";
@@ -28,7 +30,15 @@ const WINDOW_CLASS: &str = "LumenShellHost";
 const LEDGER_TASKBAR: &str = "taskbar.autohide";
 
 fn main() -> Result<()> {
+    // Before anything else, and before any window exists: an unaware process is lied to
+    // about every coordinate it will ever read (`lumen_winapi::dpi`).
+    let dpi_was_unset = dpi::enable_per_monitor_awareness();
+
     let _log_guard = logging::init("shell")?;
+    debug!(
+        dpi_awareness_set_here = dpi_was_unset,
+        "per-monitor DPI awareness"
+    );
     install_panic_hook();
 
     let caps = Caps::detect();
@@ -234,8 +244,9 @@ fn restore_windows_state() -> Result<()> {
     Ok(())
 }
 
-/// `--dump`: print what Lumen can see, change nothing, exit. The first thing to run on a
-/// new Windows machine, and the fastest way to tell a capability problem from a bug.
+/// `--dump`: print what Lumen can see and exit. Changes nothing outside Lumen's own
+/// cache directory. The first thing to run on a new Windows machine, and the fastest way
+/// to tell a capability problem from a bug.
 fn dump(caps: &Caps) -> Result<()> {
     println!("{APP_NAME} {VERSION}");
     println!("{}\n", caps.summary());
@@ -279,6 +290,28 @@ fn dump(caps: &Caps) -> Result<()> {
     if installed.len() > 40 {
         println!("  … and {} more", installed.len() - 40);
     }
+
+    // Icons are the part most likely to be quietly wrong, so prove extraction works on
+    // real apps rather than claiming it does. Nothing is written to the cache here.
+    let mut icons = IconService::open()?;
+    println!(
+        "\nicon extraction (cache holds {} entries):",
+        icons.entry_count()
+    );
+    for app in installed.iter().take(5) {
+        match icons.get(&app.aumid, 96, false) {
+            Ok(icon) => println!(
+                "  {}×{} ({} KiB) — {}",
+                icon.width,
+                icon.height,
+                icon.rgba.len() / 1024,
+                app.display_name
+            ),
+            Err(err) => println!("  failed — {}: {err}", app.display_name),
+        }
+    }
+    let (hits, misses) = icons.stats();
+    println!("  cache: {hits} hit(s), {misses} extraction(s)");
     Ok(())
 }
 

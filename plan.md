@@ -66,10 +66,11 @@ and the 21H2 image; `caps` reports correct values on each; panic hotkey works ev
 
 > Shell-side services landed 2026-11-30: taskbar coexistence with the Explorer-restart
 > watchdog, the window registry (shell hooks + enumeration + cloaked-window filtering),
-> the app inventory, and `lumen-shell --dump` for first-run diagnostics on Windows.
-> Typechecked and linted for both Windows targets from macOS; **not yet run anywhere**.
-> Next: icon extraction, appbar space reservation, then the renderer — which needs a
-> screen, so it wants the Windows VM.
+> the app inventory with icon extraction and a PNG disk cache, per-monitor DPI awareness,
+> the appbar module, and `lumen-shell --dump` for first-run diagnostics.
+> Typechecked and linted for both Windows targets from macOS, 13 host tests green;
+> **not yet run anywhere**. Next is the renderer, which needs a screen — so it wants the
+> Windows VM.
 
 Reference: `design/reference/02-dock.webp`. The single highest-impact surface; ship it
 standalone as the proof of craft.
@@ -78,11 +79,13 @@ Core
 - [x] Auto-hide the Windows taskbar via `SHAppBarMessage(ABM_SETSTATE, ABS_AUTOHIDE)`
       on primary + `Shell_SecondaryTrayWnd` monitors; restore on exit. Never kill Explorer
 - [x] Explorer-restart watchdog: handle the `TaskbarCreated` broadcast and re-apply state
-- [ ] Register the dock as an appbar (`ABM_NEW`/`ABM_QUERYPOS`/`ABM_SETPOS`) so
-      maximized windows respect it
-- [~] App inventory service from `shell:AppsFolder` (Win32 + UWP) **done**, including
-      launch-by-AppUserModelID; 256px icons via `IShellItemImageFactory` and the disk
-      cache are **next**
+- [~] Appbar module done (`ABM_NEW`/`ABM_QUERYPOS`/`ABM_SETPOS`/`ABM_REMOVE`, removal on
+      drop, thickness pinned after Windows slides the bar). The **dock process registers
+      it** once it exists — reserving space with nothing drawn in it would just shrink
+      the desktop
+- [x] App inventory service from `shell:AppsFolder` (Win32 + UWP), launch by
+      AppUserModelID, icons via `IShellItemImageFactory` (not `SHGetFileInfo`, which caps
+      at 32px and ignores packaged apps), PNG disk cache keyed by app id + size
 - [x] Window registry service: `RegisterShellHookWindow` events + `EnumWindows` seed;
       filter `DWMWA_CLOAKED` ghosts; map HWND → app identity → process
       *(both services live in `lumen-shell` — Phases 2, 4, 5 depend on them)*

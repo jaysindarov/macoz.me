@@ -5,12 +5,14 @@
 #![forbid(unsafe_code)]
 
 pub mod config;
+pub mod icon_cache;
 pub mod ipc;
 pub mod logging;
 pub mod paths;
 pub mod restore;
 
 pub use config::Config;
+pub use icon_cache::{CachedIcon, IconCache};
 pub use restore::RestoreLedger;
 
 /// Product name as it appears in paths, the tray tooltip and the installer.

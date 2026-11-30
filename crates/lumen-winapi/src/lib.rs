@@ -8,10 +8,13 @@
 //! COM/WinRT (`windows` crate) is added in Phase 3 when the notification listener lands;
 //! until then the raw `windows-sys` bindings keep the surface small and predictable.
 
+pub mod appbar;
 pub mod apps;
 pub mod caps;
 pub mod dialog;
+pub mod dpi;
 pub mod hotkey;
+pub mod icons;
 pub mod registry;
 pub mod taskbar;
 pub mod tray;
