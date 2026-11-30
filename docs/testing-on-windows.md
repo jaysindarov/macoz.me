@@ -169,6 +169,33 @@ message yourself, read the **first** error, not the list at the end:
 cargo build -p lumen-core 2>&1 | Select-Object -First 25
 ```
 
+## 4c. "An Application Control policy has blocked this file (os error 4551)"
+
+The linker works (that was the previous error), but Windows refuses to *run* what it just
+built. Cargo compiles a small program for every dependency's build script and runs it
+immediately; none of them are signed, and none have any reputation.
+
+Two possible sources, and the message is identical for both:
+
+- **Smart App Control** (Windows 11 consumer feature, common on fresh installs). Check:
+  Windows Security -> App & browser control -> Smart App Control settings.
+  `scripts\windows-check.ps1` also reads this.
+- **A managed-device policy** (work or school PC, WDAC / App Control for Business). Nothing
+  on the machine can change that. Use a different machine.
+
+If it is Smart App Control you have three options, and none is free:
+
+1. **Turn it off on this PC.** Quick, but it is a real security downgrade, and Microsoft
+   has historically made it irreversible short of resetting Windows. Read the text on
+   the settings page; newer builds may differ. Your decision, made by you in Settings.
+2. **Build inside a Windows 11 VM** where it is off. Keeps the real PC protected.
+3. **Build in CI** (GitHub Actions `windows-latest`). Compiles, links and runs every test
+   on real Windows, with no Smart App Control in the way. It cannot show you the taskbar
+   or tray icon, because a CI runner has no desktop.
+
+Cargo's `target` folder location does not matter: Smart App Control judges the file, not
+the path.
+
 ## 5. If something goes wrong
 
 ```powershell

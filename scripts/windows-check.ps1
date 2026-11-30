@@ -44,6 +44,14 @@ if ($link -and $link.Source -match 'Git') {
     $problems += "link.exe resolves to Git's copy ($($link.Source)). Use PowerShell or 'x64 Native Tools Command Prompt', not Git Bash."
 }
 
+# Smart App Control blocks every unsigned program Windows has no reputation for, which
+# includes the build scripts cargo compiles on the spot (os error 4551). 1 = on, 2 = evaluation.
+$sac = (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy" -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
+if ($sac -eq 1 -or $sac -eq 2) {
+    $mode = if ($sac -eq 1) { "ON" } else { "in evaluation mode" }
+    $problems += "Smart App Control is $mode. It will block cargo's freshly compiled build scripts with 'An Application Control policy has blocked this file (os error 4551)'. See docs/testing-on-windows.md section 4c before continuing."
+}
+
 if ($problems.Count -gt 0) {
     Write-Host ""
     foreach ($p in $problems) { Write-Host "PROBLEM: $p" -ForegroundColor Red }
@@ -52,20 +60,24 @@ if ($problems.Count -gt 0) {
 }
 Write-Host "Toolchain looks complete." -ForegroundColor Green
 
-Write-Host "`n==> formatting" -ForegroundColor Cyan
-cargo fmt --all -- --check
+function Step($label, [scriptblock]$run) {
+    Write-Host "`n==> $label" -ForegroundColor Cyan
+    & $run
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "`nFAILED: $label (exit $LASTEXITCODE). Stopping here; later steps would only repeat the same error." -ForegroundColor Red
+        exit $LASTEXITCODE
+    }
+}
 
-Write-Host "`n==> build (this is the first time this code has ever been linked)" -ForegroundColor Cyan
-cargo build --workspace
+Step "formatting" { cargo fmt --all -- --check }
 
-Write-Host "`n==> tests" -ForegroundColor Cyan
-cargo test --workspace
+Step "build (the first time this code has ever been linked)" { cargo build --workspace }
+Step "tests" { cargo test --workspace }
 
-Write-Host "`n==> read-only inspection" -ForegroundColor Cyan
 $dump = Join-Path $env:TEMP "lumen-dump.txt"
-cargo run --quiet -p lumen-shell -- --dump | Tee-Object -FilePath $dump
+Step "read-only inspection" { cargo run --quiet -p lumen-shell -- --dump | Tee-Object -FilePath $dump }
 
-Write-Host "`nSaved to $dump — send this back." -ForegroundColor Green
+Write-Host "`nSaved to $dump - send this back." -ForegroundColor Green
 Write-Host "Nothing on your system has been changed yet."
 Write-Host "Next, the parts that need eyes:" -ForegroundColor Yellow
 Write-Host "  cargo run -p lumen-shell      # taskbar auto-hides, tray icon appears"
