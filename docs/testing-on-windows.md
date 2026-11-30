@@ -31,21 +31,43 @@ rustc --version; cargo --version
 
 ## 2. Get the code onto the machine
 
-Either push to GitHub and `git clone` it, or — with no remote — move the whole history in
-one file. On the Mac:
-
-```bash
-git bundle create ~/Desktop/lumen.bundle --all
-```
-
-Copy `lumen.bundle` across (USB, AirDrop to a shared folder, anything), then on Windows:
+**First check whether you already have it.** If you copied the project folder across with
+its hidden `.git` directory intact, you are done — there is nothing to transfer. In the
+folder on Windows:
 
 ```powershell
-git clone lumen.bundle lumen
+git log --oneline -1
 ```
 
-That gives you a normal repository with every commit, no server involved. To send work
-back, bundle from the Windows side the same way.
+If that prints a commit, skip to step 3. A bundle is only for when the folder is *not*
+already there.
+
+### Transferring with a bundle
+
+One file holds the entire history. **On the Mac**, in the project folder:
+
+```bash
+git bundle create "$HOME/Desktop/lumen.bundle" --all
+```
+
+Copy that file to the Windows machine, then clone it — **with a full path**, because the
+argument is a file, and Git resolves it relative to wherever you are standing:
+
+```powershell
+git clone C:\Users\<you>\Desktop\lumen.bundle lumen
+```
+
+Two things that bite here:
+
+- **`~` does not expand** when you pass it to Git from PowerShell or `cmd`. Git receives
+  the literal `~` and tries to create `.\~\Desktop\...`, which fails with
+  *"Unable to create … lock: No such file or directory"*. Use `$HOME\Desktop\...` in
+  PowerShell, or type the full path.
+- `git clone lumen.bundle lumen` only works if `lumen.bundle` is in the **current**
+  directory. Otherwise you get *"repository 'lumen.bundle' does not exist"*, which is
+  Git saying it cannot find that file, not that the bundle is broken.
+
+To send work back, bundle from the Windows side the same way and copy it the other way.
 
 Do **not** copy the `target/` directory. It is large and useless on another machine.
 
