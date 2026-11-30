@@ -1,0 +1,13 @@
+[package]
+name = "lumen-spotlight"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "lumen-spotlight"
+path = "src/main.rs"
+
+[dependencies]
+lumen-core.workspace = true

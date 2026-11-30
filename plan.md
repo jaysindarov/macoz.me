@@ -1,0 +1,365 @@
+# plan.md — Project Lumen development plan
+
+> Target: **Windows 11 Home + Pro, build 22000+, x64 + arm64.** Windows 10 is out of scope.
+> Read `knowledge.md` first (stack, API map, hard constraints, safety rules).
+> §15 of that file is the element-by-element feature inventory taken from the reference
+> screenshots in `design/reference/` — that inventory is what these phases implement.
+> Phases are ordered so each one ships something usable on its own.
+> Rule: **no phase is "done" until its exit criteria pass on a real Windows 11 machine.**
+
+Legend: `[ ]` todo · `[~]` in progress · `[x]` done · **R:** risk · **X:** exit criteria
+
+---
+
+## Phase 0 — Foundations (1–2 weeks)
+
+Goal: a signed-ish, installable, do-nothing tray app that builds on CI, plus the
+design system. Nothing visual yet. This phase prevents 80% of later pain.
+
+- [ ] Set up the Windows dev box (Parallels Win11 arm64 and/or physical x64 laptop);
+      install Rust stable MSVC, VS Build Tools, Windows SDK, WebView2 runtime
+- [ ] **Build the VM test bench now, not at release** (`knowledge.md` §17.5):
+      Win11 Home 24H2, Win11 Pro 24H2, Win11 22H2, and one 21H2 image for the
+      no-Mica + classic-tray path. 21H2 is the one that catches capability-gating bugs
+- [ ] **Take a snapshot of every VM before Lumen ever touches the shell**
+- [ ] **`lumen-winapi::caps`** — the OS capability module (`knowledge.md` §17):
+      `RtlGetVersion` build detection, feature probing over version checks, `Caps` struct,
+      `managed_device` policy detection. Built once at startup, immutable, queried everywhere.
+      Nothing else in the codebase is allowed to check a Windows version
+- [ ] Lint/CI guard: fail the build on any `#[cfg]` or literal build-number check outside
+      `lumen-winapi::caps`
+- [ ] `tokens.json` carries one material set with a `mica` → `acrylic` → `custom`
+      resolution chain, picked from `caps` at startup
+- [ ] `git init`, Cargo workspace, crate skeletons per `knowledge.md` §4
+- [ ] `lumen-winapi` crate: the only `unsafe` crate; `#![forbid(unsafe_code)]` everywhere else
+- [ ] `lumen-core`: config (`config.toml` + serde + hot reload), logging (`tracing` to file),
+      error types, design-token loader
+- [ ] Named-pipe IPC: versioned message enum, server in `lumen-shell`, client helper
+- [ ] `lumen-shell`: tray icon, quit, autostart toggle, **panic hotkey Ctrl+Alt+Shift+L**
+- [ ] `restore.json` write-through module + `lumen-restore.exe` stub (safety rules §11)
+- [ ] GitHub Actions: `windows-latest`, build x64 + arm64 from one tree, clippy, fmt, tests
+- [ ] Installer probes for WebView2 and chains the Evergreen bootstrapper if absent —
+      preinstalled on Win11, but removable by users and enterprise images
+- [ ] `design/tokens.json`: colours (light/dark), radii, blur levels, type scale,
+      spring constants, spacing grid — consumed by Rust *and* CSS
+- [ ] Figma pass on dock, menu bar, widget canvas, Launchpad — matched to
+      `design/reference/` — exported to `design/`
+- [ ] Source the licensed assets: Inter, mono font, base glyph set; `assets/LICENSES.md`
+- [ ] Commission the original icon set (long lead time — start it in Phase 0, not later)
+
+**R:** arm64-only testing hides x64 bugs — CI must build both from day 1. Developing
+only on 24H2 hides the 21H2 capability-gating bugs.
+**X:** `cargo build --release` green on CI for both arches; **the same binary** installs,
+autostarts, shows its tray icon and restores cleanly on uninstall on Win11 Home, Win11 Pro
+and the 21H2 image; `caps` reports correct values on each; panic hotkey works everywhere.
+
+---
+
+## Phase 1 — The Dock (4–6 weeks) ← **first shippable product**
+
+Reference: `design/reference/02-dock.webp`. The single highest-impact surface; ship it
+standalone as the proof of craft.
+
+Core
+- [ ] Auto-hide the Windows taskbar via `SHAppBarMessage(ABM_SETSTATE, ABS_AUTOHIDE)`
+      on primary + `Shell_SecondaryTrayWnd` monitors; restore on exit. Never kill Explorer
+- [ ] Explorer-restart watchdog: handle the `TaskbarCreated` broadcast and re-apply state
+- [ ] Register the dock as an appbar (`ABM_NEW`/`ABM_QUERYPOS`/`ABM_SETPOS`) so
+      maximized windows respect it
+- [ ] App inventory service from `shell:AppsFolder` (Win32 + UWP), 256px icons via
+      `IShellItemImageFactory`; disk cache keyed by app id + mtime
+- [ ] Window registry service: `RegisterShellHookWindow` events + `EnumWindows` seed;
+      filter `DWMWA_CLOAKED` ghosts; map HWND → app identity → process
+      *(both services live in `lumen-shell` — Phases 2, 4, 5 depend on them)*
+
+Visual parity with the reference
+- [ ] Renderer (tier 1: winit + wgpu + cosmic-text): rounded translucent slab, pinned
+      items, hover label tooltip, drop shadow
+- [ ] Running-indicator dots under active apps
+- [ ] **Separators**: pinned │ recent/running │ minimized + Trash
+- [ ] **Notification badges** (the red "1") — per-app unread counts from the Phase 3
+      notification listener; stub the count source until then
+- [ ] **Minimized window thumbnails** in their own section — capture the last frame with
+      `PrintWindow` *before* minimize (a minimized window's live DWM thumbnail is blank)
+- [ ] **Stacks**: pin a folder (Downloads, Documents); fan / grid / list views, recents sort
+- [ ] **Trash**: `SHQueryRecycleBin` for full/empty art + count, `SHEmptyRecycleBin`,
+      drop-to-delete via `IDropTarget`, "Put Back" where the shell supports it
+- [ ] Motion: magnification curve, spring open/close, launch bounce, genie-style minimize —
+      all driven by `tokens.json` spring constants
+
+Interaction
+- [ ] Click to launch/focus/minimize, middle-click new instance, right-click menu
+      (window list, Options → Keep in Dock / Open at Login, Quit), drag to reorder
+- [ ] Drag-and-drop files onto dock items (`IDropTarget` + `ShellExecuteEx`)
+- [ ] Hover previews via `DwmRegisterThumbnail`
+- [ ] Autohide + reveal on edge proximity; position left/bottom/right; size +
+      magnification settings
+- [ ] Multi-monitor: dock on primary or follow-focus; per-monitor DPI; hot-plug
+- [ ] Fullscreen-exclusive detection → hide dock, drop always-on-top (games)
+- [ ] 21H2 pass: no Mica — acrylic or our own `wgpu` backdrop, verified side by side
+- [ ] Measure against the perf budget (`knowledge.md` §10) **on the oldest supported
+      hardware available**, not just the dev machine
+
+**R:** always-on-top fights other always-on-top apps and the real taskbar re-asserting
+itself after an Explorer restart — the watchdog above is not optional.
+**X:** on **21H2 and 24H2**, the dock survives 24 h uptime, Explorer restart, monitor
+hot-plug, DPI change, a fullscreen game session, and log-off/log-on, with the taskbar
+fully restored on quit. Side-by-side screenshots on both builds are visually identical.
+
+---
+
+## Phase 2 — Menu bar + status items (3–4 weeks)
+
+Reference: `design/reference/01-menubar.png`. Be honest about what it is: a status bar,
+not per-app menus (`knowledge.md` §7.1, §15.1).
+
+- [ ] Top appbar window, reserves space, per-monitor, optional auto-hide
+- [ ] Clock + date, popover calendar (month grid, today)
+- [ ] Built-in status items: battery % + charging bolt, Wi-Fi, Bluetooth, volume,
+      input language, Do Not Disturb moon, Spotlight glyph, Control Center glyph
+- [ ] **Privacy indicators**: mic / camera / location in-use dots, per app, from
+      `CapabilityAccessManager\ConsentStore\*` (`knowledge.md` §15.1)
+- [ ] **Third-party status items — mirror mode** (the hard one, `knowledge.md` §15.1.1):
+      - [ ] **Primary: 22621+ XAML tray** via UI Automation + `NotifyIconOverflowWindow`
+            *(the common case — build this one first)*
+      - [ ] Fallback: 21H2 classic `ToolbarWindow32` + `TB_GETBUTTON` + cross-process read
+      - [ ] Icon extraction fallback: `PrintWindow` crop of the tray rect
+      - [ ] Click / right-click proxying to the owning window
+      - [ ] Feature flag + clean "status items unavailable on this build" degradation
+- [ ] App-name chip showing the focused app + Lumen commands menu
+- [ ] Shared popover framework (light-dismiss, blur backdrop, spring) — reused by Phase 3
+- [ ] Experimental: UIA menu extraction for apps that expose a real MenuBar; off by
+      default, labelled as experimental in the UI itself
+- [ ] Status-item plugin API sketch (don't paint ourselves into a corner; ship later)
+
+**R:** mirror mode is the most Windows-version-fragile code in the product. It must fail
+to "no status items", never to a crash or a hang (never block the UI thread on a
+cross-process read).
+**X:** menu bar + dock coexist, maximized windows fit exactly between them at every DPI;
+at least Telegram, Discord, Steam and one Qt app's tray icons mirror and respond to
+clicks **on both the XAML and the classic tray path**.
+
+---
+
+## Phase 3 — Notification Center, Widgets & Control Center (5–6 weeks)
+
+Reference: `design/reference/03-notification-center-widgets.webp`. **Do the MSIX
+packaging work at the start of this phase**, not the end — it changes how everything
+launches and debugs.
+
+Packaging + notifications
+- [ ] MSIX package identity + `userNotificationListener` capability in the build
+- [ ] `UserNotificationListener`: request access, handle denial/policy block, read
+      history, group by app, dismiss one/all, click through to the source app
+- [ ] Feed per-app unread counts to the dock badges from Phase 1
+- [ ] Notification Center panel: grouped stacks, "show more", clear all, DND toggle
+
+Widget framework (new — macOS parity that Windows cannot host for us)
+- [ ] Widget host: 2-column canvas, S / M / L sizes, drag-reorder, resize,
+      **Edit Widgets** mode, per-widget settings, persisted layout
+- [ ] Built-in widgets:
+      - [ ] Battery rings — laptop + **peripherals** (BLE GATT `0x180F`, HID usage `0x85`);
+            classic BT headsets show "unknown", by design
+      - [ ] Calendar month grid (events deferred — no system calendar API on Windows)
+      - [ ] Weather + hourly strip (opt-in, coarse location, no PII)
+      - [ ] Analog clock + flip clock
+      - [ ] Photos (local folder)
+      - [ ] Now Playing (`GlobalSystemMediaTransportControlsSessionManager`)
+- [ ] Widget SDK shape defined (manifest + WebView render target) — published later
+
+Control Center
+- [ ] Wi-Fi toggle + network list, Bluetooth toggle + paired devices
+- [ ] Volume slider + output picker, **per-app volume mixer** (`IAudioSessionManager2`)
+- [ ] Brightness: WMI for internal panel, DDC/CI for external — feature-detect per
+      monitor and **hide** the slider where it doesn't work
+- [ ] Dark/light toggle, Focus/DND, Now Playing tile with art + transport + scrub
+- [ ] Keyboard navigation + accessibility pass across both panels
+
+**R:** external-monitor brightness (DDC/CI) is genuinely unreliable; notification access
+can be denied by Group Policy on managed Pro machines (`knowledge.md` §17.4). Both need
+graceful empty states, and the policy path must be tested on a domain-joined Pro image.
+**X:** toggles reflect reality within 200 ms of a change made from Windows' own UI;
+no polling loop faster than 1 s; widget layout survives restart and DPI change.
+
+---
+
+## Phase 4 — Spotlight + Launchpad / Apps view (4–5 weeks)
+
+Reference: the Applications grid in `design/reference/04-…webp`.
+
+Spotlight
+- [ ] Global hotkey (`RegisterHotKey`, default Ctrl+Space, remappable), centred blurred
+      window, show in < 50 ms
+- [ ] Providers behind one trait: Apps, Files (Windows Search `Search.CollatorDSO` SQL
+      over `SystemIndex`), Calculator + unit/currency conversion, Settings pages,
+      **Clipboard history**, Run-command, Web fallback
+- [ ] Ranking: local private frecency store, fuzzy match, provider weights
+- [ ] Quick-Look-ish preview pane: images, text, PDF first page, audio metadata
+- [ ] Keyboard-only flow; result actions (open, reveal in Explorer, copy path)
+- [ ] Optional Everything integration only if installed and license-cleared (§8)
+
+Launchpad / Apps view
+- [ ] Full app grid from the Phase 1 inventory; pages, search-to-filter, folders,
+      drag-reorder, persisted layout
+- [ ] **Category tabs** (Productivity & Finance, Social, Developer Tools, Utilities,
+      Entertainment, Creativity, Other) from: curated `categories.toml` → Start-menu
+      folder / publisher / exe metadata heuristics → "Other" → user override by drag
+- [ ] Uninstall from the grid (ARP `UninstallString`, `Get-AppxPackage` removal),
+      with confirmation
+- [ ] Open from dock icon, hotkey, and 4-finger pinch (gesture lands in Phase 5)
+
+**R:** a stale or disabled Windows Search index returns nothing — detect it and offer to
+turn indexing on instead of showing an empty list.
+**X:** app results painted < 80 ms after the first keystroke; file results < 300 ms on a
+1M-file index; categories look sane for the top 100 Windows apps.
+
+---
+
+## Phase 5 — Window management, Spaces & gestures (5–6 weeks)
+
+Reference: the Mission Control strip at the bottom of `design/reference/04-…webp`.
+
+- [ ] Snap/tiling engine: halves, quarters, thirds, centre, maximize; keyboard shortcuts;
+      drag-to-edge zones with a macOS-style ghost preview overlay
+- [ ] Foreign-window chrome without injection: `DWMWA_CAPTION_COLOR`, `DWMWA_TEXT_COLOR`,
+      `DWMWA_WINDOW_CORNER_PREFERENCE` applied to other processes' HWNDs
+- [ ] **Experimental** traffic-light overlay tracking the focused window's titlebar rect,
+      mapping close/minimize/zoom to `WM_SYSCOMMAND`. Off by default, per-app blocklist,
+      obvious kill switch
+- [ ] **Cmd-Tab switcher** with live thumbnails, macOS-styled (treat as required — the
+      user runs AltTab on macOS today)
+- [ ] Spaces: `IVirtualDesktopManagerInternal` shim table keyed per Windows 11 build
+      (CLSIDs changed at 22621 and again at 26100), with an "unsupported build" mode
+      that hides all Spaces UI
+- [ ] Mission Control: full-screen grid of live DWM thumbnails, grouped by desktop,
+      click to focus, drag between desktops, spring layout
+- [ ] **Spaces bar** with per-desktop thumbnails — cache a composite per desktop, since
+      windows on other desktops are cloaked and thumbnail blank (`knowledge.md` §15.5)
+- [ ] App Exposé (the "Apps" button): same grid filtered to the focused app
+- [ ] Touchpad gestures via raw HID (`RegisterRawInputDevices` + `WM_INPUT`):
+      3-finger up = Mission Control, 3-finger left/right = switch desktop,
+      4-finger pinch = Launchpad. Detect precision touchpad; disable gracefully otherwise
+- [ ] Hot corners
+
+**R:** the phase most likely to break on a Windows update (virtual desktop internals) and
+most likely to annoy anti-cheat (raw input, hooks). Both behind feature flags.
+**X:** a Windows build bump with changed virtual-desktop CLSIDs degrades to "Spaces
+unavailable" instead of crashing; gestures verified on 3 different precision touchpads.
+
+---
+
+## Phase 6 — System look, settings app, polish (3–4 weeks)
+
+- [ ] Settings app: macOS-System-Settings-style sidebar covering every surface, live
+      preview, reset-to-defaults, visible **"Restore Windows defaults"** button
+- [ ] Theme engine: dark / light / auto (sunrise-sunset), accent colour propagated to
+      Windows (`AppsUseLightTheme`, DWM accent) + `WM_SETTINGCHANGE` broadcast
+- [ ] Original cursor set, original sound scheme, original wallpapers — all reversible
+      through `restore.json`
+- [ ] Rounded corners + Mica/Acrylic on our surfaces and on foreign windows via
+      `DWMWA_*` (21H2: acrylic or our own backdrop instead of Mica, §17.3)
+- [ ] Onboarding: 60-second first run — dock position, notification access, dark/light,
+      the panic hotkey, the restore tool
+- [ ] Accessibility: keyboard navigation everywhere, UIA provider labels, reduced-motion
+      mode, high-contrast respect
+- [ ] Perf pass against every budget in `knowledge.md` §10
+- [ ] Localisation plumbing proven with one extra language
+
+**X:** uninstall + `lumen-restore.exe` return the machine to bit-identical Windows
+defaults, verified by registry diff.
+
+---
+
+## Phase 7 — Release engineering (2 weeks, overlaps Phase 6)
+
+- [ ] Code-signing certificate; all binaries + MSIX signed
+- [ ] Velopack update channels (stable/beta), delta updates, rollback
+- [ ] Opt-in crash reporting that strips window titles, file paths and app names
+- [ ] Installer UX: single `.exe` bootstrapper → MSIX, restore tool documented
+- [ ] Defender / SmartScreen reputation plan
+- [ ] Compatibility matrix, every row green before release:
+      Win11 Home 24H2 · Win11 Pro 24H2 · Win11 Pro domain-joined · 23H2 · 22H2 ·
+      21H2 · x64 + arm64 · 100–200% DPI · 1–3 monitors · laptop + desktop ·
+      with/without precision touchpad
+- [ ] Clean-machine install test on a freshly imaged Win11 box with WebView2 removed
+- [ ] App-zoo smoke test (`knowledge.md` §15.7)
+- [ ] Docs site: what Lumen does, **what Windows will not let it do** (explicit),
+      FAQ, uninstall guide
+- [ ] Licensing/trial mechanics if paid
+
+**X:** a stranger on a clean Windows 11 laptop installs, uses and uninstalls Lumen
+without reading anything, and the machine is fine afterwards.
+
+---
+
+## Phase 8 — Later / optional (post-1.0)
+
+- [ ] Finder-equivalent file manager (column view, tags, Quick Look) — a project of its own
+- [ ] Third-party widget + status-item SDK, published, with a gallery
+- [ ] Calendar/mail account integrations for the widgets (Graph, Google)
+- [ ] Stage-Manager-style layouts, Shortcuts-equivalent automation
+- [ ] "Lumen Menu SDK" so apps can publish a real menu to our menu bar
+- [ ] Continuity-style phone pairing
+
+---
+
+## Phase 9 — Full Shell Mode (opt-in, high risk) — `knowledge.md` §16
+
+Only start this once 1.0 is stable and Coexist Mode is proven.
+
+- [ ] `lumen-shell.exe` registered as the per-user Winlogon shell
+- [ ] Own `Shell_TrayWnd`: receive `Shell_NotifyIcon` directly → **perfect status items**,
+      real tooltips and context menus, no scraping
+- [ ] Provide desktop window, wallpaper, desktop icons, desktop context menu, drag-and-drop
+- [ ] Provide Alt-Tab / Win+Tab replacements (Explorer's are gone)
+- [ ] Verify file dialogs and Explorer file windows still work
+- [ ] **Recovery, mandatory before any release:** watchdog restoring `explorer.exe` after
+      N failed starts, `lumen-restore.exe` runnable from Task Manager → Run new task,
+      documented Safe Mode path, tested on a VM with snapshots
+
+**R:** a failure here is a black screen on someone's PC. Ship it behind a warning dialog,
+a required reboot-recovery explanation, and nothing less.
+**X:** 20 forced-failure tests (kill the shell process at startup) all recover to a
+working Explorer desktop without user expertise.
+
+---
+
+## Working order & dependencies
+
+```
+Phase 0 ──┬─> Phase 1 (dock) ──┬─> Phase 2 (menu bar + status items) ──> Phase 3 (notifications,
+          │                    │                                          widgets, control center)
+          │                    └─> Phase 4 (spotlight + launchpad)              │
+          └─> shell services ──────> Phase 5 (windows, spaces, gestures)        │
+                                            └──────────> Phase 6 ──> Phase 7 ──> 8 / 9
+```
+
+- Phase 1's **app inventory** and **window registry** are services in `lumen-shell` and
+  are dependencies of Phases 2, 4 and 5. Do not bury them inside the dock.
+- Phase 3's dock badges feed back into Phase 1 — leave the badge count plumbed but stubbed.
+- Phases 4 and 5 are independent of each other and can run in parallel with help.
+
+## Milestones to show people
+
+- **M1 (end Phase 1):** "Here's a Mac dock on my Windows laptop" — with stacks, trash,
+  badges and minimized thumbnails. Public demo video.
+- **M2 (end Phase 3):** dock + menu bar + status items + widgets + Control Center =
+  daily-driver beta.
+- **M3 (end Phase 5):** gestures + Mission Control + Spaces + tiling = the "it actually
+  feels like macOS" moment.
+- **M4 (Phase 7):** 1.0, signed, with honest docs.
+
+## Standing rules
+
+1. Never kill `explorer.exe` (until Phase 9, and only with the recovery story tested).
+2. Every system write goes through the restore-recording module.
+3. All `unsafe` stays in `lumen-winapi`.
+4. No Apple assets, ever.
+5. Any feature depending on an undocumented API ships behind a feature flag with a
+   degraded fallback — and degrades to "unavailable", never to a crash.
+6. Measure against the perf budget at the end of every phase.
+7. **Windows 11 only (build 22000+), Home and Pro, one binary per architecture.**
+   Capability checks go through `lumen-winapi::caps` at runtime — never `#[cfg]`,
+   never a separate build per Windows release.
+8. **Every phase's exit criteria must pass on 21H2 as well as 24H2.** A feature an older
+   build cannot do is removed from the UI there, never greyed out.

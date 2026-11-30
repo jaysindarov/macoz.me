@@ -1,0 +1,39 @@
+//! Thin, safe registry reads. Writes that change system state must go through
+//! `lumen_core::restore` so the previous value is recorded first (`knowledge.md` §11).
+
+use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
+use winreg::RegKey;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Root {
+    LocalMachine,
+    CurrentUser,
+}
+
+fn open(root: Root, subkey: &str) -> Option<RegKey> {
+    let hive = match root {
+        Root::LocalMachine => RegKey::predef(HKEY_LOCAL_MACHINE),
+        Root::CurrentUser => RegKey::predef(HKEY_CURRENT_USER),
+    };
+    hive.open_subkey_with_flags(subkey, KEY_READ).ok()
+}
+
+/// Read a string value. `None` if the key, the value, or access is missing.
+pub fn read_string(root: Root, subkey: &str, value: &str) -> Option<String> {
+    open(root, subkey)?.get_value::<String, _>(value).ok()
+}
+
+/// Read a DWORD value.
+pub fn read_u32(root: Root, subkey: &str, value: &str) -> Option<u32> {
+    open(root, subkey)?.get_value::<u32, _>(value).ok()
+}
+
+/// Does the key exist and can we open it for read?
+pub fn key_exists(root: Root, subkey: &str) -> bool {
+    open(root, subkey).is_some()
+}
+
+/// Number of immediate subkeys, or 0 when the key is missing or unreadable.
+pub fn subkey_count(root: Root, subkey: &str) -> usize {
+    open(root, subkey).map(|k| k.enum_keys().count()).unwrap_or(0)
+}

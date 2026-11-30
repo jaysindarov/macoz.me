@@ -1,0 +1,16 @@
+[package]
+name = "lumen-shell"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "lumen-shell"
+path = "src/main.rs"
+
+[dependencies]
+lumen-core.workspace = true
+lumen-winapi.workspace = true
+anyhow.workspace = true
+tracing.workspace = true

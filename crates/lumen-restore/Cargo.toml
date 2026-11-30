@@ -1,0 +1,15 @@
+[package]
+name = "lumen-restore"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "lumen-restore"
+path = "src/main.rs"
+
+[dependencies]
+lumen-core.workspace = true
+lumen-winapi.workspace = true
+anyhow.workspace = true

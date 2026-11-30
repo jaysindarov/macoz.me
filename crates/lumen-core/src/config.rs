@@ -1,0 +1,114 @@
+//! The single config file. Settings writes it, `lumen-shell` watches it and broadcasts
+//! changes over IPC (`knowledge.md` §5).
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::paths;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    /// Bumped when the schema changes incompatibly; the loader migrates or backs up.
+    pub schema: u32,
+    pub general: General,
+    pub dock: Dock,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct General {
+    pub start_at_login: bool,
+    /// `auto` follows the Windows theme.
+    pub appearance: Appearance,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    Auto,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Dock {
+    pub enabled: bool,
+    pub position: DockPosition,
+    pub icon_size: u32,
+    pub magnification: bool,
+    pub magnified_size: u32,
+    pub autohide: bool,
+    pub show_recents: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DockPosition {
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { schema: 1, general: General::default(), dock: Dock::default() }
+    }
+}
+
+impl Default for General {
+    fn default() -> Self {
+        Self { start_at_login: true, appearance: Appearance::Auto }
+    }
+}
+
+impl Default for Dock {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            position: DockPosition::Bottom,
+            icon_size: 48,
+            magnification: true,
+            magnified_size: 72,
+            autohide: false,
+            show_recents: true,
+        }
+    }
+}
+
+impl Config {
+    /// Load the config, writing a default file if none exists. A malformed file is
+    /// backed up next to itself rather than deleted, and defaults are used.
+    pub fn load_or_create() -> Result<Self> {
+        let path = paths::config_file()?;
+        if !path.exists() {
+            let config = Self::default();
+            config.save()?;
+            return Ok(config);
+        }
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        match toml::from_str::<Self>(&text) {
+            Ok(config) => Ok(config),
+            Err(err) => {
+                let backup = path.with_extension("toml.bad");
+                let _ = std::fs::rename(&path, &backup);
+                tracing::error!(
+                    error = %err,
+                    backup = %backup.display(),
+                    "config.toml was unreadable; moved it aside and using defaults"
+                );
+                let config = Self::default();
+                config.save()?;
+                Ok(config)
+            }
+        }
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let path = paths::config_file()?;
+        let text = toml::to_string_pretty(self).context("serialising config")?;
+        std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
+    }
+}

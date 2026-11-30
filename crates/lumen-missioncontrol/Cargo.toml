@@ -1,0 +1,13 @@
+[package]
+name = "lumen-missioncontrol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "lumen-missioncontrol"
+path = "src/main.rs"
+
+[dependencies]
+lumen-core.workspace = true

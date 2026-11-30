@@ -1,0 +1,655 @@
+# knowledge.md — Project Lumen
+
+> Persistent engineering memory. Read this first in any new session.
+> Codename **Lumen**. Product goal: a **Windows 11** desktop app suite that replaces
+> the Windows shell surfaces (taskbar, notifications, app launching, window
+> management, theming) with a macOS-grade minimalist experience.
+> Last updated: 2026-11-30
+
+---
+
+## 1. What this project is
+
+Not a theme pack. Not a reskin of Explorer. It is a **set of always-running native
+shell surfaces** that sit on top of Windows, plus a settings app:
+
+| Surface | macOS analogue | Windows replacement strategy |
+|---|---|---|
+| Dock | Dock | Own always-on-top appbar window; Windows taskbar auto-hidden |
+| Menu bar | Menu bar | Own top appbar: clock, status items, popovers (NOT per-app menus — see §7) |
+| Control Center | Control Center | Own panel: volume, brightness, Wi-Fi, Bluetooth, Now Playing, focus |
+| Notification Center | Notification Center | Own panel fed by WinRT `UserNotificationListener` |
+| Spotlight | Spotlight | Own search window: apps, files, calculator, unit conversion, web |
+| Mission Control | Mission Control / Spaces | Virtual Desktop API + DWM live thumbnails grid |
+| Window chrome | Traffic lights, tiling | Overlay buttons + snap/tiling engine (no DLL injection in v1) |
+| System look | Aqua | Dark mode, accent, rounded corners, cursors, sounds, wallpaper, Inter font |
+
+**Non-goal (v1):** replacing Explorer.exe, replacing File Explorer, patching
+`uxtheme.dll`, injecting into other processes. Those are opt-in "advanced" territory
+or later phases (§ plan.md Phase 7+).
+
+---
+
+## 2. Target & scope — **Windows 11 only, Home and Pro**
+
+**Decided 2026-11-30 (revised): Windows 11 only.** Windows 10 support was considered and
+dropped before any code was written. One codebase, one binary per architecture, running
+on Windows 11 Home and Windows 11 Pro.
+
+1. **Home vs Pro is NOT a build target.** Pro and Home expose an identical Win32/WinRT
+   API surface. Pro differs only in Group Policy, BitLocker, Hyper-V, domain/Intune
+   join. We never branch on edition — we branch on **policy being able to block us**
+   (notification access, shell replacement, registry writes on managed machines), and we
+   test on Pro to catch exactly that.
+2. **Windows 11 is still not one platform.** 21H2 (22000), 22H2 (22621), 23H2 (22631)
+   and 24H2 (26100) differ in ways that matter to us: Mica needs 22621, the tray became
+   XAML at 22621, and virtual-desktop internals change per build. So runtime capability
+   gating (§17) stays — it is just a narrower matrix now.
+
+- **Minimum supported build: Windows 11 21H2 (22000).**
+  **Recommended: 22H2 (22621) or later**, where Mica and the modern backdrops exist.
+- **Architectures:** x64 and arm64, both tested.
+- Multi-monitor and per-monitor DPI are first-class from day one. Every surface handles
+  `WM_DPICHANGED`, display hot-plug and resolution change.
+- English only in v1, but all strings go through a resource layer from the start.
+
+**What dropping Windows 10 buys us:** no legacy-acrylic path, no "foreign titlebars can't
+be themed" caveat, no classic-tray-only story, WebView2 preinstalled, one material set in
+`tokens.json` instead of two. Roughly 3–4 weeks of work and a permanent class of bug.
+
+**What it costs:** the large Windows 10 install base, which was arguably the audience most
+annoyed by their UI. If that is ever revisited, §17 shows exactly what would have to come
+back — the gating architecture is built to make re-adding an OS cheap.
+
+---
+
+## 3. Stack decision — **Rust**
+
+**Chosen: Rust (stable, MSVC toolchain) with the `windows` crate (windows-rs).**
+
+Why Rust wins here:
+- The project is ~70% Win32 + COM + WinRT interop. `windows-rs` is generated from
+  Microsoft's own Windows Metadata, so it covers Win32, COM **and** WinRT (needed for
+  notification listener, media transport controls, Bluetooth radio) in one crate.
+  No other non-Microsoft language has that coverage.
+- A shell surface runs 24/7 on the user's machine. No GC pauses, no runtime to install,
+  ~10–20 MB resident per process, single static `.exe`. This is the exact workload
+  where Rust's lack of a runtime is a real user-visible win.
+- Memory safety matters more than usual: we hold raw HWNDs, COM pointers, hook
+  callbacks and shell-hook messages. A crash in the dock looks like "Windows broke".
+
+Rejected alternatives (recorded so we don't relitigate):
+- **C# + WinUI 3 / WPF** — fastest UI development, best WinRT ergonomics. Rejected as
+  the *core*: .NET runtime weight + GC jitter in an always-on compositor-adjacent
+  process, and WinUI 3 unpackaged/always-on-top/click-through behaviour is fragile.
+  *Still allowed* as a tool for one-off prototypes.
+- **C++ / Win32 direct** — maximum control, worst iteration speed, and we'd hand-roll
+  every COM lifetime. No upside over Rust here.
+- **Python** — ruled out. Cannot ship a low-latency, low-memory, always-on-top,
+  hook-installing shell surface in Python. Fine for build scripts only.
+- **Electron for everything** — ~120 MB+ per surface, poor input latency, battery cost.
+  Ironic for a "minimalist UX" product.
+
+### UI rendering decision (the part that actually decides the look)
+
+Two tiers, on purpose:
+
+1. **Performance-critical, always-visible surfaces — dock, menu bar, Mission Control:**
+   custom GPU renderer. `winit` (window + input) + `wgpu` (draw) + `cosmic-text`
+   (text shaping) + `lyon`/`vello` (vector). Gives us real spring animations, dock
+   magnification at display refresh rate, pixel control, and click-through hit testing.
+2. **Content-heavy, occasionally-visible surfaces — Settings, Control Center,
+   Notification Center, Spotlight results:** WebView2 via **Tauri 2**. CSS gets us
+   blur, typography and layout iteration 5× faster, and these windows are not hot paths.
+
+Phase 0 ships a Tauri-only prototype of *everything* to validate design fast; the dock
+is then rewritten on tier 1 once its motion budget (§10) is measured and missed.
+**Decision rule:** a surface moves to tier 1 only when it provably misses the budget.
+
+Supporting crates to standardise on: `tokio` (async, current-thread per surface),
+`serde` + `toml` (config), `tracing` + `tracing-appender` (logs), `thiserror`,
+`parking_lot`, `notify` (config hot-reload).
+
+---
+
+## 4. Repo layout (target)
+
+```
+lumen/
+  Cargo.toml                # workspace
+  crates/
+    lumen-core/             # config, IPC client/server, theme tokens, logging, errors
+    lumen-winapi/           # ALL unsafe Win32/COM/WinRT wrapped in safe APIs. No unsafe outside this crate.
+    lumen-shell/             # background service: shell hooks, window registry, virtual desktops, hotkeys
+    lumen-dock/             # dock surface (tier 1)
+    lumen-menubar/          # menu bar surface (tier 1)
+    lumen-panels/           # Control Center + Notification Center (Tauri)
+    lumen-spotlight/        # search surface (Tauri)
+    lumen-missioncontrol/   # expose grid (tier 1, DWM thumbnails)
+    lumen-settings/         # settings app (Tauri)
+  assets/                   # ORIGINAL icons, cursors, sounds, wallpapers (see §8)
+  design/                   # Figma exports, motion specs, design tokens json
+  installer/                # MSIX manifest, bootstrapper, signing scripts
+  docs/                     # ADRs, API notes
+  knowledge.md  plan.md
+```
+
+Rule: **all `unsafe` lives in `lumen-winapi`.** Every other crate is
+`#![forbid(unsafe_code)]`. This is the single most important structural rule.
+
+---
+
+## 5. Architecture
+
+- **One background process (`lumen-shell`)** owns global state: window registry,
+  shell hook messages, virtual desktop state, global hotkeys, config, and the
+  tray/recovery UI. It is the only process allowed to install hooks.
+- **Each surface is its own process**, so a dock crash doesn't take down notifications.
+  Surfaces are supervised and restarted by `lumen-shell` with backoff.
+- **IPC:** Windows named pipes, length-prefixed JSON (serde) in v1; switch to a binary
+  codec only if profiling demands it. Schema versioned from commit 1.
+- **Config:** single `%APPDATA%\Lumen\config.toml`, hot-reloaded via `notify`.
+  Settings app writes it; `lumen-shell` broadcasts changes over IPC.
+- **Design tokens** (`design/tokens.json`) are the single source of colours, radii,
+  blurs, type scale, spring constants — consumed by both the Rust renderer and the
+  WebView CSS. Never hardcode a colour in a surface.
+
+---
+
+## 6. Windows API map (the actual hard knowledge)
+
+Hide / coexist with the real taskbar
+- Prefer `SHAppBarMessage(ABM_SETSTATE, ABS_AUTOHIDE | ABS_ALWAYSONTOP)` over killing
+  `explorer.exe`. Never kill Explorer — it owns the desktop, wallpaper, Alt-Tab, drag/drop.
+- Find it via `FindWindow("Shell_TrayWnd", null)`; secondary monitors use
+  `Shell_SecondaryTrayWnd`.
+
+Reserve screen space for our dock/menu bar
+- Register our windows as appbars: `SHAppBarMessage` `ABM_NEW` → `ABM_QUERYPOS` →
+  `ABM_SETPOS`. Without this, maximized windows sit under the dock.
+
+App inventory + icons
+- Installed apps: shell namespace `shell:AppsFolder` (`FOLDERID_AppsFolder`) via
+  `IShellItem`/`IEnumShellItems` — gives Win32 **and** UWP/MSIX entries uniformly.
+- High-res icons: `IShellItemImageFactory::GetImage` (ask for 256px, not `SHGetFileInfo`).
+
+Running windows / focus events
+- `RegisterShellHookWindow` + `RegisterWindowMessage("SHELLHOOK")` → `HSHELL_WINDOWCREATED`,
+  `HSHELL_WINDOWDESTROYED`, `HSHELL_WINDOWACTIVATED`, `HSHELL_REDRAW`.
+- Enumerate with `EnumWindows`, filter cloaked windows via
+  `DwmGetWindowAttribute(DWMWA_CLOAKED)` (critical: UWP apps leave ghost HWNDs).
+- Owner process: `GetWindowThreadProcessId` + `QueryFullProcessImageNameW`.
+
+Live window previews (dock hover, Mission Control)
+- `DwmRegisterThumbnail` / `DwmUpdateThumbnailProperties`. Can position + scale a live
+  thumbnail into our window. Cannot rotate or 3D-transform it — accept that limit.
+
+Virtual desktops / Spaces
+- Public `IVirtualDesktopManager` only answers "is this window on the current desktop".
+- Switching/creating desktops needs **undocumented** `IVirtualDesktopManagerInternal`,
+  whose CLSID and vtable **change between Windows builds**. Must be behind a
+  build-gated shim table with a graceful "unsupported build" fallback. Treat every
+  Windows update as a possible break here.
+
+Notifications
+- `Windows.UI.Notifications.Management.UserNotificationListener`.
+  **Requires the `userNotificationListener` capability → requires package identity.**
+  Consequence: Lumen must ship as an **MSIX (packaged full-trust Win32)**, or carry a
+  sparse package for identity. This is a hard packaging constraint, decided early.
+- User must grant access; handle denial without breaking the panel.
+
+Audio / brightness / radios / battery / media
+- Volume: `IAudioEndpointVolume`; per-app: `IAudioSessionManager2`.
+- Brightness: internal panel via WMI `WmiMonitorBrightnessMethods`; external monitors
+  via DDC/CI `SetMonitorBrightness` (`dxva2.dll`) — flaky, feature-detect per monitor.
+- Wi-Fi: `WlanOpenHandle` / `WlanEnumInterfaces` / `WlanScan` / `WlanGetAvailableNetworkList`.
+- Bluetooth: WinRT `Windows.Devices.Radios.Radio` to toggle, `Windows.Devices.Bluetooth` to enumerate.
+- Battery: `GetSystemPowerStatus` (fast) or WinRT `Windows.Devices.Power.Battery` (detail).
+- Now Playing: `GlobalSystemMediaTransportControlsSessionManager` (WinRT) — gives
+  title/artist/art/transport for Spotify, browsers, etc.
+
+Search (Spotlight)
+- Files: Windows Search index via OLE DB provider `Search.CollatorDSO`, SQL over
+  `SystemIndex`. No extra install, respects the user's index.
+- Do **not** link the Everything SDK into the shipped binary without a license review
+  (§8). Optional detect-and-use integration only.
+
+Input
+- Hotkeys: `RegisterHotKey` for fixed combos; `WH_KEYBOARD_LL` low-level hook only for
+  the opt-in "Cmd-key profile". Document that low-level hooks can trip anti-cheat.
+- Touchpad gestures: Windows Precision Touchpad exposes raw HID digitizer reports via
+  `RegisterRawInputDevices` + `WM_INPUT` → parse contacts for 3/4-finger swipes.
+  Legacy Synaptics/ELAN non-precision touchpads cannot do this — detect and disable.
+
+Look & feel
+- Blur/vibrancy: Win11 22H2+ `DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)`
+  (Mica / Acrylic). Older: undocumented `SetWindowCompositionAttribute`
+  (`ACCENT_ENABLE_ACRYLICBLURBEHIND`) or our own backdrop blur in `wgpu`.
+- Rounded corners: `DWMWA_WINDOW_CORNER_PREFERENCE` (Win11 only).
+- Other apps' titlebars: `DWMWA_CAPTION_COLOR` / `DWMWA_TEXT_COLOR` can be set on
+  **another process's HWND** from outside — that is our no-injection lever for making
+  foreign titlebars dark/consistent.
+- System dark mode: registry `HKCU\...\Themes\Personalize\AppsUseLightTheme` and
+  `SystemUsesLightTheme`, then broadcast `WM_SETTINGCHANGE` with `"ImmersiveColorSet"`.
+- Cursors: `HKCU\Control Panel\Cursors` + `SystemParametersInfo(SPI_SETCURSORS)`.
+- Sounds: `HKCU\AppEvents\Schemes`.
+
+Lifecycle
+- Autostart: MSIX `StartupTask` extension (preferred) or `HKCU\...\Run`.
+- Updates: **Velopack** (works well with Rust, delta updates, handles the Windows
+  install/update dance) — chosen over hand-rolling.
+- Must be signed. Unsigned shell software + hooks = SmartScreen + Defender friction.
+  Budget a code-signing certificate (standard OV + reputation build-up, or EV).
+
+---
+
+## 7. Hard constraints — what cannot be cloned, and the honest substitute
+
+Write these on the wall. Half of this project's risk is promising macOS behaviour
+Windows physically does not expose.
+
+1. **No global application menu.** macOS apps publish their menu to the system;
+   Windows has no such protocol. Best effort is scraping a focused window's menu via
+   UI Automation, which fails for Office, Electron, Chrome, Qt and most modern apps.
+   → **Substitute:** our menu bar is a status bar (clock, status items, popovers) plus
+   an app-name chip with Lumen-provided commands. Market it that way. Optional
+   experimental UIA menu extraction, off by default.
+2. **No restyling other apps' internals without injection.** Win32 common controls
+   need a patched `uxtheme.dll` (SecureUxTheme-class hacks) to accept unsigned
+   `.msstyles`. We will not bundle that: it breaks on Windows updates and is a support
+   nightmare. → Substitute: titlebar colour + corner API + dark mode + our own surfaces.
+3. **Traffic lights on arbitrary windows** require either injection or a floating
+   overlay window tracking the focused window's titlebar rect. v1 = overlay, flagged
+   experimental; it will flicker on some apps and must be easy to turn off.
+4. **Cmd-key semantics conflict.** Windows uses Ctrl for copy/paste and Win for shell
+   shortcuts. A global Win↔Ctrl remap breaks muscle memory and some apps. Ship as an
+   opt-in profile with a visible kill switch, never a default.
+5. **Virtual desktop internals are undocumented** and break on Windows builds. Plan for
+   a per-build shim and a degraded mode.
+6. **Mission Control fidelity is capped** by DWM thumbnails: live, scalable, but not
+   freely transformable; windows cannot be "lifted" in 3D like macOS.
+7. **System-wide font substitution is destructive** (registry `FontSubstitutes` /
+   replacing Segoe UI breaks apps). → Substitute: our surfaces use Inter; offer a
+   documented, reversible, opt-in system font tweak at most.
+8. **Fullscreen/exclusive games and anti-cheat** dislike always-on-top overlays and
+   low-level hooks. Need auto-suspend of all surfaces when a fullscreen exclusive
+   window is foreground (`QueryFullscreenWindow` heuristics via shell hook).
+9. **Login/lock screen, boot animation, Alt-Tab chrome** are not ours. Windows owns
+   them. Don't promise them.
+
+---
+
+## 8. Legal & asset rules (non-negotiable)
+
+- **Ship zero Apple assets.** No SF Pro / SF Symbols (Apple's license permits use only
+  for Apple-platform UI work, and forbids redistribution), no Apple icons, no macOS
+  wallpapers, no macOS system sounds, no Finder/Launchpad/Siri marks.
+- Fonts: **Inter** (OFL) for UI, **JetBrains Mono** or **Geist Mono** (OFL) for mono.
+- Icons: commission or draw an **original** set in the same visual language
+  (squircle, soft gradient, consistent grid). Lucide/Phosphor (MIT/ISC) as a base for
+  glyphs.
+- Wallpapers, cursors, sounds: original or clearly-licensed (CC0/OFL/MIT). Record the
+  license of every asset in `assets/LICENSES.md`.
+- Naming/marketing: position as *"macOS-inspired"*, never as macOS, never using Apple
+  marks, never "macOS for Windows" in the product name. Trade-dress risk scales with
+  how literally you copy; the differentiator is "same calm, our own craft".
+- Check the license of every third-party SDK before linking (Everything SDK, any
+  GPL tool). A proprietary paid product cannot statically link GPL code.
+- MSIX + Store distribution has its own content rules; the Store may reject shell
+  replacements — assume direct distribution first.
+
+---
+
+## 9. Dev environment (we are on macOS)
+
+Current host is macOS 26.3.1 (Apple Silicon), no Rust installed, Node 22 present.
+Cross-compiling Rust → `*-pc-windows-msvc` from macOS is not practical (MSVC linker,
+WebView2, MSIX tooling, and nothing can be *tested*). So:
+
+- **Primary dev happens inside Windows 11**, one of:
+  (a) Parallels Desktop / VMware Fusion running Windows 11 **arm64** on this Mac —
+      good for UI work; note you are then testing arm64, so CI must also build x64;
+  (b) a physical x64 Windows laptop — required at least for final verification,
+      touchpad gestures, multi-monitor, battery, and real-world app zoo testing;
+  (c) a cloud Windows box (Azure/AWS) for CI-adjacent manual testing.
+- **This macOS checkout is for planning, design and docs** (knowledge.md, plan.md,
+  design tokens, Figma, asset pipeline). Treat it as the design/repo home; the Rust
+  build must be exercised on Windows.
+- **CI:** GitHub Actions `windows-latest` runners — build x64 + arm64, run tests,
+  produce MSIX artifacts. Set this up in Phase 0 so "it builds on Windows" is never a
+  question.
+- Required on the Windows box: Rust stable + MSVC toolchain, Visual Studio Build Tools,
+  Windows SDK, WebView2 Evergreen runtime, Windows Terminal, and **a VM snapshot taken
+  before the first time Lumen touches the shell** (see §11).
+
+---
+
+## 10. Performance & quality budget (treat as acceptance criteria)
+
+- Idle total CPU across all Lumen processes: **< 0.5%** on a 4-core laptop.
+- Total resident memory: **< 150 MB** with all surfaces loaded; dock alone < 25 MB.
+- Dock magnification / hover animation: hold display refresh (60/120 Hz), no frame
+  over 8 ms at 120 Hz.
+- Spotlight: first keystroke → results painted **< 80 ms** for app results.
+- Panel open animation start: **< 50 ms** after click.
+- Cold start to dock visible after login: **< 1.5 s**.
+- Battery: no measurable wake-up storm — no polling loop faster than 1 s, prefer
+  event subscriptions (shell hook, WinRT events) over timers everywhere.
+
+---
+
+## 11. Safety rules (the user's PC must always be recoverable)
+
+1. **Never kill or replace `explorer.exe`.** Auto-hide the taskbar; never delete it.
+2. Every system change (registry, taskbar state, cursors, theme) is written through one
+   module that records the previous value to `%APPDATA%\Lumen\restore.json`.
+3. Ship `lumen-restore.exe`: a tiny standalone binary that reverts **everything** and
+   can run even if the main app won't start. Document it in the installer.
+4. Global panic hook: any surface panic → log, restore taskbar visibility, show a
+   tray balloon, restart surface. A crash must never leave the user with no taskbar.
+5. Hotkey **Ctrl+Alt+Shift+L = panic exit** (restore shell, quit Lumen) hardcoded.
+6. Uninstall reverts all system changes and asks nothing beyond confirmation.
+7. No telemetry without explicit opt-in; no personal data (file names, window titles,
+   app usage) ever leaves the machine.
+
+---
+
+## 12. Decision log
+
+| # | Date | Decision | Why |
+|---|---|---|---|
+| 1 | 2026-11-30 | Rust + windows-rs as core language | WinRT+Win32+COM coverage, no runtime, always-on process |
+| 2 | 2026-11-30 | Two-tier UI: wgpu for dock/menubar/expose, Tauri 2 (WebView2) for panels/settings | motion fidelity where it's seen, iteration speed where it isn't |
+| 3 | 2026-11-30 | Multi-process, supervised by `lumen-shell` | one surface crashing must not kill the shell experience |
+| 4 | 2026-11-30 | MSIX packaged full-trust distribution | `userNotificationListener` capability needs package identity |
+| 5 | 2026-11-30 | No DLL injection, no uxtheme patching in v1 | update fragility, AV flags, support cost |
+| 6 | 2026-11-30 | All unsafe confined to `lumen-winapi` | the only way this stays maintainable |
+| 7 | 2026-11-30 | Zero Apple assets; Inter + original icon set | license + trade-dress risk |
+| 8 | 2026-11-30 | Velopack for updates | handles Windows update semantics; not worth hand-rolling |
+| 9 | 2026-11-30 | Dock ships first as the standalone proof | highest visible value per unit of work |
+| 10 | 2026-11-30 | Tray/status items: mirror mode by default, Full Shell Mode opt-in | Explorer owns the tray; mirroring is fragile but safe, shell replacement is perfect but risky |
+| 11 | 2026-11-30 | Build our own widget framework + SDK | Windows 11 Widgets are not hostable by third parties |
+| 12 | 2026-11-30 | Dock badges come from our notification counts | other apps' taskbar overlay badges are not readable from outside |
+| 13 | 2026-11-30 | App categories from a curated list + heuristics + user override | Windows ships no reliable app category metadata |
+| 14 | 2026-11-30 | ~~Win10 + Win11~~ → **Windows 11 only (22000+), Home and Pro** | revised same day, before any code: drops the legacy-acrylic, classic-tray and foreign-titlebar caveats; ~3–4 weeks saved |
+| 15 | 2026-11-30 | Runtime capability gating only — no compile-time OS branching | one binary, one test surface, no "Windows 10 edition" to maintain |
+| 16 | 2026-11-30 | Missing capability = feature removed from the UI, not greyed out | 21H2 must feel complete, not crippled |
+| 17 | 2026-11-30 | Installer probes WebView2 and chains the bootstrapper if absent | preinstalled on Win11 but removable by users/enterprise; every Tauri surface depends on it |
+
+---
+
+## 13. Open questions (answer as we learn)
+
+- [ ] Which Windows dev machine is primary — Parallels arm64 VM, or physical x64 laptop?
+- [ ] Monetization: one-time license + trial, or free dock with paid suite?
+- [ ] Settings app: Tauri now, or defer and ship a config.toml + tray menu in v0.1?
+- [ ] Is the "Cmd-key profile" worth the anti-cheat/low-level-hook risk at all?
+- [ ] Product name (must survive a trademark search; "Lumen" is a placeholder).
+- [ ] Full Shell Mode: ship it at all, or stay Coexist-only forever?
+- [ ] Minimum build: hold at 22000, or raise to 22621 and make Mica mandatory?
+- [ ] Weather + calendar widgets need network/accounts — own proxy, or direct API keys?
+- [ ] Who draws the original icon set, and when (it gates every screenshot we publish)?
+
+---
+
+## 14. Glossary
+
+- **Appbar** — a Win32 window registered via `SHAppBarMessage` that reserves desktop
+  edge space so maximized windows don't cover it.
+- **Cloaked window** — an HWND that exists but is hidden by DWM (common for UWP).
+  Must be filtered out of any window list.
+- **DWM** — Desktop Window Manager, Windows' compositor. Source of thumbnails, blur,
+  corners, titlebar colour.
+- **Mica / Acrylic** — Windows 11 system backdrop materials (vibrancy equivalents).
+- **MSIX** — modern Windows package format; grants package identity and capabilities.
+- **Shell hook** — mechanism to receive window create/destroy/activate events.
+- **Surface** — one Lumen UI process (dock, menu bar, panel, …).
+- **UIA** — UI Automation, Windows' accessibility API; our only (partial) route to
+  another app's menus.
+
+---
+
+## 15. Reference UI inventory (from the user's own macOS, `design/reference/`)
+
+Source screenshots, kept in repo:
+`01-menubar.png`, `02-dock.webp`, `03-notification-center-widgets.webp`,
+`04-desktop-launchpad-missioncontrol.webp`.
+
+These are the target. Every element below is listed with its Windows feasibility, so no
+one re-discovers the hard parts later.
+
+Legend: **F** = full parity possible · **P** = partial / degraded · **S** = needs
+Full Shell Mode (§16) · **N** = not possible, substitute required.
+
+### 15.1 Menu bar (`01-menubar.png`, `04-…`)
+
+| Element | Rating | Windows route |
+|---|---|---|
+| Clock + date, calendar popover | F | our own |
+| Battery % + charging bolt | F | `GetSystemPowerStatus`, WinRT `Battery` for detail |
+| Wi-Fi glyph + network list | F | `WlanOpenHandle`/`WlanGetAvailableNetworkList` |
+| Do Not Disturb / Focus moon | P | read Windows focus state with `SHQueryUserNotificationState`; our own DND suppresses Lumen alerts. Setting Windows' own Focus Assist is undocumented — don't promise it |
+| Spotlight glyph | F | ours |
+| Control Center glyph | F | ours |
+| Location-in-use arrow | P | poll `HKCU\…\CapabilityAccessManager\ConsentStore\location\*` `LastUsedTimeStart/Stop` (2 s). Same trick gives **mic and camera in-use dots** — a privacy feature worth shipping |
+| **Third-party status items** (Telegram, Claude, WPS…) | **P / S** | see 15.1.1 — the single hardest item in the whole product |
+| Per-app menus (File Edit View Window Help) | **N** | no protocol on Windows (§7.1). Substitute: app chip + Lumen commands; opt-in UIA scrape; long-shot "Lumen Menu SDK" apps can publish to |
+
+#### 15.1.1 Getting other apps' tray icons into our menu bar
+
+Windows' equivalent of macOS status items is the **system tray**, and the tray is owned
+by `explorer.exe`. Apps call `Shell_NotifyIcon`, which sends `WM_COPYDATA` to the window
+of class `Shell_TrayWnd`. Only the registered shell receives those.
+
+Two routes, both planned:
+
+- **(a) Mirror mode — Phase 2, best effort, ships by default.**
+  **Primary path (22621+, the common case):** the tray is XAML and the classic toolbar is
+  gone for primary icons — use **UI Automation** over the tray and
+  `NotifyIconOverflowWindow` to enumerate and `Invoke` items.
+  **Fallback path (21H2 / 22000):** walk `Shell_TrayWnd → TrayNotifyWnd → SysPager →
+  ToolbarWindow32` and read `TBBUTTON` structs cross-process (`TB_GETBUTTON` +
+  `ReadProcessMemory` into the Explorer process), proxying clicks back as the tray would. Icons come back low-res or not at all → fall back to `PrintWindow`
+  cropping the tray rect.
+  Verdict: works, version-sensitive, will break on Windows updates. Feature-flag it,
+  degrade to "status items unavailable" rather than crash.
+
+- **(b) Full Shell Mode — Phase 9, opt-in.** See §16. We become the shell, so we receive
+  `Shell_NotifyIcon` directly: real icons, real tooltips, real context menus, zero
+  scraping. Perfect fidelity, much higher risk.
+
+### 15.2 Dock (`02-dock.webp`)
+
+| Element | Rating | Route |
+|---|---|---|
+| Magnification, hover label tooltip | F | our renderer |
+| Running indicator dots | F | window registry (shell hook) |
+| Separator between pinned / recent / minimized | F | ours |
+| **Notification badge** (red "1" on Settings) | F | count per-app unread from `UserNotificationListener` and badge the dock item. Reading other apps' own taskbar overlay icons is not exposed — our count is the source |
+| **Minimized window thumbnails** (right section) | F | capture the last frame with `PrintWindow`/DWM **before** minimize; a minimized window's live DWM thumbnail is blank |
+| **Stacks / folders** (Downloads fan) | F | shell folder enumeration + fan/grid/list views, our animation |
+| **Trash** | F | `SHQueryRecycleBin` (full/empty state + count), `SHEmptyRecycleBin`, drop-to-delete via `IDropTarget` |
+| Drag file onto app icon to open with it | F | `IDropTarget` + `ShellExecuteEx` |
+| Launch bounce, genie minimize | F | our renderer |
+
+### 15.3 Notification Center / Widgets (`03-…webp`)
+
+This screenshot is a **widget canvas**, which Windows has no third-party-hostable
+equivalent of. Windows 11's own Widgets board is closed: the `Windows.Widgets` API lets
+apps *provide* widgets to Microsoft's board, not for us to *consume* them. So we build
+our own widget framework and our own SDK.
+
+| Widget | Rating | Route |
+|---|---|---|
+| Battery rings — laptop | F | `GetSystemPowerStatus` |
+| Battery rings — headphones / peripherals | P | BLE GATT Battery Service `0x180F` via `Windows.Devices.Bluetooth.GenericAttributeProfile`, and HID battery usage page `0x85` for mice/keyboards. **Classic Bluetooth headsets (HFP `AT+IPHONEACCEV`) are not exposed by Windows** — those will show "unknown" |
+| Calendar month grid | F | ours |
+| Calendar *events* | P | Windows has no system calendar API for third parties. v1: month grid only; later: per-provider OAuth (Microsoft Graph, Google) or local `.ics` |
+| Weather + hourly | F | third-party weather API; coarse location only, opt-in, no PII (§8/§11) |
+| Analog clock, flip clock | F | ours |
+| Photo widget | F | local folder |
+| Edit mode: add / drag-reorder / resize (S,M,L) | F | ours |
+| Third-party widgets | F (later) | our own widget SDK — a declarative manifest + WebView render target |
+
+### 15.4 Launchpad / "Applications" view (`04-…webp`)
+
+Grid of all apps with auto categories (Productivity & Finance, Social, Developer Tools,
+Utilities, Entertainment, Creativity, Other), search-to-filter, pages.
+
+- App list: F — `shell:AppsFolder` already built in Phase 1.
+- **Categorisation: P** — Windows ships no reliable app category metadata. Strategy, in
+  order: (1) a curated `categories.toml` we ship and update for the top ~2000 apps,
+  (2) Start-menu folder + publisher + exe version-info heuristics, (3) "Other",
+  (4) user override by drag, which is remembered. Be honest that it's a curated list.
+- Uninstall from the grid: F — ARP `UninstallString` for Win32, `Get-AppxPackage`
+  removal for MSIX/UWP.
+- Folders, drag-reorder, pages: F.
+
+### 15.5 Mission Control / Spaces bar (`04-…webp`, bottom strip)
+
+- Window grid with live previews: F (DWM thumbnails, §6).
+- **Per-desktop thumbnails in the Spaces bar: P** — windows on *other* virtual desktops
+  are DWM-cloaked, so their live thumbnail is blank. Cache a composite per desktop from
+  the last time it was visible, and refresh on switch.
+- Drag a window between desktops, "Apps" (App Exposé) button: P, depends on the
+  undocumented virtual-desktop shim (§7.5).
+
+### 15.6 Deliberate extras — where we beat macOS on Windows
+
+Asked for: "additional things as well". These are cheap on Windows and are good
+differentiators:
+
+- **Per-app volume mixer** in Control Center (`IAudioSessionManager2`) — macOS has no
+  built-in equivalent.
+- **Mic / camera / location in-use indicators** in the menu bar, per app.
+- **Peripheral battery everywhere** (HID mice, keyboards, controllers).
+- **Window tiling beyond macOS**: thirds, quarters, custom zones, keyboard-driven.
+- **Alt-Tab with live thumbnails** styled like macOS Cmd-Tab (the user already runs
+  AltTab on macOS — treat it as a required feature, not a nice-to-have).
+- **Clipboard history** surfaced in Spotlight.
+- **Hot corners.**
+- **Per-app keyboard-shortcut profiles** (opt-in, §7.4).
+
+### 15.7 App zoo for compatibility testing (from the user's own machine)
+
+Chrome, Firefox, Edge, Telegram, WhatsApp, Discord, WPS Office, Microsoft Office,
+Adobe Acrobat, Yandex Music, Spotify, Steam + one fullscreen game, VS Code, an Electron
+app, a UWP/MSIX app, Windows Terminal/WSL. Plus whatever installs a tray icon with a
+custom context menu — that is the class that breaks mirror mode.
+
+---
+
+## 16. Full Shell Mode (opt-in, Phase 9) — the "do it properly" escape hatch
+
+Replacing the Windows shell means setting
+`HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell` to `lumen-shell.exe`
+instead of `explorer.exe` (per-user, no system-wide change needed). Prior art: Cairo
+Shell, bbLean, Emerge Desktop.
+
+What it buys:
+- We own `Shell_TrayWnd` → **real tray icons, tooltips and context menus** in the menu
+  bar, with no scraping and no version fragility.
+- Full control of taskbar space, `TaskbarCreated` semantics, shell hook delivery.
+- No more fighting Explorer re-asserting the taskbar.
+
+What it costs — we must then provide, or deliberately delegate:
+- Desktop window + wallpaper + desktop icons + right-click menu
+- Drag-and-drop between desktop and apps
+- Alt-Tab and Win+Tab (Explorer's are gone)
+- File dialogs still work (they're `comdlg32`, not Explorer) — verify
+- Explorer windows still open for file browsing — verify
+- Recovery: if `lumen-shell.exe` fails to start, the user gets a **black screen**.
+  Mandatory mitigations: watchdog that restores `explorer.exe` after N failed starts,
+  `lumen-restore.exe` runnable from Task Manager → Run new task, and a documented
+  Safe Mode path. **Do not ship this without that recovery story tested.**
+
+Decision: default install is **Coexist Mode** (Explorer alive, taskbar auto-hidden).
+Full Shell Mode is an advanced, clearly-warned opt-in for users who want perfect
+status items.
+
+---
+
+## 17. Capability matrix & runtime gating (across Windows 11 builds)
+
+Windows 11 is not one target. This section is the contract that keeps one binary working
+from 21H2 to 24H2 and beyond.
+
+### 17.1 The rule
+
+**No compile-time OS branching. Ever.** No `#[cfg]` per Windows version, no separate
+build per release, no "21H2 edition" of the installer. One binary per architecture asks
+`caps()` at runtime and adapts.
+
+Version detection uses `RtlGetVersion` (ntdll), **not** `GetVersionEx` or
+`VerifyVersionInfo` — those lie to unmanifested processes and report 6.2 forever.
+Where possible, prefer **feature probing over version checks**: call the API, check the
+`HRESULT`, cache the result. Version numbers are the fallback, not the first choice.
+
+```rust
+// lumen-winapi::caps — built once at startup, immutable, queried everywhere
+pub struct Caps {
+    pub build: u32,              // real build via RtlGetVersion
+    pub supported: bool,         // build >= 22000
+    pub mica: bool,              // >= 22621, probed
+    pub rounded_corners: bool,   // >= 22000, probed
+    pub caption_color: bool,     // >= 22000, probed
+    pub tray_style: TrayStyle,   // Classic (22000) | Xaml (22621+)
+    pub virtual_desktop: VdSupport, // Shim(build) | Unsupported
+    pub webview2: bool,          // runtime present (preinstalled on 11, can be removed)
+    pub precision_touchpad: bool,
+    pub managed_device: bool,    // policy may block us (Pro / Intune / domain)
+    pub edition: String,         // DIAGNOSTIC LOGGING ONLY — never branch on it
+}
+```
+
+Every surface asks `caps` and **removes** unsupported UI. Never grey out, never error.
+Below build 22000 the app shows one honest dialog and exits — it does not half-run.
+
+### 17.2 The matrix
+
+| Capability | 21H2 (22000) | 22H2 (22621) | 23H2 (22631) | 24H2 (26100) | Fallback on 21H2 |
+|---|---|---|---|---|---|
+| Dock, menu bar, appbars (`SHAppBarMessage`) | ✅ | ✅ | ✅ | ✅ | — |
+| Shell hook window events | ✅ | ✅ | ✅ | ✅ | — |
+| DWM thumbnails (previews, Mission Control) | ✅ | ✅ | ✅ | ✅ | — |
+| `UserNotificationListener` (needs MSIX identity) | ✅ | ✅ | ✅ | ✅ | — |
+| Media transport controls (Now Playing) | ✅ | ✅ | ✅ | ✅ | — |
+| Core Audio volume + per-app mixer | ✅ | ✅ | ✅ | ✅ | — |
+| Wi-Fi / Bluetooth / battery / HID + BLE battery | ✅ | ✅ | ✅ | ✅ | — |
+| Windows Search (`Search.CollatorDSO`) | ✅ | ✅ | ✅ | ✅ | — |
+| Raw-input touchpad gestures | ✅ | ✅ | ✅ | ✅ | — |
+| Privacy indicators (ConsentStore registry) | ✅ | ✅ | ✅ | ✅ | — |
+| `DWMWA_WINDOW_CORNER_PREFERENCE` | ✅ | ✅ | ✅ | ✅ | — |
+| `DWMWA_CAPTION_COLOR` on foreign windows | ✅ | ✅ | ✅ | ✅ | — |
+| WebView2 runtime | ✅ preinstalled | ✅ | ✅ | ✅ | installer still probes and chains the bootstrapper |
+| **Mica / `DWMWA_SYSTEMBACKDROP_TYPE`** | ❌ | ✅ | ✅ | ✅ | acrylic via `SetWindowCompositionAttribute`, else our own `wgpu` backdrop |
+| **Tray mirroring path** | classic `ToolbarWindow32` + `TB_GETBUTTON` | ⚠️ XAML → UI Automation | ⚠️ XAML | ⚠️ XAML | both paths ship; `caps.tray_style` picks |
+| Virtual desktops (internal COM) | ⚠️ own CLSIDs | ⚠️ changed | ⚠️ changed | ⚠️ changed | shim table per build; else Spaces UI hidden |
+
+### 17.3 Consequences we accept
+
+- **21H2 loses Mica only.** Our own surfaces already render their own backdrop in
+  `wgpu`; the gap is limited to the Tauri panels, which resolve a token value instead.
+- **The XAML tray is the common case now** (22621+), so the UI Automation mirroring path
+  is the primary implementation and the classic path is the 21H2 fallback — the reverse
+  of the earlier Windows 10 plan. Build the XAML path first.
+- Virtual-desktop internals still change per build. Unchanged risk, unchanged mitigation:
+  a build-keyed shim table and a clean "Spaces unavailable" degradation.
+- `tokens.json` carries **one material set** with a `mica`/`acrylic` resolution at
+  startup from `caps`.
+
+### 17.4 Policy / managed machines (the real Pro difference)
+
+On domain-joined or Intune-managed Pro machines, Group Policy can block: notification
+listener access, registry writes under `HKCU\...\Policies`, startup tasks, shell
+replacement (Phase 9) and MSIX sideloading. Detect once at startup (`managed_device`),
+log it, and degrade with an honest message — never retry in a loop against a policy that
+will keep saying no.
+
+### 17.5 Testing requirement (binding)
+
+CI builds x64 + arm64 from one source tree. Manual verification per release runs on
+**snapshotted VMs**: Win11 Home 24H2, Win11 Pro 24H2, Win11 22H2 (the Mica boundary is
+*below* it, so it is the oldest common config), and one 21H2 image for the no-Mica +
+classic-tray path — plus a domain-joined or Intune-enrolled Pro image for the policy
+path. Every phase's exit criteria apply on 21H2 as well as 24H2.

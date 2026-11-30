@@ -1,0 +1,52 @@
+//! IPC schema between `lumen-shell` and the surfaces.
+//!
+//! Phase 0 defines the schema and versions it; the named-pipe transport lands with the
+//! first surface in Phase 1. Every message carries `schema` so a surface built against
+//! an older shell refuses to talk rather than misbehaving (`knowledge.md` §5).
+
+use serde::{Deserialize, Serialize};
+
+/// Bumped on any incompatible change to the messages below.
+pub const SCHEMA: u32 = 1;
+
+/// Named-pipe address. One pipe per user session.
+pub const PIPE_NAME: &str = r"\\.\pipe\lumen-shell";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Envelope<T> {
+    pub schema: u32,
+    pub payload: T,
+}
+
+impl<T> Envelope<T> {
+    pub fn new(payload: T) -> Self {
+        Self { schema: SCHEMA, payload }
+    }
+
+    pub fn is_compatible(&self) -> bool {
+        self.schema == SCHEMA
+    }
+}
+
+/// Surface → shell.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToShell {
+    /// Sent on connect so the shell can supervise and restart the surface.
+    Hello { surface: String, pid: u32 },
+    /// Heartbeat; a surface that stops sending these is restarted.
+    Ping,
+    /// User asked to quit everything.
+    RequestQuit,
+}
+
+/// Shell → surface.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ToSurface {
+    /// `config.toml` changed on disk.
+    ConfigChanged,
+    /// Shut down cleanly; the shell is restoring Windows state.
+    Shutdown,
+    Pong,
+}
