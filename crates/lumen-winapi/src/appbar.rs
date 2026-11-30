@@ -22,69 +22,35 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
+use lumen_core::geometry::{Edge, Rect};
+
 use crate::tray::HostWindow;
 
 /// Private message Windows posts to us about appbar state changes (another appbar moved,
 /// full-screen app appeared, auto-hide changed).
 pub const WM_APPBAR_CALLBACK: u32 = WM_APP + 2;
 
-/// Which screen edge a surface owns. The dock takes bottom/left/right; the menu bar
-/// takes top (Phase 2).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Edge {
-    Top,
-    Bottom,
-    Left,
-    Right,
-}
-
-impl Edge {
-    fn as_abe(self) -> u32 {
-        match self {
-            Edge::Top => ABE_TOP,
-            Edge::Bottom => ABE_BOTTOM,
-            Edge::Left => ABE_LEFT,
-            Edge::Right => ABE_RIGHT,
-        }
+/// `ABE_*` value for an edge.
+fn edge_to_abe(edge: Edge) -> u32 {
+    match edge {
+        Edge::Top => ABE_TOP,
+        Edge::Bottom => ABE_BOTTOM,
+        Edge::Left => ABE_LEFT,
+        Edge::Right => ABE_RIGHT,
     }
 }
 
-/// A rectangle in physical screen pixels. Our own type so no Win32 struct leaks out of
-/// this crate (`knowledge.md` §4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rect {
-    pub left: i32,
-    pub top: i32,
-    pub right: i32,
-    pub bottom: i32,
+fn to_win(rect: Rect) -> RECT {
+    RECT {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+    }
 }
 
-impl Rect {
-    pub fn width(&self) -> i32 {
-        self.right - self.left
-    }
-
-    pub fn height(&self) -> i32 {
-        self.bottom - self.top
-    }
-
-    fn to_win(self) -> RECT {
-        RECT {
-            left: self.left,
-            top: self.top,
-            right: self.right,
-            bottom: self.bottom,
-        }
-    }
-
-    fn from_win(rect: RECT) -> Self {
-        Self {
-            left: rect.left,
-            top: rect.top,
-            right: rect.right,
-            bottom: rect.bottom,
-        }
-    }
+fn from_win(rect: RECT) -> Rect {
+    Rect::new(rect.left, rect.top, rect.right, rect.bottom)
 }
 
 /// A registered appbar. Unregisters itself on drop.
@@ -120,7 +86,7 @@ impl AppBar {
     /// own arithmetic.
     pub fn reserve(&self, thickness: i32) -> Result<Rect> {
         let monitor = monitor_rect(self.hwnd)?;
-        let proposed = self.span(monitor, thickness);
+        let proposed = self.edge.span(monitor, thickness);
 
         let mut data = data_for(self.hwnd, self.edge, Some(proposed));
         // SAFETY: `data` is fully initialised; ABM_QUERYPOS rewrites `rc` in place.
@@ -130,61 +96,18 @@ impl AppBar {
 
         // ABM_QUERYPOS only slides the bar out of the way of others; it may leave the
         // thickness wrong, so pin it back before committing.
-        let queried = Rect::from_win(data.rc);
-        let final_rect = self.pin_thickness(queried, thickness);
-        data.rc = final_rect.to_win();
+        let queried = from_win(data.rc);
+        let final_rect = self.edge.pin_thickness(queried, thickness);
+        data.rc = to_win(final_rect);
 
         // SAFETY: as above; ABM_SETPOS commits `rc`.
         unsafe {
             SHAppBarMessage(ABM_SETPOS, &mut data);
         }
 
-        let granted = Rect::from_win(data.rc);
+        let granted = from_win(data.rc);
         debug!(?granted, ?proposed, "appbar space reserved");
         Ok(granted)
-    }
-
-    /// The full-span rectangle we would like, before Windows has its say.
-    fn span(&self, monitor: Rect, thickness: i32) -> Rect {
-        match self.edge {
-            Edge::Top => Rect {
-                bottom: monitor.top + thickness,
-                ..monitor
-            },
-            Edge::Bottom => Rect {
-                top: monitor.bottom - thickness,
-                ..monitor
-            },
-            Edge::Left => Rect {
-                right: monitor.left + thickness,
-                ..monitor
-            },
-            Edge::Right => Rect {
-                left: monitor.right - thickness,
-                ..monitor
-            },
-        }
-    }
-
-    fn pin_thickness(&self, rect: Rect, thickness: i32) -> Rect {
-        match self.edge {
-            Edge::Top => Rect {
-                bottom: rect.top + thickness,
-                ..rect
-            },
-            Edge::Bottom => Rect {
-                top: rect.bottom - thickness,
-                ..rect
-            },
-            Edge::Left => Rect {
-                right: rect.left + thickness,
-                ..rect
-            },
-            Edge::Right => Rect {
-                left: rect.right - thickness,
-                ..rect
-            },
-        }
     }
 
     /// Give the space back. Idempotent; `Drop` calls it too.
@@ -214,15 +137,8 @@ fn data_for(hwnd: HWND, edge: Edge, rect: Option<Rect>) -> APPBARDATA {
         cbSize: std::mem::size_of::<APPBARDATA>() as u32,
         hWnd: hwnd,
         uCallbackMessage: 0,
-        uEdge: edge.as_abe(),
-        rc: rect
-            .unwrap_or(Rect {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            })
-            .to_win(),
+        uEdge: edge_to_abe(edge),
+        rc: to_win(rect.unwrap_or(Rect::new(0, 0, 0, 0))),
         lParam: 0,
     }
 }
@@ -239,70 +155,6 @@ fn monitor_rect(hwnd: HWND) -> Result<Rect> {
         if GetMonitorInfoW(monitor, &mut info) == 0 {
             bail!("GetMonitorInfoW failed");
         }
-        Ok(Rect::from_win(info.rcMonitor))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const MONITOR: Rect = Rect {
-        left: 0,
-        top: 0,
-        right: 1920,
-        bottom: 1080,
-    };
-
-    fn bar(edge: Edge) -> AppBar {
-        AppBar {
-            hwnd: std::ptr::null_mut(),
-            edge,
-            registered: false,
-        }
-    }
-
-    #[test]
-    fn bottom_edge_spans_the_width_and_hugs_the_bottom() {
-        let rect = bar(Edge::Bottom).span(MONITOR, 72);
-        assert_eq!(
-            rect,
-            Rect {
-                left: 0,
-                top: 1008,
-                right: 1920,
-                bottom: 1080
-            }
-        );
-        assert_eq!(rect.height(), 72);
-        assert_eq!(rect.width(), 1920);
-    }
-
-    #[test]
-    fn left_edge_spans_the_height() {
-        let rect = bar(Edge::Left).span(MONITOR, 80);
-        assert_eq!(
-            rect,
-            Rect {
-                left: 0,
-                top: 0,
-                right: 80,
-                bottom: 1080
-            }
-        );
-    }
-
-    #[test]
-    fn thickness_is_pinned_after_windows_slides_the_bar() {
-        // Windows moved us up to make room for the taskbar and squashed us.
-        let slid = Rect {
-            left: 0,
-            top: 960,
-            right: 1920,
-            bottom: 1000,
-        };
-        let pinned = bar(Edge::Bottom).pin_thickness(slid, 72);
-        assert_eq!(pinned.height(), 72);
-        assert_eq!(pinned.bottom, 1000);
+        Ok(from_win(info.rcMonitor))
     }
 }

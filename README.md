@@ -54,22 +54,46 @@ cargo build --workspace
 cargo run -p lumen-shell
 ```
 
-From macOS or Linux you can still typecheck and lint the whole workspace — checking does
-not link, so no MSVC toolchain is needed:
+## Testing without a Windows machine
+
+One command runs everything that can be verified on macOS or Linux — formatting, the
+architecture guards, typecheck and clippy against both Windows targets, and the full
+`lumen-core` test suite:
 
 ```bash
-cargo check --workspace --target x86_64-pc-windows-msvc
+./scripts/dev-check.sh
+```
+
+Note `cargo test --workspace` **cannot** work off Windows: `lumen-winapi` links
+Windows-only crates. Use the aliases instead:
+
+```bash
+cargo host-test
 ```
 
 ```bash
-cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc
+cargo win-check
 ```
 
-```bash
-cargo test -p lumen-core
-```
+**`lumen-core` holds every piece of logic that does not have to talk to Windows**, which
+is deliberate — it is what makes that suite worth running. It covers the window registry
+(focus tracking, windows that arrive before they have a title, Explorer-restart resync),
+appbar geometry including monitors at negative coordinates, DPI scaling, premultiplied
+BGRA to straight RGBA conversion, the icon cache, the restore ledger, config parsing and
+the IPC schema — all against fakes rather than the real shell.
 
-`lumen-core` is platform-independent on purpose, so its tests run anywhere.
+What it cannot cover: anything that actually talks to Windows. The taskbar, shell hooks,
+COM enumeration, icon extraction, the tray icon, the hotkey. Those need either a Windows
+machine or a push to CI, where `windows-latest` and `windows-11-arm` runners build both
+architectures and run the whole suite on real Windows.
+
+Three tiers, cheapest first:
+
+| Tier | Where | Covers |
+|---|---|---|
+| `./scripts/dev-check.sh` | here, seconds | all logic, both targets typechecked |
+| GitHub Actions | push, minutes | the above **plus** every Windows-only test, on real Windows |
+| Windows 11 VM | UTM (free) or Parallels, on this Mac | the only way to *see* it — tray, taskbar, icons, the dock |
 
 Start with the read-only diagnostic, which touches nothing:
 

@@ -6,12 +6,10 @@
 //! positions are all silently scaled, and a dock positioned from those numbers lands in
 //! the wrong place on any display that is not at 100%. Nothing downstream can fix that.
 
+use lumen_core::geometry::scale_from_dpi;
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-
-/// DPI at 100% scaling. Windows reports scaling as a DPI relative to this.
-pub const BASE_DPI: u32 = 96;
 
 /// Declare the process per-monitor DPI aware (v2). Call once, before any window exists.
 ///
@@ -29,27 +27,5 @@ pub fn enable_per_monitor_awareness() -> bool {
 pub fn scale_for(host: &crate::tray::HostWindow) -> f32 {
     // SAFETY: the HWND comes from a live `HostWindow` we own.
     let dpi = unsafe { GetDpiForWindow(host.hwnd()) };
-    if dpi == 0 {
-        return 1.0;
-    }
-    dpi as f32 / BASE_DPI as f32
-}
-
-/// Convert logical pixels to physical pixels for a given scale.
-pub fn to_physical(logical: i32, scale: f32) -> i32 {
-    (logical as f32 * scale).round() as i32
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scales_logical_sizes_the_way_windows_does() {
-        assert_eq!(to_physical(48, 1.0), 48);
-        assert_eq!(to_physical(48, 1.5), 72);
-        assert_eq!(to_physical(48, 1.25), 60);
-        // 1.75 on a 47px size rounds up, matching Windows' own rounding.
-        assert_eq!(to_physical(47, 1.75), 82);
-    }
+    scale_from_dpi(dpi)
 }

@@ -20,33 +20,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RegisterWindowMessageW, GWL_EXSTYLE, GW_OWNER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
+use lumen_core::window::{WindowId, WindowInfo};
+
 use crate::tray::HostWindow;
 use crate::wide::to_wide;
 
-/// A stable, `Send`-able handle to a top-level window.
-///
-/// Wraps the `HWND` as an integer so no raw pointer escapes this crate
-/// (`knowledge.md` §4). It can go stale: the window may close at any moment, so every
-/// use must tolerate failure rather than assume the window is still there.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct WindowId(pub isize);
-
-impl WindowId {
-    fn hwnd(self) -> HWND {
-        self.0 as HWND
-    }
-}
-
-/// What we know about one top-level window.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WindowInfo {
-    pub id: WindowId,
-    pub title: String,
-    pub pid: u32,
-    /// Full path to the owning executable, when we are allowed to read it. Elevated
-    /// processes refuse us, which is normal and not an error.
-    pub executable: Option<String>,
-    pub minimized: bool,
+/// `HWND` for a window id. Private: a raw pointer never leaves this crate
+/// (`knowledge.md` §4).
+fn hwnd_of(id: WindowId) -> HWND {
+    id.0 as HWND
 }
 
 /// Every window a user would consider "open", in Z-order, ghosts excluded.
@@ -105,14 +87,14 @@ unsafe fn is_cloaked(hwnd: HWND) -> bool {
 /// title, so a `None` here is normal and means "ask again later".
 pub fn info(id: WindowId) -> Option<WindowInfo> {
     // SAFETY: a stale HWND makes the filters fail rather than dereference.
-    if !unsafe { is_user_window(id.hwnd()) } {
+    if !unsafe { is_user_window(hwnd_of(id)) } {
         return None;
     }
     describe(id)
 }
 
 fn describe(id: WindowId) -> Option<WindowInfo> {
-    let hwnd = id.hwnd();
+    let hwnd = hwnd_of(id);
     // SAFETY: a stale HWND makes these calls fail or return 0; none of them dereference.
     unsafe {
         let len = GetWindowTextLengthW(hwnd);
@@ -179,48 +161,4 @@ pub fn shell_hook_message() -> u32 {
     let name = to_wide("SHELLHOOK");
     // SAFETY: `name` is NUL-terminated and outlives the call.
     unsafe { RegisterWindowMessageW(name.as_ptr()) }
-}
-
-/// What a shell hook message meant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ShellEvent {
-    Created(WindowId),
-    Destroyed(WindowId),
-    Activated(Option<WindowId>),
-    Redraw(WindowId),
-    Other(u32),
-}
-
-impl ShellEvent {
-    /// Decode a `SHELLHOOK` message. `code` is `wparam`, `handle` is `lparam`.
-    pub fn decode(code: u32, handle: isize) -> Self {
-        // The high bit marks "rude" variants of the same events; mask it off.
-        const HSHELL_HIGHBIT: u32 = 0x8000;
-        let id = WindowId(handle);
-        match code & !HSHELL_HIGHBIT {
-            1 => ShellEvent::Created(id),
-            2 => ShellEvent::Destroyed(id),
-            4 => ShellEvent::Activated((handle != 0).then_some(id)),
-            6 => ShellEvent::Redraw(id),
-            other => ShellEvent::Other(other),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn decodes_rude_activation_as_activation() {
-        assert_eq!(
-            ShellEvent::decode(0x8004, 42),
-            ShellEvent::Activated(Some(WindowId(42)))
-        );
-    }
-
-    #[test]
-    fn activation_with_no_window_is_a_desktop_focus() {
-        assert_eq!(ShellEvent::decode(4, 0), ShellEvent::Activated(None));
-    }
 }

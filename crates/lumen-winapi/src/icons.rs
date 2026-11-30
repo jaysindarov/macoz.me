@@ -10,6 +10,7 @@
 //! conversion here — getting it wrong makes every icon look like it has a dark halo.
 
 use anyhow::{bail, Context, Result};
+use lumen_core::pixels::bgra_to_rgba;
 use windows::core::{Interface, HSTRING};
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{
@@ -143,62 +144,5 @@ fn convert(hbitmap: windows::Win32::Graphics::Gdi::HBITMAP) -> Result<IconBitmap
             height,
             rgba: bgra_to_rgba(buffer),
         })
-    }
-}
-
-/// Windows gives premultiplied BGRA; we want straight RGBA.
-///
-/// Icons with no alpha channel at all come back fully transparent, which would render as
-/// nothing. Treating an all-zero alpha plane as opaque is the standard fix.
-fn bgra_to_rgba(mut pixels: Vec<u8>) -> Vec<u8> {
-    let opaque = pixels.chunks_exact(4).all(|px| px[3] == 0);
-
-    for px in pixels.chunks_exact_mut(4) {
-        px.swap(0, 2); // BGRA -> RGBA
-
-        if opaque {
-            px[3] = 255;
-            continue;
-        }
-
-        let alpha = px[3];
-        if alpha != 0 && alpha != 255 {
-            // Un-premultiply, saturating so a rounding error cannot wrap a channel.
-            for channel in &mut px[..3] {
-                *channel = ((*channel as u32 * 255) / alpha as u32).min(255) as u8;
-            }
-        }
-    }
-    pixels
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn swaps_blue_and_red() {
-        // One opaque pixel: B=10, G=20, R=30, A=255.
-        let out = bgra_to_rgba(vec![10, 20, 30, 255]);
-        assert_eq!(out, vec![30, 20, 10, 255]);
-    }
-
-    #[test]
-    fn an_all_zero_alpha_plane_is_treated_as_opaque() {
-        let out = bgra_to_rgba(vec![10, 20, 30, 0, 40, 50, 60, 0]);
-        assert_eq!(out, vec![30, 20, 10, 255, 60, 50, 40, 255]);
-    }
-
-    #[test]
-    fn un_premultiplies_partial_alpha() {
-        // Half-transparent white, premultiplied: 128,128,128,128 -> 255,255,255,128.
-        let out = bgra_to_rgba(vec![128, 128, 128, 128]);
-        assert_eq!(out, vec![255, 255, 255, 128]);
-    }
-
-    #[test]
-    fn leaves_fully_transparent_pixels_alone_when_others_are_visible() {
-        let out = bgra_to_rgba(vec![0, 0, 0, 0, 128, 128, 128, 255]);
-        assert_eq!(out, vec![0, 0, 0, 0, 128, 128, 128, 255]);
     }
 }

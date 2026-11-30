@@ -11,19 +11,20 @@
 #![forbid(unsafe_code)]
 
 mod icon_service;
-mod window_registry;
+mod win32_source;
 
 use anyhow::Result;
 use lumen_core::restore::Change;
-use lumen_core::{logging, paths, Config, RestoreLedger, APP_NAME, VERSION};
+use lumen_core::{
+    logging, paths, Config, RestoreLedger, ShellEvent, WindowRegistry, APP_NAME, VERSION,
+};
 use lumen_winapi::caps::MIN_SUPPORTED_BUILD;
 use lumen_winapi::tray::{drain_events, pump_one, HostEvent, HostWindow, TrayIcon};
-use lumen_winapi::window_list::ShellEvent;
 use lumen_winapi::{apps, dialog, dpi, hotkey, taskbar, window_list, Caps};
 use tracing::{debug, error, info, warn};
 
 use crate::icon_service::IconService;
-use crate::window_registry::WindowRegistry;
+use crate::win32_source::Win32Windows;
 
 const WINDOW_CLASS: &str = "LumenShellHost";
 /// Ledger id for the taskbar's original auto-hide state.
@@ -89,7 +90,8 @@ fn main() -> Result<()> {
     let taskbar_created = taskbar::taskbar_created_message();
     lumen_winapi::tray::watch_messages(shell_hook, taskbar_created);
 
-    let mut registry = WindowRegistry::seed();
+    let windows = Win32Windows;
+    let mut registry = WindowRegistry::seed(&windows);
     info!(windows = registry.len(), "window registry ready");
 
     if config.dock.enabled {
@@ -97,14 +99,16 @@ fn main() -> Result<()> {
     }
 
     info!("shell ready");
-    run_message_loop(
-        &caps,
-        &tray,
-        &host,
-        &mut registry,
-        config.dock.enabled,
-        &mut ledger,
-    );
+    let mut shell = Shell {
+        caps: &caps,
+        tray: &tray,
+        host: &host,
+        windows: &windows,
+        registry: &mut registry,
+        ledger: &mut ledger,
+        dock_enabled: config.dock.enabled,
+    };
+    shell.run();
 
     hotkey::unregister_panic(&host);
     restore_windows_state()?;
@@ -137,78 +141,85 @@ fn apply_taskbar_autohide(ledger: &mut RestoreLedger) -> Result<()> {
     }
 }
 
-fn run_message_loop(
-    caps: &Caps,
-    tray: &TrayIcon,
-    host: &HostWindow,
-    registry: &mut WindowRegistry,
+/// Everything the message loop needs, bundled so the loop reads as behaviour rather
+/// than as a parameter list.
+struct Shell<'a> {
+    caps: &'a Caps,
+    tray: &'a TrayIcon,
+    host: &'a HostWindow,
+    windows: &'a Win32Windows,
+    registry: &'a mut WindowRegistry,
+    ledger: &'a mut RestoreLedger,
     dock_enabled: bool,
-    ledger: &mut RestoreLedger,
-) {
-    while pump_one() {
-        for event in drain_events() {
-            match event {
-                HostEvent::ShellHook { code, handle } => {
-                    let change = registry.apply(ShellEvent::decode(code, handle));
-                    debug!(?change, windows = registry.len(), "window registry updated");
-                }
-                HostEvent::TaskbarCreated => {
-                    on_explorer_restart(tray, host, registry, dock_enabled, ledger);
-                }
-                HostEvent::About => {
-                    dialog::info(
-                        &format!("{APP_NAME} {VERSION}"),
-                        &format!(
-                            "{APP_NAME} {VERSION}\n\n{}\n\nOpen windows: {}\nFocused: {}\n\n\
-                             Panic hotkey: Ctrl+Alt+Shift+L",
-                            caps.summary(),
-                            registry.len(),
-                            registry
-                                .focused()
-                                .map(|w| w.title.as_str())
-                                .unwrap_or("desktop")
-                        ),
-                    );
-                }
-                HostEvent::Quit => {
-                    info!("quit requested from the tray");
-                    return;
-                }
-                HostEvent::RestoreAndQuit => {
-                    info!("restore-and-quit requested");
-                    if let Err(err) = restore_windows_state() {
-                        error!(error = %err, "restore failed");
+}
+
+impl Shell<'_> {
+    fn run(&mut self) {
+        while pump_one() {
+            for event in drain_events() {
+                match event {
+                    HostEvent::ShellHook { code, handle } => {
+                        let change = self
+                            .registry
+                            .apply(self.windows, ShellEvent::decode(code, handle));
+                        debug!(
+                            ?change,
+                            windows = self.registry.len(),
+                            "window registry updated"
+                        );
                     }
-                    return;
+                    HostEvent::TaskbarCreated => self.on_explorer_restart(),
+                    HostEvent::About => self.show_about(),
+                    HostEvent::Quit => {
+                        info!("quit requested from the tray");
+                        return;
+                    }
+                    HostEvent::RestoreAndQuit => {
+                        info!("restore-and-quit requested");
+                        if let Err(err) = restore_windows_state() {
+                            error!(error = %err, "restore failed");
+                        }
+                        return;
+                    }
                 }
             }
         }
     }
-}
 
-/// Explorer restarting throws away our tray icon, our shell-hook registration and every
-/// taskbar tweak, and tells us only through `TaskbarCreated`. Put it all back.
-fn on_explorer_restart(
-    tray: &TrayIcon,
-    host: &HostWindow,
-    registry: &mut WindowRegistry,
-    dock_enabled: bool,
-    ledger: &mut RestoreLedger,
-) {
-    warn!("Explorer restarted; re-applying shell state");
+    fn show_about(&self) {
+        dialog::info(
+            &format!("{APP_NAME} {VERSION}"),
+            &format!(
+                "{APP_NAME} {VERSION}\n\n{}\n\nOpen windows: {}\nFocused: {}\n\n\
+                 Panic hotkey: Ctrl+Alt+Shift+L",
+                self.caps.summary(),
+                self.registry.len(),
+                self.registry
+                    .focused()
+                    .map(|w| w.title.as_str())
+                    .unwrap_or("desktop")
+            ),
+        );
+    }
 
-    if let Err(err) = tray.refresh() {
-        error!(error = %err, "could not restore the tray icon");
-    }
-    match window_list::subscribe_to_shell_events(host) {
-        Ok(_) => registry.resync(),
-        Err(err) => error!(error = %err, "could not re-subscribe to shell events"),
-    }
-    if dock_enabled {
-        // The original state is already recorded; re-applying must not overwrite it,
-        // which `record` guarantees by keeping the first value for an id.
-        if let Err(err) = apply_taskbar_autohide(ledger) {
-            error!(error = %err, "could not re-apply taskbar auto-hide");
+    /// Explorer restarting throws away our tray icon, our shell-hook registration and
+    /// every taskbar tweak, and tells us only through `TaskbarCreated`. Put it all back.
+    fn on_explorer_restart(&mut self) {
+        warn!("Explorer restarted; re-applying shell state");
+
+        if let Err(err) = self.tray.refresh() {
+            error!(error = %err, "could not restore the tray icon");
+        }
+        match window_list::subscribe_to_shell_events(self.host) {
+            Ok(_) => self.registry.resync(self.windows),
+            Err(err) => error!(error = %err, "could not re-subscribe to shell events"),
+        }
+        if self.dock_enabled {
+            // The original state is already recorded; re-applying must not overwrite it,
+            // which `record` guarantees by keeping the first value for an id.
+            if let Err(err) = apply_taskbar_autohide(self.ledger) {
+                error!(error = %err, "could not re-apply taskbar auto-hide");
+            }
         }
     }
 }
@@ -261,18 +272,14 @@ fn dump(caps: &Caps) -> Result<()> {
 
     // Go through the registry rather than the raw list, so `--dump` exercises the same
     // filtering the dock will see.
-    let registry = WindowRegistry::seed();
+    let registry = WindowRegistry::seed(&Win32Windows);
     if registry.is_empty() {
         println!("open windows: none");
     } else {
         println!("open windows: {}", registry.len());
     }
     for window in registry.windows().take(40) {
-        let exe = window
-            .executable
-            .as_deref()
-            .and_then(|p| p.rsplit('\\').next())
-            .unwrap_or("<unreadable>");
+        let exe = window.executable_name().unwrap_or("<unreadable>");
         let state = if window.minimized {
             "minimized"
         } else {

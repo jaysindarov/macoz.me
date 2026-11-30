@@ -1,0 +1,10 @@
+# Convenience aliases. `cargo test --workspace` cannot work on a non-Windows host:
+# lumen-winapi links Windows-only crates. Use `cargo host-test` there instead.
+[alias]
+# Everything that can run on any machine: all of lumen-core's logic.
+host-test = "test -p lumen-core"
+# Typecheck the whole workspace against Windows. Checking does not link, so this needs
+# no MSVC toolchain and works from macOS and Linux.
+win-check = "check --workspace --target x86_64-pc-windows-msvc"
+win-check-arm = "check --workspace --target aarch64-pc-windows-msvc"
+win-clippy = "clippy --workspace --all-targets --target x86_64-pc-windows-msvc"

@@ -377,6 +377,7 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 | 17 | 2026-11-30 | Installer probes WebView2 and chains the bootstrapper if absent | preinstalled on Win11 but removable by users/enterprise; every Tauri surface depends on it |
 | 18 | 2026-11-30 | Both `windows-sys` and `windows` crates, deliberately | `windows-sys` gives raw, stable signatures for plain Win32 (windows, messages, the tray) with no generics to guess at; the `windows` crate is required for COM and WinRT (shell namespace, notification listener). Using one for everything costs either COM ergonomics or compile time |
 | 19 | 2026-11-30 | App identity is the AppUserModelID, from `shell:AppsFolder` | the only enumeration that lists Win32 and MSIX apps uniformly, and the same id launches both — the dock never needs to know which kind an item is |
+| 20 | 2026-11-30 | Every piece of logic that need not touch Win32 lives in `lumen-core`, behind traits where it needs facts from Windows (`WindowSource`) | makes the registry, geometry, pixel and cache logic testable on any machine — 41 tests run on macOS instead of 13, and only a ten-line adapter is untestable off Windows |
 
 ---
 

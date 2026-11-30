@@ -235,6 +235,7 @@ name = "lumen-winapi"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "lumen-core",
  "tracing",
  "windows",
  "windows-sys 0.59.0",

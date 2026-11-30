@@ -5,15 +5,22 @@
 #![forbid(unsafe_code)]
 
 pub mod config;
+pub mod geometry;
 pub mod icon_cache;
 pub mod ipc;
 pub mod logging;
 pub mod paths;
+pub mod pixels;
 pub mod restore;
+pub mod window;
+pub mod window_registry;
 
 pub use config::Config;
+pub use geometry::{Edge, Rect};
 pub use icon_cache::{CachedIcon, IconCache};
 pub use restore::RestoreLedger;
+pub use window::{ShellEvent, WindowId, WindowInfo};
+pub use window_registry::{WindowRegistry, WindowSource};
 
 /// Product name as it appears in paths, the tray tooltip and the installer.
 pub const APP_NAME: &str = "Lumen";
