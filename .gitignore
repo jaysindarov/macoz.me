@@ -6,3 +6,6 @@ Cargo.lock.bak
 /installer/out
 /dist
 .env
+
+# Transfer bundles are built on demand, not tracked
+lumen.bundle
