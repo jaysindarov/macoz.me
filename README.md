@@ -95,6 +95,10 @@ Three tiers, cheapest first:
 | GitHub Actions | push, minutes | the above **plus** every Windows-only test, on real Windows |
 | Windows 11 VM | UTM (free) or Parallels, on this Mac | the only way to *see* it — tray, taskbar, icons, the dock |
 
+On a Windows machine, start with [`docs/testing-on-windows.md`](docs/testing-on-windows.md)
+— toolchain, how to move the repository without a server, and the manual checklist
+including the Explorer-restart test.
+
 Start with the read-only diagnostic, which touches nothing:
 
 ```powershell
