@@ -20,7 +20,10 @@ pub struct Envelope<T> {
 
 impl<T> Envelope<T> {
     pub fn new(payload: T) -> Self {
-        Self { schema: SCHEMA, payload }
+        Self {
+            schema: SCHEMA,
+            payload,
+        }
     }
 
     pub fn is_compatible(&self) -> bool {
@@ -49,4 +52,23 @@ pub enum ToSurface {
     /// Shut down cleanly; the shell is restoring Windows state.
     Shutdown,
     Pong,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn envelopes_carry_the_schema_version() {
+        let envelope = Envelope::new(ToShell::Ping);
+        assert_eq!(envelope.schema, SCHEMA);
+        assert!(envelope.is_compatible());
+    }
+
+    #[test]
+    fn a_future_schema_is_refused_rather_than_guessed_at() {
+        let text = r#"{"schema":999,"payload":{"type":"ping"}}"#;
+        let envelope: Envelope<ToShell> = serde_json::from_str(text).unwrap();
+        assert!(!envelope.is_compatible());
+    }
 }

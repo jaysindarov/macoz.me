@@ -12,9 +12,14 @@ built as native shell surfaces rather than a theme pack.
 **Phase 0 — foundations.** The workspace, the capability gate, config, logging, the
 restore ledger, the tray host and CI exist. No visible surface does anything yet.
 
-> ⚠️ This code has not been compiled yet. It was written on macOS, where the Windows
-> MSVC toolchain cannot link. The first thing to do on a Windows box or in CI is
-> `cargo check --workspace` and fix whatever the compiler says.
+Verified from macOS against both Windows targets: `cargo check`, `cargo clippy
+-D warnings` and `cargo fmt --check` are clean for `x86_64-pc-windows-msvc` and
+`aarch64-pc-windows-msvc`, and `lumen-core`'s 7 unit tests pass on the host.
+
+> ⚠️ It has never been **linked or run**, because the MSVC linker does not exist on
+> macOS. Typechecking proves the Win32 signatures are right; it does not prove the tray
+> icon appears or the hotkey fires. First action on a Windows box:
+> `cargo run -p lumen-shell`.
 
 See [`plan.md`](plan.md) for the phases and [`knowledge.md`](knowledge.md) for the
 architecture, the Windows API map, and the constraints that shaped both.
@@ -28,10 +33,29 @@ architecture, the Windows API map, and the constraints that shaped both.
 
 ## Build
 
+On Windows:
+
 ```powershell
 cargo build --workspace
 cargo run -p lumen-shell
 ```
+
+From macOS or Linux you can still typecheck and lint the whole workspace — checking does
+not link, so no MSVC toolchain is needed:
+
+```bash
+cargo check --workspace --target x86_64-pc-windows-msvc
+```
+
+```bash
+cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc
+```
+
+```bash
+cargo test -p lumen-core
+```
+
+`lumen-core` is platform-independent on purpose, so its tests run anywhere.
 
 `lumen-shell` puts an icon in the notification area. Right-click it for About, "Restore
 Windows shell and quit", and Quit. **Ctrl+Alt+Shift+L is the panic hotkey**: it restores

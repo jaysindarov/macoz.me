@@ -13,10 +13,11 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done · **R:** risk · **X:** e
 
 ## Phase 0 — Foundations (1–2 weeks) — **in progress**
 
-> Scaffolded and committed 2026-11-30 (`9fb2901`). Code written on macOS and **not yet
-> compiled** — the MSVC toolchain cannot link there. First action on a Windows box or in
-> CI: `cargo check --workspace`, then fix what the compiler says. Everything still
-> unticked below needs Windows hardware, a designer, or money.
+> Scaffolded and committed 2026-11-30. Typechecks, lints and formats clean for
+> **both** `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc` (checked from macOS —
+> checking does not link), and `lumen-core`'s 7 unit tests pass. **Never linked or run**:
+> that needs Windows. Everything still unticked below needs Windows hardware, a designer,
+> or money.
 
 Goal: a signed-ish, installable, do-nothing tray app that builds on CI, plus the
 design system. Nothing visual yet. This phase prevents 80% of later pain.

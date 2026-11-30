@@ -35,5 +35,7 @@ pub fn key_exists(root: Root, subkey: &str) -> bool {
 
 /// Number of immediate subkeys, or 0 when the key is missing or unreadable.
 pub fn subkey_count(root: Root, subkey: &str) -> usize {
-    open(root, subkey).map(|k| k.enum_keys().count()).unwrap_or(0)
+    open(root, subkey)
+        .map(|k| k.enum_keys().count())
+        .unwrap_or(0)
 }

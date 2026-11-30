@@ -10,4 +10,4 @@ name = "lumen-spotlight"
 path = "src/main.rs"
 
 [dependencies]
-lumen-core.workspace = true
+# Dependencies arrive with this crate's phase.

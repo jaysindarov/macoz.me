@@ -84,7 +84,11 @@ impl Caps {
             mica: build >= BUILD_22H2,
             rounded_corners: build >= MIN_SUPPORTED_BUILD,
             caption_color: build >= MIN_SUPPORTED_BUILD,
-            tray_style: if build >= BUILD_22H2 { TrayStyle::Xaml } else { TrayStyle::Classic },
+            tray_style: if build >= BUILD_22H2 {
+                TrayStyle::Xaml
+            } else {
+                TrayStyle::Classic
+            },
             virtual_desktop: VdSupport::Unsupported, // TODO(Phase 5): shim table
             webview2: webview2_present(),
             precision_touchpad: false, // TODO(Phase 5): raw-input device enumeration
@@ -162,19 +166,25 @@ fn real_build() -> Option<u32> {
 
 /// Fallback only. `CurrentBuildNumber` is a string, and it can be stale on upgrades.
 fn registry_build() -> Option<u32> {
-    registry::read_string(Root::LocalMachine, CURRENT_VERSION_KEY, "CurrentBuildNumber")?
-        .trim()
-        .parse()
-        .ok()
+    registry::read_string(
+        Root::LocalMachine,
+        CURRENT_VERSION_KEY,
+        "CurrentBuildNumber",
+    )?
+    .trim()
+    .parse()
+    .ok()
 }
 
 /// WebView2 Evergreen runtime. Preinstalled on Windows 11, but users and enterprise
 /// images do remove it, and every Tauri surface depends on it.
 fn webview2_present() -> bool {
-    const CLIENT: &str =
-        r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+    const CLIENT: &str = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     let paths = [
-        (Root::LocalMachine, format!(r"SOFTWARE\WOW6432Node\{CLIENT}")),
+        (
+            Root::LocalMachine,
+            format!(r"SOFTWARE\WOW6432Node\{CLIENT}"),
+        ),
         (Root::LocalMachine, format!(r"SOFTWARE\{CLIENT}")),
         (Root::CurrentUser, format!(r"SOFTWARE\{CLIENT}")),
     ];

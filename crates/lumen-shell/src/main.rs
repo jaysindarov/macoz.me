@@ -46,12 +46,15 @@ fn main() -> Result<()> {
     info!(config_file = %paths::config_file()?.display(), "config loaded");
 
     let ledger = RestoreLedger::load()?;
-    info!(recorded_changes = ledger.changes.len(), "restore ledger loaded");
+    info!(
+        recorded_changes = ledger.changes.len(),
+        "restore ledger loaded"
+    );
 
     let host = HostWindow::create(WINDOW_CLASS)?;
     let _tray = TrayIcon::add(&host, &format!("{APP_NAME} {VERSION}"))?;
 
-    if let Err(err) = hotkey::register_panic(host.hwnd()) {
+    if let Err(err) = hotkey::register_panic(&host) {
         // Not fatal, but the user loses their escape hatch — say so loudly.
         warn!(error = %err, "panic hotkey unavailable");
     } else {
@@ -61,7 +64,7 @@ fn main() -> Result<()> {
     info!(dock_enabled = config.dock.enabled, "shell ready");
     run_message_loop(&caps);
 
-    hotkey::unregister_panic(host.hwnd());
+    hotkey::unregister_panic(&host);
     restore_windows_state()?;
     info!("exited cleanly");
     Ok(())

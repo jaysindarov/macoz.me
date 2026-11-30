@@ -5,23 +5,24 @@
 //! always be able to get their desktop back.
 
 use anyhow::{bail, Result};
-use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
 };
+
+use crate::tray::HostWindow;
 
 /// Hotkey id for Ctrl+Alt+Shift+L — restore the shell and quit.
 pub const HOTKEY_PANIC: i32 = 0x4C55; // 'LU'
 
 const VK_L: u32 = 0x4C;
 
-/// Register the panic hotkey against `hwnd`. Failure is logged by the caller but is not
-/// fatal: another app may already own the combination.
-pub fn register_panic(hwnd: HWND) -> Result<()> {
-    // SAFETY: `hwnd` is a window we created and still own.
+/// Register the panic hotkey against the host window. Failure is not fatal — another app
+/// may already own the combination — but the caller should say so loudly.
+pub fn register_panic(host: &HostWindow) -> Result<()> {
+    // SAFETY: the HWND comes from a live `HostWindow` we own.
     let ok = unsafe {
         RegisterHotKey(
-            hwnd,
+            host.hwnd(),
             HOTKEY_PANIC,
             MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
             VK_L,
@@ -34,9 +35,9 @@ pub fn register_panic(hwnd: HWND) -> Result<()> {
 }
 
 /// Best-effort release. Windows cleans up on process exit anyway.
-pub fn unregister_panic(hwnd: HWND) {
-    // SAFETY: same window; unregistering an unregistered id is harmless.
+pub fn unregister_panic(host: &HostWindow) {
+    // SAFETY: same window; unregistering an id that was never registered is harmless.
     unsafe {
-        UnregisterHotKey(hwnd, HOTKEY_PANIC);
+        UnregisterHotKey(host.hwnd(), HOTKEY_PANIC);
     }
 }

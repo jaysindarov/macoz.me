@@ -5,7 +5,7 @@
 //! for hotkeys, shell-hook messages and `TaskbarCreated` handling.
 
 use std::cell::RefCell;
-use std::ptr::null_mut;
+use std::ptr::{null, null_mut};
 
 use anyhow::{bail, Result};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -99,7 +99,9 @@ impl HostWindow {
         Ok(Self { hwnd })
     }
 
-    pub fn hwnd(&self) -> HWND {
+    /// Deliberately **not** `pub`: a raw `HWND` never leaves this crate
+    /// (`knowledge.md` §4).
+    pub(crate) fn hwnd(&self) -> HWND {
         self.hwnd
     }
 }

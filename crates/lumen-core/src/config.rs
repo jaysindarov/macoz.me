@@ -53,13 +53,20 @@ pub enum DockPosition {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { schema: 1, general: General::default(), dock: Dock::default() }
+        Self {
+            schema: 1,
+            general: General::default(),
+            dock: Dock::default(),
+        }
     }
 }
 
 impl Default for General {
     fn default() -> Self {
-        Self { start_at_login: true, appearance: Appearance::Auto }
+        Self {
+            start_at_login: true,
+            appearance: Appearance::Auto,
+        }
     }
 }
 
@@ -110,5 +117,31 @@ impl Config {
         let path = paths::config_file()?;
         let text = toml::to_string_pretty(self).context("serialising config")?;
         std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_round_trip_through_toml() {
+        let config = Config::default();
+        let text = toml::to_string_pretty(&config).unwrap();
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.dock.icon_size, config.dock.icon_size);
+        assert_eq!(back.general.appearance, Appearance::Auto);
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected_so_typos_are_visible() {
+        let err = toml::from_str::<Config>("[dock]\nicon_sizee = 48\n");
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn missing_sections_fall_back_to_defaults() {
+        let config: Config = toml::from_str("schema = 1\n").unwrap();
+        assert!(config.dock.enabled);
     }
 }

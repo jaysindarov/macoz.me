@@ -25,7 +25,10 @@ pub enum Change {
     /// Windows taskbar auto-hide state we changed (`SHAppBarMessage`).
     TaskbarAutoHide { previous: bool },
     /// A file we replaced, backed up at `backup`.
-    File { path: String, backup: Option<String> },
+    File {
+        path: String,
+        backup: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -40,7 +43,10 @@ impl RestoreLedger {
     pub fn load() -> Result<Self> {
         let path = paths::restore_file()?;
         if !path.exists() {
-            return Ok(Self { schema: 1, changes: BTreeMap::new() });
+            return Ok(Self {
+                schema: 1,
+                changes: BTreeMap::new(),
+            });
         }
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
@@ -53,18 +59,68 @@ impl RestoreLedger {
         std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))
     }
 
-    /// Record a change **before** making it. Keeps the first recorded `previous` value
-    /// for a given id, so repeated writes never lose the user's original state.
+    /// Record a change **before** making it, and flush it to disk immediately — a crash
+    /// between recording and changing must still leave us able to undo.
     pub fn record(&mut self, id: impl Into<String>, change: Change) -> Result<()> {
-        let id = id.into();
-        if !self.changes.contains_key(&id) {
-            self.changes.insert(id, change);
+        if self.stage(id, change) {
             self.save()?;
         }
         Ok(())
     }
 
+    /// Insert without touching the disk. Returns `true` when this id was new.
+    ///
+    /// Keeps the **first** recorded value for an id: that is the state the user actually
+    /// started with, and re-recording must never overwrite it with our own value.
+    pub fn stage(&mut self, id: impl Into<String>, change: Change) -> bool {
+        use std::collections::btree_map::Entry;
+        match self.changes.entry(id.into()) {
+            Entry::Vacant(slot) => {
+                slot.insert(change);
+                true
+            }
+            Entry::Occupied(_) => false,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.changes.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_users_original_value() {
+        let mut ledger = RestoreLedger::default();
+        let original = Change::TaskbarAutoHide { previous: false };
+        let ours = Change::TaskbarAutoHide { previous: true };
+
+        assert!(ledger.stage("taskbar.autohide", original.clone()));
+        // Recording again must not overwrite what the user started with.
+        assert!(!ledger.stage("taskbar.autohide", ours));
+        assert_eq!(ledger.changes["taskbar.autohide"], original);
+    }
+
+    #[test]
+    fn round_trips_through_json() {
+        let mut ledger = RestoreLedger {
+            schema: 1,
+            changes: Default::default(),
+        };
+        ledger.stage(
+            "theme.apps_use_light",
+            Change::RegistryValue {
+                root: "HKCU".into(),
+                key: r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize".into(),
+                value: "AppsUseLightTheme".into(),
+                previous: Some("1".into()),
+            },
+        );
+        let text = serde_json::to_string(&ledger).unwrap();
+        let back: RestoreLedger = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.changes.len(), 1);
     }
 }
