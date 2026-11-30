@@ -188,7 +188,8 @@ If it is Smart App Control you have three options, and none is free:
 1. **Turn it off on this PC.** Quick, but it is a real security downgrade, and Microsoft
    has historically made it irreversible short of resetting Windows. Read the text on
    the settings page; newer builds may differ. Your decision, made by you in Settings.
-2. **Build inside a Windows 11 VM** where it is off. Keeps the real PC protected.
+2. **Build inside a Windows 11 VM** where it is off. Keeps the real PC protected. Step
+   by step in [`vm-setup.md`](vm-setup.md).
 3. **Build in CI** (GitHub Actions `windows-latest`). Compiles, links and runs every test
    on real Windows, with no Smart App Control in the way. It cannot show you the taskbar
    or tray icon, because a CI runner has no desktop.
@@ -218,6 +219,8 @@ at startup yet.
 4. Which of the checks in §4 failed, and what happened instead.
 
 ## Running in a VM instead
+
+Full walkthrough, including Hyper-V, VirtualBox and UTM: [`vm-setup.md`](vm-setup.md).
 
 A Windows 11 VM on the Mac works for all of the above. UTM is free; Parallels is faster.
 Windows 11 ARM64 runs natively on Apple Silicon — install the arm64 Rust target rather

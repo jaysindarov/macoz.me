@@ -23,9 +23,14 @@ $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer
 if (-not (Test-Path $vswhere)) {
     $problems += "Visual Studio Build Tools are not installed (no vswhere.exe)."
 } else {
-    $vc = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    # On an ARM64 machine (a Windows VM on Apple Silicon, say) rustc links with the ARM64
+    # tools, not the x64 ones, so the component to look for depends on the host.
+    $vcComponent = "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+    if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { $vcComponent = "Microsoft.VisualStudio.Component.VC.Tools.ARM64" }
+    Write-Host "Looking for C++ component: $vcComponent"
+    $vc = & $vswhere -latest -products * -requires $vcComponent -property installationPath
     if (-not $vc) {
-        $problems += "Build Tools are installed but the C++ tools are missing. Open Visual Studio Installer -> Modify -> tick 'Desktop development with C++'."
+        $problems += "Build Tools are installed but the C++ tools ($vcComponent) are missing. Open Visual Studio Installer -> Modify -> tick 'Desktop development with C++' (on ARM64 also tick 'MSVC v143 ARM64 build tools')."
     } else {
         Write-Host "MSVC tools: $vc"
     }
