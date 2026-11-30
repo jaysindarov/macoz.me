@@ -118,6 +118,40 @@ the Explorer-restart test.
 
 ---
 
+## Driving the UTM VM from the Mac terminal
+
+UTM 5 installs `utmctl` (verified: `exec`, `file push`/`pull`, `snapshot`, `start`, `stop`,
+`ip-address`). It works through the **guest agent**, which is part of UTM's Windows guest
+tools. Inside Windows, open the extra drive the wizard attached (the "UTM Guest Tools" CD),
+run `utm-guest-tools-*.exe`, then reboot. Name the VM `lumen-win11`, so the commands below
+match.
+
+```bash
+utmctl start lumen-win11
+```
+
+```bash
+utmctl exec lumen-win11 --cmd cmd.exe /c ver
+```
+
+`exec` returns the guest command's exit code, so a failed build fails the host command.
+Files travel over stdin and stdout, which suits a git bundle or a log:
+
+```bash
+utmctl file push lumen-win11 'C:\Users\Public\lumen.bundle' < lumen.bundle
+```
+
+```bash
+utmctl snapshot create lumen-win11 --name clean-toolchain
+```
+
+Smart App Control has no command-line off switch that works while it is on, so that one step
+is done by clicking through Windows Security inside the VM. After it, the state can be read
+back with `exec` (`VerifiedAndReputablePolicyState` under
+`HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy`, where 0 means off).
+
+---
+
 ## What a VM cannot tell you
 
 Real touchpad gestures (Phase 5), GPU and refresh-rate behaviour (the dock renderer), true
