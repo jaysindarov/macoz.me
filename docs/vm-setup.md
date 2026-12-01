@@ -152,6 +152,21 @@ back with `exec` (`VerifiedAndReputablePolicyState` under
 
 ---
 
+### Helper scripts (all in `scripts/vm/`, all take the VM name from `LUMEN_VM`, default `lumen-win11`)
+
+| Script | Does |
+|---|---|
+| `vmrun.sh '<cmd>'` | run a `cmd.exe` line as user `lumen` in the desktop session; `-s` runs it as SYSTEM |
+| `sync-to-vm.sh` | copy the working tree into `C:\Users\lumen\lumen` (keeps the guest's `target\`) |
+| `vmshot.sh out.png` | screenshot the VM |
+| `vmtype.sh 'text'` / `vmtype.sh -k l control option shift` | type a line, or send one key with modifiers |
+| `vmclick.sh x y [right]` | click at screen pixels (1024×768 with `virtio-ramfb`) |
+
+Gotchas: never put a `)` in a `vmrun.sh` command (it closes the helper's block), and never chain
+after `if exist …` on one line. Both are written up in `knowledge.md` §18.
+
+---
+
 ## Building the Windows ARM64 ISO on the Mac (UUP dump)
 
 Microsoft's download page refuses automated access, so the ISO can be assembled locally
@@ -169,6 +184,19 @@ safe enough to repeat:
   script (two REG_SZ values in the boot image's SOFTWARE hive), refuses anything else, and
   re-reads what it wrote through `hivexget`, because the converter ignores its exit status.
   Put `scripts/vm/shims` on PATH for the conversion run only.
+
+**Verified result (2026-12-01).** The build produced `26100.1_PROFESSIONAL_ARM64_EN-US.ISO`
+(4.25 GB, ISO 9660, bootable). Mounted read-only, `boot.wim` image 1's SOFTWARE hive reads back
+`SystemRoot = X:\$Windows.~bt\Windows` and `InstRoot = X:\$Windows.~bt` through `hivexget`, so
+the shim's write path works on a real hive. `install.wim` holds one image, **named
+"Windows 11 Professional"** (edition `Professional`, ARM64, build 26100). Use that exact name
+in an answer file; "Windows 11 Pro" does not match.
+
+Two things to know. The ISO is the **24H2 base image (26100.1)**: the converter applies
+updates only on Windows, so Windows Update brings it current after install. And aria2 can
+fail on a file it already has in full ("Got EOF from the server") because it tries to resume
+past the end; download that one file with `curl`, check it against the SHA-1 in the aria2
+script, put it in `UUPs/`, delete its `.aria2` control file, and re-run.
 
 ---
 
