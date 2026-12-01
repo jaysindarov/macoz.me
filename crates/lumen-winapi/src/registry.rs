@@ -39,3 +39,10 @@ pub fn subkey_count(root: Root, subkey: &str) -> usize {
         .map(|k| k.enum_keys().count())
         .unwrap_or(0)
 }
+
+/// Names of the immediate subkeys, or an empty list when the key is missing or unreadable.
+pub fn subkey_names(root: Root, subkey: &str) -> Vec<String> {
+    open(root, subkey)
+        .map(|k| k.enum_keys().filter_map(Result::ok).collect())
+        .unwrap_or_default()
+}

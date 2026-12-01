@@ -4,16 +4,20 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use directories::ProjectDirs;
+use directories::BaseDirs;
 
-fn project_dirs() -> Result<ProjectDirs> {
-    ProjectDirs::from("dev", "Lumen", crate::APP_NAME)
-        .context("could not resolve the per-user application data directory")
-}
-
-/// `%APPDATA%\Lumen`
+/// `%APPDATA%\Lumen` on Windows (`~/Library/Application Support/Lumen` when the host tests run
+/// on macOS).
+///
+/// Deliberately not `directories::ProjectDirs`: on Windows that nests as
+/// `%APPDATA%\<org>\<app>\data`, which put everything in `%APPDATA%\Lumen\Lumen\data` while
+/// every document, and `lumen-restore`'s instructions, pointed at `%APPDATA%\Lumen`. Found on
+/// the first real Windows run.
 pub fn data_dir() -> Result<PathBuf> {
-    let dir = project_dirs()?.data_dir().to_path_buf();
+    let dir = BaseDirs::new()
+        .context("could not resolve the per-user application data directory")?
+        .data_dir()
+        .join(crate::APP_NAME);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     Ok(dir)
 }

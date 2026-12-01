@@ -64,13 +64,11 @@ and the 21H2 image; `caps` reports correct values on each; panic hotkey works ev
 
 ## Phase 1 — The Dock (4–6 weeks) — **in progress** ← **first shippable product**
 
-> Shell-side services landed 2026-11-30: taskbar coexistence with the Explorer-restart
-> watchdog, the window registry (shell hooks + enumeration + cloaked-window filtering),
-> the app inventory with icon extraction and a PNG disk cache, per-monitor DPI awareness,
-> the appbar module, and `lumen-shell --dump` for first-run diagnostics.
-> Typechecked and linted for both Windows targets from macOS, 13 host tests green;
-> **not yet run anywhere**. Next is the renderer, which needs a screen — so it wants the
-> Windows VM.
+> **Shell services built and tested on real Windows** (2026-12-01, Windows 11 24H2 ARM64 VM):
+> taskbar coexistence, Explorer-restart watchdog, window registry, app inventory, icons,
+> tray host, panic hotkey, `lumen-restore`. Every check passes after six fixes. Full results:
+> [`docs/phase1-test-report.md`](docs/phase1-test-report.md).
+> **Not built yet:** the dock itself, everything from "Renderer" down (20 of 25 items).
 
 Reference: `design/reference/02-dock.webp`. The single highest-impact surface; ship it
 standalone as the proof of craft.
@@ -79,7 +77,7 @@ Core
 - [x] Auto-hide the Windows taskbar via `SHAppBarMessage(ABM_SETSTATE, ABS_AUTOHIDE)`
       on primary + `Shell_SecondaryTrayWnd` monitors; restore on exit. Never kill Explorer
 - [x] Explorer-restart watchdog: handle the `TaskbarCreated` broadcast and re-apply state
-- [~] Appbar module done (`ABM_NEW`/`ABM_QUERYPOS`/`ABM_SETPOS`/`ABM_REMOVE`, removal on
+- [~] Appbar module written (`ABM_NEW`/`ABM_QUERYPOS`/`ABM_SETPOS`/`ABM_REMOVE`, removal on
       drop, thickness pinned after Windows slides the bar). The **dock process registers
       it** once it exists — reserving space with nothing drawn in it would just shrink
       the desktop

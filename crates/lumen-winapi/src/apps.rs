@@ -16,7 +16,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName, ShellExecuteW,
-    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
+    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -92,14 +92,19 @@ pub fn list() -> Result<Vec<AppEntry>> {
 
 fn describe(item: &IShellItem) -> Option<AppEntry> {
     let display_name = display_name_raw(item, SIGDN_NORMALDISPLAY)?;
-    // Comes back as `shell:AppsFolder\<aumid>`; we want the id itself.
-    let parsing = display_name_raw(item, SIGDN_DESKTOPABSOLUTEPARSING)?;
-    let aumid = parsing
-        .rsplit_once('\\')
-        .map(|(_, id)| id.to_string())
-        .unwrap_or(parsing);
 
-    if aumid.is_empty() || display_name.is_empty() {
+    // The app ID is the item's name relative to the AppsFolder. It may itself contain
+    // backslashes (`{FOLDERID}\relative\path.exe`), so it must never be cut at the last one:
+    // that bug turned `{1AC14E77-...}\LiveCaptions.exe` into `LiveCaptions.exe` on the first
+    // real Windows run. Ask Windows for the relative name; fall back to parsing the absolute one.
+    let aumid = display_name_raw(item, SIGDN_PARENTRELATIVEPARSING)
+        .filter(|id| !id.is_empty())
+        .or_else(|| {
+            display_name_raw(item, SIGDN_DESKTOPABSOLUTEPARSING)
+                .and_then(|abs| lumen_core::app_id::from_absolute_parsing_name(&abs))
+        })?;
+
+    if display_name.is_empty() {
         return None;
     }
     Some(AppEntry {

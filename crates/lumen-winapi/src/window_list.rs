@@ -15,8 +15,8 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, RegisterShellHookWindow,
+    DeregisterShellHookWindow, EnumWindows, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, RegisterShellHookWindow,
     RegisterWindowMessageW, GWL_EXSTYLE, GW_OWNER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
@@ -146,14 +146,30 @@ pub fn executable_of(pid: u32) -> Option<String> {
 ///
 /// Registering makes Windows post `shell_hook_message()` to `host` for every top-level
 /// window event, which is how the dock learns what is running without polling
-/// (`knowledge.md` §6). Registration is lost when Explorer restarts — re-register on
-/// `taskbar::taskbar_created_message()`.
+/// (`knowledge.md` §6).
+///
+/// The registration belongs to the window system, not to Explorer, so it **survives an
+/// Explorer restart** (verified on Windows 11 24H2: events kept arriving after explorer.exe
+/// was killed and restarted). Registering an already-registered window fails, which is why
+/// the restart path uses [`resubscribe_to_shell_events`] instead.
 pub fn subscribe_to_shell_events(host: &HostWindow) -> Result<u32> {
     // SAFETY: the HWND comes from a live `HostWindow` we own.
     if unsafe { RegisterShellHookWindow(host.hwnd()) } == 0 {
         bail!("RegisterShellHookWindow failed");
     }
     Ok(shell_hook_message())
+}
+
+/// Make sure `host` is registered for shell events, whether or not it already was.
+///
+/// Deregisters first (harmless when not registered), then registers. Use after anything
+/// that might have disturbed the registration, such as an Explorer restart.
+pub fn resubscribe_to_shell_events(host: &HostWindow) -> Result<u32> {
+    // SAFETY: same window; deregistering an unregistered window is a no-op.
+    unsafe {
+        DeregisterShellHookWindow(host.hwnd());
+    }
+    subscribe_to_shell_events(host)
 }
 
 /// The message id Windows uses for shell hook notifications.

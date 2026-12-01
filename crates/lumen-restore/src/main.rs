@@ -29,10 +29,7 @@ fn main() -> Result<()> {
     for (id, change) in ledger.changes.clone() {
         match change {
             Change::TaskbarAutoHide { previous } => {
-                let target = taskbar::TaskbarState {
-                    autohide: previous,
-                    always_on_top: true,
-                };
+                let target = taskbar::TaskbarState { autohide: previous };
                 match taskbar::restore(target) {
                     Ok(()) => {
                         reverted.push((id.clone(), format!("taskbar auto-hide = {previous}")))

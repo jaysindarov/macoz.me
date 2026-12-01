@@ -4,11 +4,13 @@
 
 #![forbid(unsafe_code)]
 
+pub mod app_id;
 pub mod config;
 pub mod geometry;
 pub mod icon_cache;
 pub mod ipc;
 pub mod logging;
+pub mod managed;
 pub mod paths;
 pub mod pixels;
 pub mod restore;

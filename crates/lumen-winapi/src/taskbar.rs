@@ -20,27 +20,28 @@ use crate::wide::to_wide;
 const TRAY_CLASS: &str = "Shell_TrayWnd";
 
 /// What the taskbar was doing before we touched it.
+///
+/// Only auto-hide is modelled. Since Windows 7 the taskbar is always on top: `ABM_GETSTATE`
+/// no longer reports `ABS_ALWAYSONTOP` and `ABM_SETSTATE` ignores it. Modelling it anyway made
+/// every state change log a "did not take the requested state" warning on real Windows 11.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TaskbarState {
     pub autohide: bool,
-    pub always_on_top: bool,
 }
 
 impl TaskbarState {
     fn from_bits(bits: u32) -> Self {
         Self {
             autohide: bits & ABS_AUTOHIDE != 0,
-            always_on_top: bits & ABS_ALWAYSONTOP != 0,
         }
     }
 
     fn to_bits(self) -> u32 {
-        let mut bits = 0;
+        // Keep sending ALWAYSONTOP: it is what Windows itself reports as the taskbar's mode
+        // on old versions and is harmless on new ones.
+        let mut bits = ABS_ALWAYSONTOP;
         if self.autohide {
             bits |= ABS_AUTOHIDE;
-        }
-        if self.always_on_top {
-            bits |= ABS_ALWAYSONTOP;
         }
         bits
     }
@@ -106,10 +107,7 @@ pub fn set_state(next: TaskbarState) -> Result<TaskbarState> {
 
 /// Auto-hide the taskbar so our dock can own the screen edge.
 pub fn hide() -> Result<TaskbarState> {
-    set_state(TaskbarState {
-        autohide: true,
-        always_on_top: true,
-    })
+    set_state(TaskbarState { autohide: true })
 }
 
 /// Put the taskbar back exactly as the user had it.

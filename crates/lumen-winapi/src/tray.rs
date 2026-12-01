@@ -44,8 +44,8 @@ pub enum HostEvent {
     /// A shell hook notification: a window was created, destroyed or activated.
     /// Decode with `window_list::ShellEvent::decode`.
     ShellHook { code: u32, handle: isize },
-    /// Explorer restarted. Every tray icon and taskbar tweak we made is gone, and the
-    /// shell hook registration is gone with them — re-apply everything.
+    /// Explorer restarted. Every tray icon and taskbar tweak we made is gone; re-apply them.
+    /// (The shell-hook registration survives, but events may have been missed meanwhile.)
     TaskbarCreated,
 }
 

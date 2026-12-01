@@ -202,18 +202,21 @@ impl Shell<'_> {
         );
     }
 
-    /// Explorer restarting throws away our tray icon, our shell-hook registration and
-    /// every taskbar tweak, and tells us only through `TaskbarCreated`. Put it all back.
+    /// Explorer restarting throws away our tray icon and every taskbar tweak, and tells us
+    /// only through `TaskbarCreated`. Put it all back.
+    ///
+    /// The shell-hook registration itself survives the restart, but events can be missed
+    /// while Explorer is down, so the registry is always rebuilt from enumeration.
     fn on_explorer_restart(&mut self) {
         warn!("Explorer restarted; re-applying shell state");
 
         if let Err(err) = self.tray.refresh() {
             error!(error = %err, "could not restore the tray icon");
         }
-        match window_list::subscribe_to_shell_events(self.host) {
-            Ok(_) => self.registry.resync(self.windows),
-            Err(err) => error!(error = %err, "could not re-subscribe to shell events"),
+        if let Err(err) = window_list::resubscribe_to_shell_events(self.host) {
+            error!(error = %err, "could not re-subscribe to shell events");
         }
+        self.registry.resync(self.windows);
         if self.dock_enabled {
             // The original state is already recorded; re-applying must not overwrite it,
             // which `record` guarantees by keeping the first value for an id.
@@ -233,10 +236,7 @@ fn restore_windows_state() -> Result<()> {
     }
 
     if let Some(Change::TaskbarAutoHide { previous }) = ledger.get(LEDGER_TASKBAR).cloned() {
-        let target = taskbar::TaskbarState {
-            autohide: previous,
-            always_on_top: true,
-        };
+        let target = taskbar::TaskbarState { autohide: previous };
         match taskbar::restore(target) {
             Ok(()) => {
                 info!(autohide = previous, "taskbar restored");
@@ -264,10 +264,9 @@ fn dump(caps: &Caps) -> Result<()> {
 
     let state = taskbar::state();
     println!(
-        "taskbar: present={} autohide={} always_on_top={}\n",
+        "taskbar: present={} autohide={}\n",
         taskbar::exists(),
-        state.autohide,
-        state.always_on_top
+        state.autohide
     );
 
     // Go through the registry rather than the raw list, so `--dump` exercises the same
@@ -292,10 +291,10 @@ fn dump(caps: &Caps) -> Result<()> {
     let installed = apps::list()?;
     println!("\ninstalled apps: {}", installed.len());
     for app in installed.iter().take(40) {
-        println!("  {} — {}", app.display_name, app.aumid);
+        println!("  {} - {}", app.display_name, app.aumid);
     }
     if installed.len() > 40 {
-        println!("  … and {} more", installed.len() - 40);
+        println!("  ... and {} more", installed.len() - 40);
     }
 
     // Icons are the part most likely to be quietly wrong, so prove extraction works on
@@ -305,16 +304,29 @@ fn dump(caps: &Caps) -> Result<()> {
         "\nicon extraction (cache holds {} entries):",
         icons.entry_count()
     );
-    for app in installed.iter().take(5) {
+    // Sample every app-ID shape, not just the first few in sort order: package AUMIDs
+    // (`pkg!App`), auto-generated ones, and known-folder paths (`{GUID}\path.exe`). The
+    // path shape is the one that broke on the first real Windows run.
+    let mut sample: Vec<&apps::AppEntry> = installed.iter().take(3).collect();
+    let package = installed.iter().find(|a| a.aumid.contains('!'));
+    let path_based = installed
+        .iter()
+        .find(|a| lumen_core::app_id::is_path_based(&a.aumid));
+    for extra in [package, path_based].into_iter().flatten() {
+        if !sample.iter().any(|a| a.aumid == extra.aumid) {
+            sample.push(extra);
+        }
+    }
+    for app in sample {
         match icons.get(&app.aumid, 96, false) {
             Ok(icon) => println!(
-                "  {}×{} ({} KiB) — {}",
+                "  {}x{} ({} KiB) - {}",
                 icon.width,
                 icon.height,
                 icon.rgba.len() / 1024,
                 app.display_name
             ),
-            Err(err) => println!("  failed — {}: {err}", app.display_name),
+            Err(err) => println!("  failed - {}: {err}", app.display_name),
         }
     }
     let (hits, misses) = icons.stats();
