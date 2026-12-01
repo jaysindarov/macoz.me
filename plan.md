@@ -68,7 +68,9 @@ and the 21H2 image; `caps` reports correct values on each; panic hotkey works ev
 > taskbar coexistence, Explorer-restart watchdog, window registry, app inventory, icons,
 > tray host, panic hotkey, `lumen-restore`. Every check passes after six fixes. Full results:
 > [`docs/phase1-test-report.md`](docs/phase1-test-report.md).
-> **Not built yet:** the dock itself, everything from "Renderer" down (20 of 25 items).
+> **Dock v1 built and tested on Windows** (2026-12-02): pinned + running items, magnification,
+> launch / focus / minimize, crash restart, Explorer-restart recovery, 0.00 % idle CPU. Five more
+> fixes; see the report. Remaining: labels, menus, stacks, trash, badges, previews, polish.
 
 Reference: `design/reference/02-dock.webp`. The single highest-impact surface; ship it
 standalone as the proof of craft.
@@ -77,7 +79,8 @@ Core
 - [x] Auto-hide the Windows taskbar via `SHAppBarMessage(ABM_SETSTATE, ABS_AUTOHIDE)`
       on primary + `Shell_SecondaryTrayWnd` monitors; restore on exit. Never kill Explorer
 - [x] Explorer-restart watchdog: handle the `TaskbarCreated` broadcast and re-apply state
-- [~] Appbar module written (`ABM_NEW`/`ABM_QUERYPOS`/`ABM_SETPOS`/`ABM_REMOVE`, removal on
+- [x] Appbar: the dock reserves its edge, renegotiates on `ABN_POSCHANGED`, re-registers after an
+      Explorer restart, releases it on exit (module: `ABM_NEW`/`ABM_QUERYPOS`/`ABM_SETPOS`/`ABM_REMOVE`, removal on
       drop, thickness pinned after Windows slides the bar). The **dock process registers
       it** once it exists — reserving space with nothing drawn in it would just shrink
       the desktop
@@ -89,10 +92,11 @@ Core
       *(both services live in `lumen-shell` — Phases 2, 4, 5 depend on them)*
 
 Visual parity with the reference
-- [ ] Renderer (tier 1: winit + wgpu + cosmic-text): rounded translucent slab, pinned
-      items, hover label tooltip, drop shadow
-- [ ] Running-indicator dots under active apps
-- [ ] **Separators**: pinned │ recent/running │ minimized + Trash
+- [x] Renderer: **v1 is software** (`tiny-skia` into a layered window, `knowledge.md` #24):
+      rounded translucent slab, pinned items, drop shadow. Hover labels need text
+      rendering and come in the next step. Backdrop blur needs the later GPU path
+- [x] Running-indicator dots under active apps (window→app matching rules in `lumen_core::dock`)
+- [~] **Separators**: pinned │ running done; minimized + Trash section with those features
 - [ ] **Notification badges** (the red "1") — per-app unread counts from the Phase 3
       notification listener; stub the count source until then
 - [ ] **Minimized window thumbnails** in their own section — capture the last frame with
@@ -100,18 +104,21 @@ Visual parity with the reference
 - [ ] **Stacks**: pin a folder (Downloads, Documents); fan / grid / list views, recents sort
 - [ ] **Trash**: `SHQueryRecycleBin` for full/empty art + count, `SHEmptyRecycleBin`,
       drop-to-delete via `IDropTarget`, "Put Back" where the shell supports it
-- [ ] Motion: magnification curve, spring open/close, launch bounce, genie-style minimize —
+- [~] Motion: **magnification curve + springs done**; open/close, launch bounce, genie minimize to do —
       all driven by `tokens.json` spring constants
 
 Interaction
-- [ ] Click to launch/focus/minimize, middle-click new instance, right-click menu
+- [ ] **The auto-hidden Windows taskbar slides up over the dock** when the pointer touches the
+      bottom edge (`docs/phase1/08-known-issue-taskbar-over-dock.png`). Top polish item
+- [ ] Hover labels (needs text rendering: `cosmic-text` + Inter)
+- [~] **Click to launch/focus/minimize done**; middle-click new instance, right-click menu
       (window list, Options → Keep in Dock / Open at Login, Quit), drag to reorder
 - [ ] Drag-and-drop files onto dock items (`IDropTarget` + `ShellExecuteEx`)
 - [ ] Hover previews via `DwmRegisterThumbnail`
 - [ ] Autohide + reveal on edge proximity; position left/bottom/right; size +
       magnification settings
 - [ ] Multi-monitor: dock on primary or follow-focus; per-monitor DPI; hot-plug
-- [ ] Fullscreen-exclusive detection → hide dock, drop always-on-top (games)
+- [~] Fullscreen detection via `ABN_FULLSCREENAPP` → hide dock: written, untested
 - [ ] 21H2 pass: no Mica — acrylic or our own `wgpu` backdrop, verified side by side
 - [ ] Measure against the perf budget (`knowledge.md` §10) **on the oldest supported
       hardware available**, not just the dev machine

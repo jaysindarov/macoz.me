@@ -46,3 +46,30 @@ pub fn subkey_names(root: Root, subkey: &str) -> Vec<String> {
         .map(|k| k.enum_keys().filter_map(Result::ok).collect())
         .unwrap_or_default()
 }
+
+/// Read a binary value.
+pub fn read_binary(root: Root, subkey: &str, value: &str) -> Option<Vec<u8>> {
+    open(root, subkey)?
+        .get_raw_value(value)
+        .ok()
+        .map(|v| v.bytes)
+}
+
+/// Write a binary value under `HKEY_CURRENT_USER`. Lumen never writes machine-wide keys.
+///
+/// Callers that change user-visible state must have recorded the old value in the restore
+/// ledger first (`knowledge.md` §11.2); restoring an already-recorded value is the exception.
+pub fn write_binary_current_user(subkey: &str, value: &str, bytes: &[u8]) -> anyhow::Result<()> {
+    use winreg::enums::{RegType, KEY_SET_VALUE};
+    let key = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(subkey, KEY_SET_VALUE)
+        .map_err(|e| anyhow::anyhow!("opening HKCU\\{subkey} for writing: {e}"))?;
+    key.set_raw_value(
+        value,
+        &winreg::RegValue {
+            bytes: bytes.to_vec(),
+            vtype: RegType::REG_BINARY,
+        },
+    )
+    .map_err(|e| anyhow::anyhow!("writing HKCU\\{subkey}\\{value}: {e}"))
+}

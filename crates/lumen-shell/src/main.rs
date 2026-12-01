@@ -10,7 +10,7 @@
 
 #![forbid(unsafe_code)]
 
-mod icon_service;
+mod dock_supervisor;
 mod win32_source;
 
 use anyhow::Result;
@@ -23,7 +23,6 @@ use lumen_winapi::tray::{drain_events, pump_one, HostEvent, HostWindow, TrayIcon
 use lumen_winapi::{apps, dialog, dpi, hotkey, taskbar, window_list, Caps};
 use tracing::{debug, error, info, warn};
 
-use crate::icon_service::IconService;
 use crate::win32_source::Win32Windows;
 
 const WINDOW_CLASS: &str = "LumenShellHost";
@@ -89,13 +88,21 @@ fn main() -> Result<()> {
     let shell_hook = window_list::subscribe_to_shell_events(&host)?;
     let taskbar_created = taskbar::taskbar_created_message();
     lumen_winapi::tray::watch_messages(shell_hook, taskbar_created);
+    // Don't rely on the tray icon's exemption: allow the broadcast explicitly (UIPI).
+    lumen_winapi::handle::allow_message_from_lower_privilege(&host, taskbar_created);
 
     let windows = Win32Windows;
     let mut registry = WindowRegistry::seed(&windows);
     info!(windows = registry.len(), "window registry ready");
 
+    let mut dock = dock_supervisor::DockSupervisor::new()?;
     if config.dock.enabled {
         apply_taskbar_autohide(&mut ledger)?;
+        dock.start();
+        host.set_timer(
+            dock_supervisor::CHECK_TIMER,
+            dock_supervisor::CHECK_INTERVAL_MS,
+        );
     }
 
     info!("shell ready");
@@ -106,10 +113,13 @@ fn main() -> Result<()> {
         windows: &windows,
         registry: &mut registry,
         ledger: &mut ledger,
+        dock: &mut dock,
         dock_enabled: config.dock.enabled,
     };
     shell.run();
 
+    // Stop the dock before restoring: it must release its screen-edge reservation first.
+    dock.stop();
     hotkey::unregister_panic(&host);
     restore_windows_state()?;
     info!("exited cleanly");
@@ -150,6 +160,7 @@ struct Shell<'a> {
     windows: &'a Win32Windows,
     registry: &'a mut WindowRegistry,
     ledger: &'a mut RestoreLedger,
+    dock: &'a mut dock_supervisor::DockSupervisor,
     dock_enabled: bool,
 }
 
@@ -169,6 +180,8 @@ impl Shell<'_> {
                         );
                     }
                     HostEvent::TaskbarCreated => self.on_explorer_restart(),
+                    HostEvent::Timer(dock_supervisor::CHECK_TIMER) => self.dock.check(),
+                    HostEvent::Timer(_) => {}
                     HostEvent::About => self.show_about(),
                     HostEvent::Quit => {
                         info!("quit requested from the tray");
@@ -176,6 +189,7 @@ impl Shell<'_> {
                     }
                     HostEvent::RestoreAndQuit => {
                         info!("restore-and-quit requested");
+                        self.dock.stop();
                         if let Err(err) = restore_windows_state() {
                             error!(error = %err, "restore failed");
                         }
@@ -264,9 +278,12 @@ fn dump(caps: &Caps) -> Result<()> {
 
     let state = taskbar::state();
     println!(
-        "taskbar: present={} autohide={}\n",
+        "taskbar: present={} autohide={} saved_autohide={}\n",
         taskbar::exists(),
-        state.autohide
+        state.autohide,
+        taskbar::saved_autohide()
+            .map(|b| b.to_string())
+            .unwrap_or_else(|| "unknown".into())
     );
 
     // Go through the registry rather than the raw list, so `--dump` exercises the same
@@ -277,6 +294,8 @@ fn dump(caps: &Caps) -> Result<()> {
     } else {
         println!("open windows: {}", registry.len());
     }
+    // COM first: reading a window's AppUserModelID goes through its property store.
+    let _com = apps::ComApartment::enter()?;
     for window in registry.windows().take(40) {
         let exe = window.executable_name().unwrap_or("<unreadable>");
         let state = if window.minimized {
@@ -284,22 +303,60 @@ fn dump(caps: &Caps) -> Result<()> {
         } else {
             "visible"
         };
-        println!("  [{exe}] {state}: {}", window.title);
+        let aumid = window_list::app_user_model_id(window.id).unwrap_or_else(|| "-".into());
+        println!("  [{exe}] {state}: {}  (aumid={aumid})", window.title);
     }
 
-    let _com = apps::ComApartment::enter()?;
     let installed = apps::list()?;
     println!("\ninstalled apps: {}", installed.len());
     for app in installed.iter().take(40) {
-        println!("  {} - {}", app.display_name, app.aumid);
+        let target = app.target_path.as_deref().unwrap_or("-");
+        println!("  {} - {}  (target={target})", app.display_name, app.aumid);
     }
     if installed.len() > 40 {
         println!("  ... and {} more", installed.len() - 40);
     }
 
+    // The dock's row, built by the same code the dock uses, from the same inputs.
+    let records: Vec<lumen_core::dock::AppRecord> = installed
+        .iter()
+        .map(|a| lumen_core::dock::AppRecord {
+            app_id: a.aumid.clone(),
+            display_name: a.display_name.clone(),
+            target_path: a.target_path.clone(),
+        })
+        .collect();
+    let windows: Vec<lumen_core::dock::WindowRecord> = registry
+        .windows()
+        .map(|w| lumen_core::dock::WindowRecord {
+            id: w.id,
+            aumid: window_list::app_user_model_id(w.id),
+            executable: w.executable.clone(),
+            title: w.title.clone(),
+            minimized: w.minimized,
+        })
+        .collect();
+    let pins = Config::load_or_create()
+        .map(|c| c.dock.pinned)
+        .unwrap_or_default();
+    let model = lumen_core::dock::build_model(&pins, &records, &windows);
+    println!("\ndock model ({} items):", model.items.len());
+    for (i, item) in model.items.iter().enumerate() {
+        if model.separator_before == Some(i) {
+            println!("  ----");
+        }
+        println!(
+            "  {}{} windows={} key={:?}",
+            if item.pinned { "[pinned] " } else { "" },
+            item.label,
+            item.windows.len(),
+            item.key
+        );
+    }
+
     // Icons are the part most likely to be quietly wrong, so prove extraction works on
     // real apps rather than claiming it does. Nothing is written to the cache here.
-    let mut icons = IconService::open()?;
+    let mut icons = lumen_winapi::icons::IconService::open()?;
     println!(
         "\nicon extraction (cache holds {} entries):",
         icons.entry_count()
@@ -318,7 +375,7 @@ fn dump(caps: &Caps) -> Result<()> {
         }
     }
     for app in sample {
-        match icons.get(&app.aumid, 96, false) {
+        match icons.app(&app.aumid, 96, false) {
             Ok(icon) => println!(
                 "  {}x{} ({} KiB) - {}",
                 icon.width,

@@ -29,6 +29,14 @@ pub fn is_path_based(app_id: &str) -> bool {
     app_id.starts_with('{') && app_id.contains("}\\")
 }
 
+/// Split a path-shaped app ID into its known-folder GUID (without braces) and the path
+/// relative to that folder: `{1AC14E77-…}\\LiveCaptions.exe` → (`1AC14E77-…`, `LiveCaptions.exe`).
+pub fn split_known_folder(app_id: &str) -> Option<(&str, &str)> {
+    let inner = app_id.strip_prefix('{')?;
+    let (guid, rest) = inner.split_once("}\\")?;
+    (!guid.is_empty() && !rest.is_empty()).then_some((guid, rest))
+}
+
 fn strip_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     let head = s.get(..prefix.len())?;
     head.eq_ignore_ascii_case(prefix)
@@ -76,6 +84,16 @@ mod tests {
             from_absolute_parsing_name(raw).as_deref(),
             Some("Microsoft.Windows.Explorer")
         );
+    }
+
+    #[test]
+    fn splits_a_known_folder_id_into_guid_and_relative_path() {
+        assert_eq!(
+            split_known_folder("{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\PowerShell_ISE.exe"),
+            Some(("1AC14E77-02E7-4E5D-B744-2EB1AE5198B7", "WindowsPowerShell\\v1.0\\PowerShell_ISE.exe"))
+        );
+        assert_eq!(split_known_folder("Microsoft.Windows.Explorer"), None);
+        assert_eq!(split_known_folder("{GUID-ONLY}"), None);
     }
 
     #[test]

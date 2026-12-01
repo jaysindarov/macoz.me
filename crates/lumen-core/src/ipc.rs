@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 /// Bumped on any incompatible change to the messages below.
 pub const SCHEMA: u32 = 1;
 
+/// Window class of the dock's surface. The shell finds it by this name to ask it to close.
+pub const DOCK_WINDOW_CLASS: &str = "LumenDock";
+
 /// Named-pipe address. One pipe per user session.
 pub const PIPE_NAME: &str = r"\\.\pipe\lumen-shell";
 

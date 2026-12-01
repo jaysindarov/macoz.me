@@ -10,4 +10,9 @@ name = "lumen-dock"
 path = "src/main.rs"
 
 [dependencies]
-# Dependencies arrive with this crate's phase.
+lumen-core.workspace = true
+lumen-winapi.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+# Software 2D rasteriser for dock v1 (knowledge.md #24).
+tiny-skia = "0.12.0"

@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
 use lumen_core::geometry::{Edge, Rect};
 
-use crate::tray::HostWindow;
+use crate::handle::OwnedWindow;
 
 /// Private message Windows posts to us about appbar state changes (another appbar moved,
 /// full-screen app appeared, auto-hide changed).
@@ -62,8 +62,9 @@ pub struct AppBar {
 
 impl AppBar {
     /// Register `host` as an appbar on `edge`. Reserves no space yet — call `reserve`.
-    pub fn register(host: &HostWindow, edge: Edge) -> Result<Self> {
-        let mut data = data_for(host.hwnd(), edge, None);
+    pub fn register(host: &impl OwnedWindow, edge: Edge) -> Result<Self> {
+        let hwnd = host.raw_hwnd().0;
+        let mut data = data_for(hwnd, edge, None);
         data.uCallbackMessage = WM_APPBAR_CALLBACK;
 
         // SAFETY: `data` is fully initialised; ABM_NEW reads hWnd and uCallbackMessage.
@@ -72,7 +73,7 @@ impl AppBar {
         }
         debug!(?edge, "appbar registered");
         Ok(Self {
-            hwnd: host.hwnd(),
+            hwnd,
             edge,
             registered: true,
         })

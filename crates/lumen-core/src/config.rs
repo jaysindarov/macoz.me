@@ -41,6 +41,9 @@ pub struct Dock {
     pub magnified_size: u32,
     pub autohide: bool,
     pub show_recents: bool,
+    /// Pinned apps, by AppsFolder app ID, in dock order. IDs that are not installed are
+    /// skipped, so one list works across machines.
+    pub pinned: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -80,8 +83,25 @@ impl Default for Dock {
             magnified_size: 72,
             autohide: false,
             show_recents: true,
+            pinned: default_pins(),
         }
     }
+}
+
+/// Stable app IDs of apps most Windows 11 installs have. Missing ones are skipped.
+fn default_pins() -> Vec<String> {
+    [
+        "Microsoft.Windows.Explorer",
+        "MSEdge",
+        "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+        "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
+        "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+        "Microsoft.WindowsStore_8wekyb3d8bbwe!App",
+        "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
 }
 
 impl Config {
@@ -137,6 +157,16 @@ mod tests {
     fn unknown_keys_are_rejected_so_typos_are_visible() {
         let err = toml::from_str::<Config>("[dock]\nicon_sizee = 48\n");
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn an_older_config_without_pins_gets_the_defaults() {
+        let config: Config = toml::from_str("[dock]\nicon_size = 56\n").unwrap();
+        assert_eq!(config.dock.icon_size, 56);
+        assert!(config
+            .dock
+            .pinned
+            .contains(&"Microsoft.Windows.Explorer".to_string()));
     }
 
     #[test]

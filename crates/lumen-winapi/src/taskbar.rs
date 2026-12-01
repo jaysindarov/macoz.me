@@ -110,10 +110,52 @@ pub fn hide() -> Result<TaskbarState> {
     set_state(TaskbarState { autohide: true })
 }
 
-/// Put the taskbar back exactly as the user had it.
+/// Put the taskbar back exactly as the user had it, durably.
+///
+/// The live change alone is not enough: Explorer persists taskbar state on its own schedule,
+/// and on the first Windows run it reloaded an older saved "auto-hide on" after an unrelated
+/// restart, long after Lumen had restored "off". So the saved setting is written too
+/// (`lumen_core::stuck_rects`). A failure there is logged, not fatal: the live restore stands.
 pub fn restore(previous: TaskbarState) -> Result<()> {
     set_state(previous)?;
+    if let Err(err) = persist_autohide(previous.autohide) {
+        warn!(error = %err, "live taskbar restored, but Explorer's saved setting was not updated");
+    }
     Ok(())
+}
+
+const STUCK_RECTS_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StuckRects3";
+
+/// Write the auto-hide bit into Explorer's saved taskbar settings.
+fn persist_autohide(on: bool) -> Result<()> {
+    let current = crate::registry::read_binary(
+        crate::registry::Root::CurrentUser,
+        STUCK_RECTS_KEY,
+        "Settings",
+    )
+    .ok_or_else(|| anyhow::anyhow!("StuckRects3\\Settings is missing"))?;
+    if lumen_core::stuck_rects::autohide(&current) == Some(on) {
+        return Ok(());
+    }
+    let updated = lumen_core::stuck_rects::with_autohide(&current, on).ok_or_else(|| {
+        anyhow::anyhow!(
+            "StuckRects3\\Settings is too short ({} bytes)",
+            current.len()
+        )
+    })?;
+    crate::registry::write_binary_current_user(STUCK_RECTS_KEY, "Settings", &updated)?;
+    debug!(autohide = on, "Explorer's saved taskbar setting updated");
+    Ok(())
+}
+
+/// Explorer's saved auto-hide setting, for diagnostics. `None` if unreadable.
+pub fn saved_autohide() -> Option<bool> {
+    crate::registry::read_binary(
+        crate::registry::Root::CurrentUser,
+        STUCK_RECTS_KEY,
+        "Settings",
+    )
+    .and_then(|b| lumen_core::stuck_rects::autohide(&b))
 }
 
 /// `TaskbarCreated` is broadcast when Explorer restarts. Every tray icon and every

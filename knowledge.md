@@ -381,6 +381,8 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 | 21 | 2026-11-30 | Test Phase 1 in a Windows 11 ARM64 VM under UTM on the dev Mac, driven with `utmctl` | Smart App Control blocks cargo build scripts on the real Windows PC (os error 4551); a throwaway VM can have it off and be snapshotted. ARM64 is a tested target in CI, and Phase 1 behaviour does not depend on architecture. Setup in `docs/vm-setup.md` |
 | 22 | 2026-12-01 | Pure logic that Windows facts feed (app IDs, managed-device rules) lives in `lumen-core`, tested with values read from a real install | the first Windows run disproved three of my assumptions; tests built from observed data stop them coming back |
 | 23 | 2026-12-01 | Data folder is `%APPDATA%\Lumen` via `BaseDirs`, not `ProjectDirs` | `ProjectDirs` nests as `%APPDATA%\Lumen\Lumen\data` on Windows, contradicting every doc |
+| 24 | 2026-12-02 | **Revises #2 for the dock:** dock v1 renders in software (`tiny-skia`) into a per-pixel-alpha layered window (`UpdateLayeredWindow`), not `wgpu` | the only test machine (UTM VM) has no GPU; layered windows give exact transparency with click-through on transparent pixels and are what established Windows docks use. Cost: no backdrop blur (layered windows cannot have one) and CPU work that grows with dock size. Rendering sits behind one function, so a GPU/DirectComposition path can replace it when the perf budget (§10) says so |
+| 25 | 2026-12-02 | Dock v1 reads the window registry and app inventory itself; the shell spawns and restarts the dock process. Named-pipe IPC waits until a second surface needs shared state | one consumer does not justify a protocol; process isolation (#3) is kept |
 
 ---
 
@@ -708,3 +710,21 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
 - UTM cannot live-snapshot a VM with an emulated NVMe disk. Shut down cleanly, then snapshot.
 - `winget` is absent from an image built from UUP files; install tools from vendor URLs and
   verify signatures or published hashes.
+
+**Dock v1 on Windows (2026-12-02)**
+- Window→app matching: own AUMID first; then known hosts (`explorer.exe` → File Explorer, since
+  Explorer windows have no AUMID and the File Explorer app's target is a shell folder); then the
+  executable against shortcut targets **only when unambiguous**: an SDK shortcut targets
+  `explorer.exe` and several VS prompts target `cmd.exe`.
+- Explorer saves taskbar state (`StuckRects3`, byte 8, bit 0 = auto-hide) on its own schedule,
+  not when `ABM_SETSTATE` changes it. A restore must write the saved bit too, or a later Explorer
+  restart or sign-in brings back a stale value.
+- **UIPI:** a higher-integrity (elevated) Lumen does not receive Explorer's `TaskbarCreated`
+  broadcast or appbar notifications unless each window allows them with
+  `ChangeWindowMessageFilterEx`. A window owning a tray icon seems to get `TaskbarCreated` anyway.
+- Appbars must follow `ABN_POSCHANGED`: after an Explorer restart the taskbar is briefly visible,
+  and a dock that reserves during that moment lands above it and stays there.
+- Windows cleans up the appbar of a hard-killed process (Win11 24H2).
+- A per-pixel-alpha layered window passes clicks through transparent pixels, so a full-width
+  dock window costs nothing outside the slab; the auto-hidden taskbar still reveals over it.
+- Idle cost measured: dock 0.00 %, shell 0.10 % of one core over 30 s.

@@ -1,0 +1,702 @@
+//! The dock's model and geometry — pure logic, no Win32, testable anywhere.
+//!
+//! Three jobs live here:
+//!
+//! 1. **Which items the dock shows.** Pinned apps in their configured order, then running
+//!    apps that are not pinned, then running windows that match no installed app at all.
+//! 2. **Which windows belong to which item.** By AppUserModelID first, then by executable
+//!    path against the app's shortcut target. Executable alone is not enough: every UWP
+//!    window reports `ApplicationFrameHost.exe` (`knowledge.md` §18).
+//! 3. **Where everything is drawn.** Rest layout, magnification, and the springs that
+//!    animate between them.
+//!
+//! Every length here is in logical pixels; the surface multiplies by its DPI scale.
+
+/// Shape of the dock, from `config.toml` and the design tokens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metrics {
+    pub icon_size: f32,
+    pub magnified_size: f32,
+    /// How far magnification reaches either side of the pointer, in icon widths.
+    pub magnification_range: f32,
+    pub item_gap: f32,
+    pub padding: f32,
+    pub separator_width: f32,
+    pub indicator_size: f32,
+    pub indicator_gap: f32,
+    /// Gap between the slab and the screen edge.
+    pub edge_margin: f32,
+}
+
+impl Default for Metrics {
+    fn default() -> Self {
+        // Mirrors design/tokens.json → dock.
+        Self {
+            icon_size: 48.0,
+            magnified_size: 72.0,
+            magnification_range: 2.5,
+            item_gap: 6.0,
+            padding: 8.0,
+            separator_width: 1.0,
+            indicator_size: 4.0,
+            indicator_gap: 4.0,
+            edge_margin: 8.0,
+        }
+    }
+}
+
+impl Metrics {
+    /// Height of the slab itself (what the appbar reserves): icons, padding and the
+    /// running indicators below them. Magnification grows *out of* this, upwards.
+    pub fn slab_height(&self) -> f32 {
+        self.icon_size + 2.0 * self.padding + self.indicator_gap + self.indicator_size
+    }
+
+    /// Height the window needs so magnified icons are not clipped.
+    pub fn window_height(&self) -> f32 {
+        self.slab_height() + (self.magnified_size - self.icon_size) + self.edge_margin
+    }
+
+    /// Screen-edge strip the appbar must reserve so maximized windows stop above the slab.
+    pub fn reserved_height(&self) -> f32 {
+        self.slab_height() + self.edge_margin
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// 1 + 2. Items and window matching
+// ---------------------------------------------------------------------------------------
+
+/// An installed app as the dock sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppRecord {
+    /// AppsFolder app ID, also what launches it.
+    pub app_id: String,
+    pub display_name: String,
+    /// Where its shortcut points, for apps that are shortcuts to an `.exe`.
+    pub target_path: Option<String>,
+}
+
+/// An open window as the dock sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowRecord {
+    pub id: crate::window::WindowId,
+    /// Explicit AppUserModelID from the window's property store, when it has one.
+    pub aumid: Option<String>,
+    pub executable: Option<String>,
+    pub title: String,
+    pub minimized: bool,
+}
+
+/// Executables whose windows belong to a fixed app, as the Windows taskbar groups them,
+/// whatever shortcuts happen to point at them.
+const HOST_APPS: [(&str, &str); 1] = [(r"\explorer.exe", "Microsoft.Windows.Explorer")];
+
+/// Which app a window belongs to: index into `apps`, or `None` for an unknown app.
+///
+/// Rules, in order (each learned from a real Windows 11 install, `knowledge.md` §18):
+/// 1. The window's own AppUserModelID, when it has one (UWP and packaged apps).
+/// 2. Known hosts: `explorer.exe` windows are File Explorer. Explorer windows carry no
+///    AppUserModelID, and the "File Explorer" app's target is a shell folder, not the exe.
+/// 3. The executable against shortcut targets, **only when unambiguous**: many shortcuts
+///    point at generic hosts (an SDK shortcut targets `explorer.exe`, several VS prompts
+///    target `cmd.exe`), and matching the first one mislabelled every such window. With
+///    several candidates, a single pinned one wins; otherwise the window is an unknown app.
+pub fn match_window(window: &WindowRecord, apps: &[AppRecord], pinned: &[String]) -> Option<usize> {
+    let by_id = |id: &str| apps.iter().position(|a| a.app_id.eq_ignore_ascii_case(id));
+
+    if let Some(aumid) = window.aumid.as_deref().filter(|a| !a.is_empty()) {
+        if let Some(i) = by_id(aumid) {
+            return Some(i);
+        }
+    }
+
+    let exe = normalize_path(window.executable.as_deref()?);
+    for (suffix, app_id) in HOST_APPS {
+        if exe.ends_with(suffix) {
+            if let Some(i) = by_id(app_id) {
+                return Some(i);
+            }
+        }
+    }
+
+    let candidates: Vec<usize> = apps
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| {
+            a.target_path
+                .as_deref()
+                .is_some_and(|t| normalize_path(t) == exe)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    match candidates.as_slice() {
+        [only] => Some(*only),
+        [] => None,
+        many => {
+            let is_pinned = |i: &usize| {
+                pinned
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case(&apps[*i].app_id))
+            };
+            let pinned_matches: Vec<usize> = many.iter().copied().filter(is_pinned).collect();
+            match pinned_matches.as_slice() {
+                [one] => Some(*one),
+                _ => None,
+            }
+        }
+    }
+}
+
+fn normalize_path(path: &str) -> String {
+    path.trim().replace('/', "\\").to_ascii_lowercase()
+}
+
+/// What a dock slot represents.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ItemKey {
+    /// An installed app, by app ID.
+    App(String),
+    /// Windows that match no installed app, grouped by executable path.
+    Executable(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DockItem {
+    pub key: ItemKey,
+    pub label: String,
+    pub pinned: bool,
+    /// Windows that belong to this item, in registry order.
+    pub windows: Vec<crate::window::WindowId>,
+}
+
+impl DockItem {
+    pub fn is_running(&self) -> bool {
+        !self.windows.is_empty()
+    }
+}
+
+/// A dock row: items with a separator between the pinned and unpinned groups.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DockModel {
+    pub items: Vec<DockItem>,
+    /// Index of the first unpinned item, if there is a separator before it.
+    pub separator_before: Option<usize>,
+}
+
+/// Build the row. `pinned` is the configured order of app IDs; IDs that are not installed
+/// are skipped rather than shown as broken slots.
+pub fn build_model(pinned: &[String], apps: &[AppRecord], windows: &[WindowRecord]) -> DockModel {
+    let mut items: Vec<DockItem> = Vec::new();
+
+    for id in pinned {
+        if let Some(app) = apps.iter().find(|a| a.app_id.eq_ignore_ascii_case(id)) {
+            if !items
+                .iter()
+                .any(|i| i.key == ItemKey::App(app.app_id.clone()))
+            {
+                items.push(DockItem {
+                    key: ItemKey::App(app.app_id.clone()),
+                    label: app.display_name.clone(),
+                    pinned: true,
+                    windows: Vec::new(),
+                });
+            }
+        }
+    }
+    let pinned_count = items.len();
+
+    for window in windows {
+        let (key, label) = match match_window(window, apps, pinned) {
+            Some(i) => (
+                ItemKey::App(apps[i].app_id.clone()),
+                apps[i].display_name.clone(),
+            ),
+            None => match window.executable.as_deref() {
+                Some(exe) => (
+                    ItemKey::Executable(normalize_path(exe)),
+                    exe.rsplit(['\\', '/']).next().unwrap_or(exe).to_string(),
+                ),
+                // Unreadable owner (elevated process): nothing to group by or launch.
+                None => continue,
+            },
+        };
+        match items.iter_mut().find(|i| i.key == key) {
+            Some(item) => item.windows.push(window.id),
+            None => items.push(DockItem {
+                key,
+                label,
+                pinned: false,
+                windows: vec![window.id],
+            }),
+        }
+    }
+
+    let separator_before = (pinned_count > 0 && items.len() > pinned_count).then_some(pinned_count);
+    DockModel {
+        items,
+        separator_before,
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// 3. Geometry and motion
+// ---------------------------------------------------------------------------------------
+
+/// Icon size for an item whose rest centre is `distance` away from the pointer.
+///
+/// A raised-cosine falloff: full size under the pointer, easing smoothly to rest size at
+/// `range`, with no kink at either end (a linear falloff makes neighbours visibly snap).
+pub fn magnified_size(distance: f32, m: &Metrics) -> f32 {
+    let range = m.magnification_range * m.icon_size;
+    let d = distance.abs();
+    if range <= 0.0 || d >= range {
+        return m.icon_size;
+    }
+    let t = 0.5 * (1.0 + (std::f32::consts::PI * d / range).cos());
+    m.icon_size + (m.magnified_size - m.icon_size) * t
+}
+
+/// One drawn slot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slot {
+    /// Horizontal centre, relative to the dock's own centre line.
+    pub center_x: f32,
+    pub size: f32,
+}
+
+/// The row at rest: centres relative to the dock's centre, for an unmagnified dock.
+/// Magnification is computed against these, so items do not chase the pointer.
+pub fn rest_centers(model: &DockModel, m: &Metrics) -> Vec<f32> {
+    let sizes = vec![m.icon_size; model.items.len()];
+    layout_with(&sizes, model.separator_before, m)
+        .slots
+        .iter()
+        .map(|s| s.center_x)
+        .collect()
+}
+
+/// Target sizes for every item given the pointer position (relative to the dock centre).
+pub fn target_sizes(model: &DockModel, pointer_x: Option<f32>, m: &Metrics) -> Vec<f32> {
+    let rest = rest_centers(model, m);
+    rest.iter()
+        .map(|c| match pointer_x {
+            Some(p) => magnified_size(p - c, m),
+            None => m.icon_size,
+        })
+        .collect()
+}
+
+/// A laid-out row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    pub slots: Vec<Slot>,
+    /// Centre of the separator, if any, relative to the dock centre.
+    pub separator_x: Option<f32>,
+    /// Width of the slab, including padding.
+    pub slab_width: f32,
+}
+
+/// Lay out items of the given sizes, centred on 0.
+pub fn layout_with(sizes: &[f32], separator_before: Option<usize>, m: &Metrics) -> Layout {
+    let sep_space = m.separator_width + 2.0 * m.item_gap;
+    let mut content = sizes.iter().sum::<f32>() + m.item_gap * sizes.len().saturating_sub(1) as f32;
+    let has_separator = separator_before.is_some_and(|i| i > 0 && i < sizes.len());
+    if has_separator {
+        content += sep_space - m.item_gap;
+    }
+
+    let mut x = -content / 2.0;
+    let mut slots = Vec::with_capacity(sizes.len());
+    for (i, size) in sizes.iter().enumerate() {
+        if has_separator && separator_before == Some(i) {
+            // Replace the normal gap before this item with gap + line + gap.
+            x += sep_space - m.item_gap;
+        }
+        slots.push(Slot {
+            center_x: x + size / 2.0,
+            size: *size,
+        });
+        x += size + m.item_gap;
+    }
+    // Exactly halfway between the two neighbours' edges.
+    let separator_x = separator_before.filter(|_| has_separator).map(|i| {
+        let left_edge = slots[i - 1].center_x + slots[i - 1].size / 2.0;
+        let right_edge = slots[i].center_x - slots[i].size / 2.0;
+        (left_edge + right_edge) / 2.0
+    });
+    Layout {
+        slots,
+        separator_x,
+        slab_width: content + 2.0 * m.padding,
+    }
+}
+
+/// Which slot a pointer at `x` (relative to the dock centre) is over. Each slot owns half
+/// the gap on either side, so there is no dead zone between icons.
+pub fn hit_test(layout: &Layout, x: f32, m: &Metrics) -> Option<usize> {
+    layout.slots.iter().position(|slot| {
+        let half = slot.size / 2.0 + m.item_gap / 2.0;
+        x >= slot.center_x - half && x < slot.center_x + half
+    })
+}
+
+/// A critically-damped-ish spring for one animated value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spring {
+    pub value: f32,
+    pub velocity: f32,
+}
+
+/// Spring constants, from `design/tokens.json` → `motion.spring`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpringParams {
+    pub stiffness: f32,
+    pub damping: f32,
+}
+
+impl SpringParams {
+    /// `motion.spring.dockMagnify`.
+    pub const DOCK_MAGNIFY: Self = Self {
+        stiffness: 420.0,
+        damping: 32.0,
+    };
+}
+
+impl Spring {
+    pub fn at(value: f32) -> Self {
+        Self {
+            value,
+            velocity: 0.0,
+        }
+    }
+
+    /// Advance by `dt` seconds towards `target`. Sub-steps keep it stable when a frame is
+    /// late, which on Windows happens whenever the message loop is briefly busy.
+    pub fn step(&mut self, target: f32, p: SpringParams, dt: f32) {
+        let steps = (dt / 0.004).ceil().max(1.0) as usize;
+        let h = dt / steps as f32;
+        for _ in 0..steps {
+            let accel = p.stiffness * (target - self.value) - p.damping * self.velocity;
+            self.velocity += accel * h;
+            self.value += self.velocity * h;
+        }
+    }
+
+    pub fn is_settled(&self, target: f32) -> bool {
+        (self.value - target).abs() < 0.05 && self.velocity.abs() < 0.5
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::window::WindowId;
+
+    fn app(id: &str, name: &str, target: Option<&str>) -> AppRecord {
+        AppRecord {
+            app_id: id.into(),
+            display_name: name.into(),
+            target_path: target.map(Into::into),
+        }
+    }
+
+    fn win(id: isize, aumid: Option<&str>, exe: Option<&str>) -> WindowRecord {
+        WindowRecord {
+            id: WindowId(id),
+            aumid: aumid.map(Into::into),
+            executable: exe.map(Into::into),
+            title: format!("window {id}"),
+            minimized: false,
+        }
+    }
+
+    fn apps() -> Vec<AppRecord> {
+        vec![
+            app("Microsoft.Windows.Explorer", "File Explorer", Some(r"C:\Windows\explorer.exe")),
+            app(
+                "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+                "Settings",
+                None,
+            ),
+            app(
+                "Microsoft.AutoGenerated.{923DD477-5846-686B-A659-0FCCD73851A8}",
+                "Task Manager",
+                Some(r"C:\Windows\System32\Taskmgr.exe"),
+            ),
+        ]
+    }
+
+    // --- matching ---------------------------------------------------------------------
+
+    #[test]
+    fn a_uwp_window_matches_by_aumid_not_by_its_host_process() {
+        let w = win(
+            1,
+            Some("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"),
+            Some(r"C:\Windows\System32\ApplicationFrameHost.exe"),
+        );
+        assert_eq!(match_window(&w, &apps(), &[]), Some(1));
+    }
+
+    #[test]
+    fn a_classic_window_matches_its_shortcut_target_ignoring_case() {
+        let w = win(2, None, Some(r"c:\windows\system32\taskmgr.exe"));
+        assert_eq!(match_window(&w, &apps(), &[]), Some(2));
+    }
+
+    #[test]
+    fn an_unknown_aumid_still_falls_back_to_the_executable() {
+        let w = win(3, Some("Some.Other.Id"), Some(r"C:\Windows\explorer.exe"));
+        assert_eq!(match_window(&w, &apps(), &[]), Some(0));
+    }
+
+    #[test]
+    fn a_window_with_no_known_app_matches_nothing() {
+        assert_eq!(
+            match_window(&win(4, None, Some(r"C:\tools\thing.exe")), &apps(), &[]),
+            None
+        );
+    }
+
+    /// The app list as a real Windows 11 install reports it: File Explorer's target is a
+    /// shell folder, and unrelated shortcuts point at explorer.exe and cmd.exe.
+    fn real_world_apps() -> Vec<AppRecord> {
+        vec![
+            app(
+                "Microsoft.Windows.Explorer",
+                "File Explorer",
+                Some("::{52205FD8-5DFB-447D-801A-D0B52F2E83E1}"),
+            ),
+            app(
+                "Microsoft.AutoGenerated.{3B6E7DF3-19A3-70DB-96F6-86E65A17E61C}",
+                "Windows Software Development Kit",
+                Some(r"C:\WINDOWS\explorer.exe"),
+            ),
+            app(
+                "Microsoft.AutoGenerated.{0B62964F-8E39-52B4-D1C2-94F8278FD830}",
+                "x86 Native Tools Command Prompt for VS 2022",
+                Some(r"C:\WINDOWS\system32\cmd.exe"),
+            ),
+            app(
+                "Microsoft.AutoGenerated.{40811653-B1E1-D2FC-1404-AFC04D45190E}",
+                "Developer Command Prompt for VS 2022",
+                Some(r"C:\WINDOWS\system32\cmd.exe"),
+            ),
+        ]
+    }
+
+    #[test]
+    fn explorer_windows_belong_to_file_explorer_not_to_a_shortcut_that_targets_explorer() {
+        let w = win(1, None, Some(r"C:\Windows\explorer.exe"));
+        assert_eq!(match_window(&w, &real_world_apps(), &[]), Some(0));
+    }
+
+    #[test]
+    fn a_console_shared_by_several_shortcuts_is_not_given_one_of_their_names() {
+        let w = win(2, None, Some(r"C:\WINDOWS\system32\cmd.exe"));
+        assert_eq!(match_window(&w, &real_world_apps(), &[]), None);
+    }
+
+    #[test]
+    fn among_several_candidates_the_single_pinned_one_wins() {
+        let w = win(3, None, Some(r"C:\WINDOWS\system32\cmd.exe"));
+        let pinned =
+            vec!["Microsoft.AutoGenerated.{40811653-B1E1-D2FC-1404-AFC04D45190E}".to_string()];
+        assert_eq!(match_window(&w, &real_world_apps(), &pinned), Some(3));
+    }
+
+    #[test]
+    fn a_running_explorer_lights_the_pinned_file_explorer_item() {
+        let pinned = vec!["Microsoft.Windows.Explorer".to_string()];
+        let windows = vec![
+            win(10, None, Some(r"C:\Windows\explorer.exe")),
+            win(11, None, Some(r"C:\WINDOWS\system32\cmd.exe")),
+        ];
+        let model = build_model(&pinned, &real_world_apps(), &windows);
+        assert_eq!(model.items[0].label, "File Explorer");
+        assert_eq!(model.items[0].windows, vec![WindowId(10)]);
+        assert_eq!(
+            model.items[1].key,
+            ItemKey::Executable(r"c:\windows\system32\cmd.exe".into())
+        );
+        assert_eq!(model.items.len(), 2, "no SDK or VS-prompt item invented");
+    }
+
+    // --- model ------------------------------------------------------------------------
+
+    #[test]
+    fn pinned_come_first_in_configured_order_and_missing_pins_are_skipped() {
+        let pinned = vec![
+            "Microsoft.AutoGenerated.{923DD477-5846-686B-A659-0FCCD73851A8}".to_string(),
+            "Not.Installed".to_string(),
+            "Microsoft.Windows.Explorer".to_string(),
+        ];
+        let model = build_model(&pinned, &apps(), &[]);
+        let labels: Vec<_> = model.items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(labels, ["Task Manager", "File Explorer"]);
+        assert_eq!(model.separator_before, None);
+    }
+
+    #[test]
+    fn running_windows_mark_pinned_items_and_add_unpinned_ones_after_a_separator() {
+        let pinned = vec!["Microsoft.Windows.Explorer".to_string()];
+        let windows = vec![
+            win(10, None, Some(r"C:\Windows\explorer.exe")),
+            win(11, None, Some(r"C:\Windows\explorer.exe")),
+            win(12, None, Some(r"C:\Windows\System32\Taskmgr.exe")),
+            win(13, None, Some(r"C:\tools\thing.exe")),
+            win(14, None, None),
+        ];
+        let model = build_model(&pinned, &apps(), &windows);
+        assert_eq!(
+            model.items.len(),
+            3,
+            "explorer, task manager, thing.exe; unreadable skipped"
+        );
+        assert_eq!(model.items[0].windows, vec![WindowId(10), WindowId(11)]);
+        assert!(model.items[0].pinned && model.items[0].is_running());
+        assert_eq!(model.items[1].label, "Task Manager");
+        assert!(!model.items[1].pinned);
+        assert_eq!(
+            model.items[2].key,
+            ItemKey::Executable(r"c:\tools\thing.exe".into())
+        );
+        assert_eq!(model.items[2].label, "thing.exe");
+        assert_eq!(model.separator_before, Some(1));
+    }
+
+    #[test]
+    fn a_pin_listed_twice_appears_once() {
+        let pinned = vec![
+            "Microsoft.Windows.Explorer".into(),
+            "microsoft.windows.explorer".into(),
+        ];
+        assert_eq!(build_model(&pinned, &apps(), &[]).items.len(), 1);
+    }
+
+    #[test]
+    fn with_nothing_pinned_there_is_no_separator() {
+        let windows = vec![win(1, None, Some(r"C:\Windows\explorer.exe"))];
+        assert_eq!(build_model(&[], &apps(), &windows).separator_before, None);
+    }
+
+    // --- geometry ---------------------------------------------------------------------
+
+    #[test]
+    fn magnification_peaks_under_the_pointer_and_fades_to_rest() {
+        let m = Metrics::default();
+        assert_eq!(magnified_size(0.0, &m), m.magnified_size);
+        assert_eq!(
+            magnified_size(m.magnification_range * m.icon_size, &m),
+            m.icon_size
+        );
+        assert_eq!(magnified_size(10_000.0, &m), m.icon_size);
+        let near = magnified_size(20.0, &m);
+        let far = magnified_size(60.0, &m);
+        assert!(m.icon_size < far && far < near && near < m.magnified_size);
+        assert_eq!(magnified_size(-20.0, &m), near, "symmetric");
+    }
+
+    #[test]
+    fn the_row_is_centred_and_spaced_by_the_gap() {
+        let m = Metrics::default();
+        let layout = layout_with(&[48.0, 48.0, 48.0], None, &m);
+        assert!(
+            (layout.slots[1].center_x).abs() < 1e-4,
+            "middle item sits on the centre line"
+        );
+        assert!(
+            (layout.slots[2].center_x - layout.slots[1].center_x - (48.0 + m.item_gap)).abs()
+                < 1e-4
+        );
+        assert!(
+            (layout.slab_width - (3.0 * 48.0 + 2.0 * m.item_gap + 2.0 * m.padding)).abs() < 1e-4
+        );
+    }
+
+    #[test]
+    fn the_separator_sits_exactly_between_its_neighbours() {
+        let m = Metrics::default();
+        let layout = layout_with(&[48.0, 48.0, 48.0], Some(2), &m);
+        let left = layout.slots[1].center_x + 24.0;
+        let right = layout.slots[2].center_x - 24.0;
+        let sep = layout.separator_x.unwrap();
+        assert!((sep - (left + right) / 2.0).abs() < 1e-4);
+        assert!(right - left > m.item_gap, "separator adds space");
+    }
+
+    #[test]
+    fn magnification_is_measured_against_rest_positions() {
+        let m = Metrics::default();
+        let model = DockModel {
+            items: (0..5)
+                .map(|i| DockItem {
+                    key: ItemKey::App(format!("app{i}")),
+                    label: format!("App {i}"),
+                    pinned: true,
+                    windows: vec![],
+                })
+                .collect(),
+            separator_before: None,
+        };
+        let rest = rest_centers(&model, &m);
+        let sizes = target_sizes(&model, Some(rest[2]), &m);
+        assert_eq!(sizes[2], m.magnified_size);
+        assert!(sizes[1] > m.icon_size && sizes[3] > m.icon_size);
+        assert!(
+            (sizes[1] - sizes[3]).abs() < 1e-3,
+            "symmetric around the pointer"
+        );
+        assert_eq!(target_sizes(&model, None, &m), vec![m.icon_size; 5]);
+    }
+
+    #[test]
+    fn hit_testing_covers_icons_and_the_gaps_between_them() {
+        let m = Metrics::default();
+        let layout = layout_with(&[48.0, 48.0, 48.0], None, &m);
+        let c1 = layout.slots[1].center_x;
+        assert_eq!(hit_test(&layout, c1, &m), Some(1));
+        assert_eq!(
+            hit_test(&layout, c1 + 24.0 + m.item_gap / 2.0 - 0.1, &m),
+            Some(1)
+        );
+        assert_eq!(
+            hit_test(&layout, c1 + 24.0 + m.item_gap / 2.0 + 0.1, &m),
+            Some(2)
+        );
+        assert_eq!(hit_test(&layout, 10_000.0, &m), None);
+    }
+
+    #[test]
+    fn the_spring_settles_on_its_target_without_overshooting_much() {
+        let mut s = Spring::at(48.0);
+        let mut peak = s.value;
+        for _ in 0..120 {
+            s.step(72.0, SpringParams::DOCK_MAGNIFY, 1.0 / 60.0);
+            peak = peak.max(s.value);
+        }
+        assert!(s.is_settled(72.0), "settled within two seconds: {s:?}");
+        assert!(peak < 72.0 + 3.0, "overshoot under 3px, was {peak}");
+    }
+
+    #[test]
+    fn a_long_frame_does_not_blow_the_spring_up() {
+        let mut s = Spring::at(48.0);
+        s.step(72.0, SpringParams::DOCK_MAGNIFY, 0.5);
+        assert!(
+            s.value.is_finite() && s.value < 80.0 && s.value > 40.0,
+            "{s:?}"
+        );
+    }
+
+    #[test]
+    fn the_window_is_tall_enough_for_magnified_icons() {
+        let m = Metrics::default();
+        assert!(m.window_height() >= m.slab_height() + (m.magnified_size - m.icon_size));
+        assert!(
+            m.reserved_height() < m.window_height(),
+            "magnification overlaps apps, as on macOS"
+        );
+    }
+}

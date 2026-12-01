@@ -6,6 +6,7 @@
 
 pub mod app_id;
 pub mod config;
+pub mod dock;
 pub mod geometry;
 pub mod icon_cache;
 pub mod ipc;
@@ -14,6 +15,7 @@ pub mod managed;
 pub mod paths;
 pub mod pixels;
 pub mod restore;
+pub mod stuck_rects;
 pub mod window;
 pub mod window_registry;
 

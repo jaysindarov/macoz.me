@@ -146,3 +146,76 @@ fn convert(hbitmap: windows::Win32::Graphics::Gdi::HBITMAP) -> Result<IconBitmap
         })
     }
 }
+
+/// Cache first, shell second: icons by app ID or by file path, at a pixel size.
+///
+/// Shared by the shell's `--dump` and the dock. Extraction is the slow path (a COM round
+/// trip and a GDI blit) and happens once per item per size; after that the PNG cache in
+/// `%APPDATA%\Lumen\cache\icons` answers.
+pub struct IconService {
+    cache: lumen_core::IconCache,
+    hits: u32,
+    misses: u32,
+}
+
+impl IconService {
+    pub fn open() -> Result<Self> {
+        Ok(Self {
+            cache: lumen_core::IconCache::open()?,
+            hits: 0,
+            misses: 0,
+        })
+    }
+
+    /// Icon for an installed app. `store` is false for diagnostics that should leave no trace.
+    pub fn app(&mut self, aumid: &str, size: u32, store: bool) -> Result<lumen_core::CachedIcon> {
+        self.get(&format!("app:{aumid}"), size, store, || {
+            for_app(aumid, size)
+        })
+    }
+
+    /// Icon for a file, usually an `.exe` whose windows match no installed app.
+    pub fn file(&mut self, path: &str, size: u32, store: bool) -> Result<lumen_core::CachedIcon> {
+        self.get(
+            &format!("file:{}", path.to_ascii_lowercase()),
+            size,
+            store,
+            || for_path(path, size),
+        )
+    }
+
+    fn get(
+        &mut self,
+        key: &str,
+        size: u32,
+        store: bool,
+        extract: impl FnOnce() -> Result<IconBitmap>,
+    ) -> Result<lumen_core::CachedIcon> {
+        if let Some(icon) = self.cache.get(key, size) {
+            self.hits += 1;
+            return Ok(icon);
+        }
+        self.misses += 1;
+        let bitmap = extract()?;
+        let icon = lumen_core::CachedIcon {
+            width: bitmap.width,
+            height: bitmap.height,
+            rgba: bitmap.rgba,
+        };
+        if store {
+            if let Err(err) = self.cache.put(key, size, &icon) {
+                // A cache we cannot write to costs speed, not correctness.
+                tracing::debug!(key, error = %err, "could not cache icon");
+            }
+        }
+        Ok(icon)
+    }
+
+    pub fn stats(&self) -> (u32, u32) {
+        (self.hits, self.misses)
+    }
+
+    pub fn entry_count(&self) -> usize {
+        self.cache.entry_count()
+    }
+}

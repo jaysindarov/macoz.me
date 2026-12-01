@@ -64,3 +64,63 @@ hotkey and `lumen-restore`. **Not in scope, because it does not exist yet:** the
 
 Multi-monitor, DPI other than 100%, 24-hour uptime, a full-screen game, x64 hardware, the
 appbar module (written but unused until the dock exists), and everything in the dock itself.
+
+---
+
+# Dock v1 on real Windows (2026-12-02)
+
+Same VM. The dock is a software-rendered layered window (`knowledge.md` #24), started and
+supervised by the shell (#25).
+
+## Result: every check passes after five more fixes
+
+| Check | Result | Evidence |
+|---|---|---|
+| Shell starts the dock; dock reserves the bottom edge | **pass** | work area 1024×688 with an 80 px strip |
+| Pinned items, separator, running dots | **pass** | [screenshot](phase1/05-dock-explorer-running.png) |
+| Magnification follows the real pointer, springs settle | **pass** | [screenshot](phase1/06-dock-magnification-and-launch.png) |
+| Click a pinned app that is not running → launches | **pass** | File Explorer opened; log "launching" |
+| Click the app that is in front → minimizes; again → restores | **pass** | |
+| A new unpinned app appears after the separator | **pass** | [screenshot](phase1/07-dock-new-app-appears.png) |
+| Explorer windows light the pinned File Explorer item | **pass** (after fix 7) | |
+| Dock killed hard → shell restarts it | **pass** | "exited unexpectedly; restarting it" within 2 s |
+| Quit / panic hotkey → dock closes politely, strip released | **pass** | "close requested" → "appbar removed" → "dock stopped" |
+| Explorer restarted under Lumen → dock re-reserves its edge | **pass** (after fixes 9, 10) | work area 688 before and after |
+| Taskbar restore survives a later Explorer restart | **pass** (after fix 8) | live and saved both `false` after restart |
+| Idle CPU over 30 s | **pass** | dock 0.00 %, shell 0.10 % of one core (budget: 0.5 % total) |
+| Memory (debug builds) | watch | dock 34 MB, shell 19 MB; budget is dock < 25 MB in release |
+
+## Bugs found and fixed
+
+7. **Explorer windows grouped under the wrong app.** Explorer windows have no AppUserModelID,
+   "File Explorer"'s target is a shell folder, and an *SDK* shortcut targets `explorer.exe`;
+   several VS prompts target `cmd.exe`. Matching by executable took the first shortcut.
+   Now: own AUMID, then known hosts (`explorer.exe` → File Explorer), then executable only when
+   unambiguous. Tests use the VM's real values.
+8. **Taskbar restore did not survive an Explorer restart.** `ABM_SETSTATE` changes the live
+   taskbar; Explorer saves it whenever it likes. An unrelated restart reloaded a stale saved
+   "auto-hide on" after Lumen had restored "off". Restore now also writes the auto-hide bit in
+   `StuckRects3` (`lumen_core::stuck_rects`, tested against the VM's bytes).
+9. **The elevated dock missed `TaskbarCreated`.** UI Privilege Isolation blocks registered
+   messages from medium-integrity Explorer to a higher-integrity window. Both Lumen windows now
+   allow it (and the appbar callback) with `ChangeWindowMessageFilterEx`.
+10. **Re-reservation race after an Explorer restart.** The dock re-reserved while the taskbar
+    was still visible, landed above it, and stayed there after the shell re-hid the taskbar
+    (work area 640). The dock now follows `ABN_POSCHANGED` and renegotiates, as the appbar
+    protocol intends.
+11. **Dock showed its own console as a running app.** It is now a GUI-subsystem program.
+
+## Known issues (open)
+
+- **The auto-hidden Windows taskbar slides up over the dock** when the pointer touches the
+  bottom edge ([screenshot](phase1/08-known-issue-taskbar-over-dock.png)). Top polish item.
+- No hover labels yet (needs text rendering), no right-click menu, no launch bounce.
+- No backdrop blur: layered windows cannot have one (#24).
+- Store apps can supply only 44×44 icons; they upscale soft.
+- The debug shell's own console shows in the dock as `lumen-shell.exe`; release builds will be
+  GUI programs.
+- Untested: `ABN_FULLSCREENAPP` hiding (needs a full-screen app), DPI other than 100 %,
+  multiple monitors, release-build memory.
+
+Also learned: a hard-killed dock's appbar reservation **is** cleaned up by Windows (work area
+was correct after `taskkill /f`), so the polite stop is good practice rather than critical.

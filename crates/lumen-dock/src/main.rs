@@ -1,10 +1,454 @@
-//! `lumen-dock` — the Dock surface. **Phase 1** (`plan.md`).
+//! `lumen-dock` — the Dock surface (`plan.md` Phase 1).
 //!
-//! Tier 1 renderer: winit + wgpu + cosmic-text. Owns magnification, running indicators,
-//! badges, stacks, minimized-window thumbnails and the Recycle Bin.
+//! v1: one per-pixel-alpha layered window along the bottom of the primary monitor, drawn in
+//! software (`knowledge.md` #24). It owns its appbar reservation, reads the window registry
+//! and app inventory itself (#25), and is started and restarted by `lumen-shell`.
+//!
+//! The loop is event-driven: shell hooks rebuild the model, pointer moves set magnification
+//! targets, and a frame timer runs only while springs are moving. At rest the dock uses no
+//! CPU (`knowledge.md` §10).
+//!
+//! Testing aid: `LUMEN_DOCK_POINTER=<logical x from the dock centre>` pins a simulated
+//! pointer, so magnification can be screenshotted in a VM that cannot hover.
 
 #![forbid(unsafe_code)]
+// A GUI program: no console window (which would also show up in the dock as a running app).
+#![windows_subsystem = "windows"]
 
-fn main() {
-    eprintln!("lumen-dock: not implemented yet — Phase 1");
+mod render;
+
+use std::collections::HashMap;
+use std::time::Instant;
+
+use anyhow::{Context, Result};
+use lumen_core::dock::{
+    self, build_model, hit_test, layout_with, target_sizes, AppRecord, DockModel, ItemKey, Metrics,
+    Spring, SpringParams, WindowRecord,
+};
+use lumen_core::{logging, Config, Edge, WindowRegistry, WindowSource};
+use lumen_winapi::appbar::AppBar;
+use lumen_winapi::apps::{self, ComApartment};
+use lumen_winapi::icons::IconService;
+use lumen_winapi::layered::{self, Button, LayeredWindow, SurfaceEvent};
+use lumen_winapi::monitor::{self, Monitor};
+use lumen_winapi::{dpi, taskbar, tray, window_list};
+use tiny_skia::Pixmap;
+use tracing::{debug, info, warn};
+
+use lumen_core::ipc::DOCK_WINDOW_CLASS;
+
+struct Win32Windows;
+
+impl WindowSource for Win32Windows {
+    fn list(&self) -> Vec<lumen_core::WindowInfo> {
+        window_list::list()
+    }
+    fn info(&self, id: lumen_core::WindowId) -> Option<lumen_core::WindowInfo> {
+        window_list::info(id)
+    }
+}
+
+fn main() -> Result<()> {
+    dpi::enable_per_monitor_awareness();
+    let _log = logging::init("dock")?;
+    // With no console, a panic message would go nowhere; put it in the log. Unwinding still
+    // drops the AppBar, so the reserved screen edge is released even on a panic.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!(panic = %info, "PANIC in lumen-dock");
+        default_hook(info);
+    }));
+    let _com = ComApartment::enter()?;
+
+    let config = Config::load_or_create()?;
+    let metrics = metrics_from(&config);
+    let window = LayeredWindow::create(DOCK_WINDOW_CLASS, "Lumen Dock")?;
+
+    let shell_hook = window_list::subscribe_to_shell_events(&window)?;
+    layered::watch_shell_hook(shell_hook);
+    let taskbar_created = taskbar::taskbar_created_message();
+    layered::watch_taskbar_created(taskbar_created);
+    // Explorer sends appbar notifications too; let them through UIPI as well.
+    lumen_winapi::handle::allow_message_from_lower_privilege(
+        &window,
+        lumen_winapi::appbar::WM_APPBAR_CALLBACK,
+    );
+    if !lumen_winapi::handle::allow_message_from_lower_privilege(&window, taskbar_created) {
+        warn!("could not allow TaskbarCreated through UIPI; Explorer restarts may be missed when elevated");
+    }
+
+    let mut dock = Dock::new(window, metrics, config.dock.pinned.clone())?;
+    dock.reserve_space()?;
+    dock.rebuild_model();
+    dock.render();
+    info!(
+        items = dock.model.items.len(),
+        width = dock.size.0,
+        height = dock.size.1,
+        scale = dock.scale,
+        "dock ready"
+    );
+
+    'run: while tray::pump_one() {
+        for event in layered::drain_events() {
+            match event {
+                SurfaceEvent::PointerMove { x, y } => dock.pointer_moved(x, y),
+                SurfaceEvent::PointerLeave => dock.pointer_left(),
+                SurfaceEvent::Click { x, y, button } => dock.clicked(x, y, button),
+                SurfaceEvent::Frame => dock.frame(),
+                SurfaceEvent::ShellHook { code, handle } => dock.shell_event(code, handle),
+                SurfaceEvent::TaskbarCreated => dock.on_explorer_restart(),
+                SurfaceEvent::AppBarPositionChanged => {
+                    // E.g. the taskbar just re-hid after an Explorer restart: slide back down.
+                    if let Err(err) = dock.reserve_space() {
+                        warn!(error = %err, "could not renegotiate the screen edge");
+                    }
+                }
+                SurfaceEvent::FullscreenApp(open) => dock.fullscreen_app(open),
+                SurfaceEvent::DpiChanged(_) | SurfaceEvent::DisplayChanged => {
+                    if let Err(err) = dock.relayout_for_display() {
+                        warn!(error = %err, "could not follow the display change");
+                    }
+                }
+                SurfaceEvent::CloseRequested => {
+                    info!("close requested");
+                    break 'run;
+                }
+            }
+        }
+    }
+    // Dropping the dock drops its AppBar, which gives the reserved strip back (ABM_REMOVE).
+    drop(dock);
+    info!("dock exited cleanly");
+    Ok(())
+}
+
+fn metrics_from(config: &Config) -> Metrics {
+    Metrics {
+        icon_size: config.dock.icon_size as f32,
+        magnified_size: if config.dock.magnification {
+            config.dock.magnified_size.max(config.dock.icon_size) as f32
+        } else {
+            config.dock.icon_size as f32
+        },
+        ..Metrics::default()
+    }
+}
+
+struct Dock {
+    window: LayeredWindow,
+    appbar: Option<AppBar>,
+    metrics: Metrics,
+    pinned: Vec<String>,
+    monitor: Monitor,
+    scale: f32,
+    /// Window size in physical pixels.
+    size: (u32, u32),
+    origin: (i32, i32),
+
+    apps: Vec<AppRecord>,
+    registry: WindowRegistry,
+    model: DockModel,
+    keys: Vec<ItemKey>,
+    springs: Vec<Spring>,
+    targets: Vec<f32>,
+    pointer: Option<f32>,
+    simulated_pointer: Option<f32>,
+
+    icon_service: IconService,
+    icons: HashMap<ItemKey, Pixmap>,
+    last_frame: Instant,
+    pixels: Vec<u8>,
+}
+
+impl Dock {
+    fn new(window: LayeredWindow, metrics: Metrics, pinned: Vec<String>) -> Result<Self> {
+        let monitor = monitor::primary()?;
+        let apps = apps::list()
+            .context("listing installed apps")?
+            .into_iter()
+            .map(|a| AppRecord {
+                app_id: a.aumid,
+                display_name: a.display_name,
+                target_path: a.target_path,
+            })
+            .collect();
+        let simulated_pointer = std::env::var("LUMEN_DOCK_POINTER")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok());
+        if let Some(x) = simulated_pointer {
+            warn!(
+                x,
+                "LUMEN_DOCK_POINTER set: pointer is simulated (testing only)"
+            );
+        }
+        let mut dock = Self {
+            window,
+            appbar: None,
+            metrics,
+            pinned,
+            monitor,
+            scale: 1.0,
+            size: (1, 1),
+            origin: (0, 0),
+            apps,
+            registry: WindowRegistry::seed(&Win32Windows),
+            model: DockModel::default(),
+            keys: Vec::new(),
+            springs: Vec::new(),
+            targets: Vec::new(),
+            pointer: simulated_pointer,
+            simulated_pointer,
+            icon_service: IconService::open()?,
+            icons: HashMap::new(),
+            last_frame: Instant::now(),
+            pixels: Vec::new(),
+        };
+        dock.compute_geometry();
+        Ok(dock)
+    }
+
+    /// Window rectangle: the full width of the monitor, tall enough for magnified icons,
+    /// sitting on the bottom edge. Transparent pixels pass clicks through, so the width costs
+    /// nothing outside the slab.
+    fn compute_geometry(&mut self) {
+        self.scale = self.monitor.scale();
+        let width = self.monitor.rect.width().max(1) as u32;
+        let height = (self.metrics.window_height() * self.scale).ceil() as u32;
+        self.size = (width, height);
+        self.origin = (
+            self.monitor.rect.left,
+            self.monitor.rect.bottom - height as i32,
+        );
+    }
+
+    fn reserve_space(&mut self) -> Result<()> {
+        if self.appbar.is_none() {
+            self.appbar = Some(AppBar::register(&self.window, Edge::Bottom)?);
+        }
+        let thickness = (self.metrics.reserved_height() * self.scale).ceil() as i32;
+        if let Some(appbar) = &self.appbar {
+            let granted = appbar.reserve(thickness)?;
+            info!(?granted, thickness, "screen edge reserved");
+        }
+        Ok(())
+    }
+
+    /// Explorer restarted and threw away every appbar reservation, ours included. Without
+    /// re-registering, maximized windows would slide under the dock from now on.
+    fn on_explorer_restart(&mut self) {
+        warn!("Explorer restarted; re-reserving the screen edge");
+        // The old registration is already gone; dropping it just sends a harmless ABM_REMOVE.
+        self.appbar = None;
+        if let Err(err) = self.reserve_space() {
+            warn!(error = %err, "could not re-reserve the screen edge");
+        }
+        self.registry.resync(&Win32Windows);
+        self.rebuild_model();
+        self.render();
+    }
+
+    /// Get out of the way of full-screen apps (games, video, presentations), and come back
+    /// when they close. Windows tells appbars through `ABN_FULLSCREENAPP`.
+    fn fullscreen_app(&mut self, open: bool) {
+        info!(open, "full-screen app");
+        self.window.set_visible(!open);
+        if !open {
+            self.render();
+        }
+    }
+
+    fn relayout_for_display(&mut self) -> Result<()> {
+        self.monitor = monitor::primary()?;
+        self.compute_geometry();
+        self.icons.clear(); // icon pixel sizes depend on the scale
+        self.reserve_space()?;
+        self.load_icons();
+        self.render();
+        Ok(())
+    }
+
+    /// Rebuild the row from the registry, keeping each surviving item's spring so nothing
+    /// jumps when an app opens or closes.
+    fn rebuild_model(&mut self) {
+        let windows: Vec<WindowRecord> = self
+            .registry
+            .windows()
+            .map(|w| WindowRecord {
+                id: w.id,
+                aumid: window_list::app_user_model_id(w.id),
+                executable: w.executable.clone(),
+                title: w.title.clone(),
+                minimized: w.minimized,
+            })
+            .collect();
+        let model = build_model(&self.pinned, &self.apps, &windows);
+
+        let old: HashMap<ItemKey, Spring> = self
+            .keys
+            .iter()
+            .cloned()
+            .zip(self.springs.iter().copied())
+            .collect();
+        self.keys = model.items.iter().map(|i| i.key.clone()).collect();
+        self.springs = self
+            .keys
+            .iter()
+            .map(|k| {
+                old.get(k)
+                    .copied()
+                    .unwrap_or(Spring::at(self.metrics.icon_size))
+            })
+            .collect();
+        self.model = model;
+        self.load_icons();
+        self.retarget();
+    }
+
+    fn load_icons(&mut self) {
+        let px = (self.metrics.magnified_size * self.scale).round() as u32;
+        for item in &self.model.items {
+            if self.icons.contains_key(&item.key) {
+                continue;
+            }
+            let icon = match &item.key {
+                ItemKey::App(id) => self.icon_service.app(id, px, true),
+                ItemKey::Executable(path) => self.icon_service.file(path, px, true),
+            };
+            match icon {
+                Ok(icon) => {
+                    if let Some(pixmap) = render::icon_pixmap(&icon) {
+                        self.icons.insert(item.key.clone(), pixmap);
+                    }
+                }
+                Err(err) => {
+                    debug!(label = %item.label, error = %err, "no icon; using a placeholder")
+                }
+            }
+        }
+    }
+
+    fn retarget(&mut self) {
+        let pointer = self.simulated_pointer.or(self.pointer);
+        self.targets = target_sizes(&self.model, pointer, &self.metrics);
+        self.last_frame = Instant::now();
+        self.window.set_animating(true);
+    }
+
+    fn current_sizes(&self) -> Vec<f32> {
+        self.springs.iter().map(|s| s.value).collect()
+    }
+
+    fn layout(&self) -> dock::Layout {
+        layout_with(
+            &self.current_sizes(),
+            self.model.separator_before,
+            &self.metrics,
+        )
+    }
+
+    /// Client pixel x → logical x relative to the dock's centre line.
+    fn logical_x(&self, x: i32) -> f32 {
+        (x as f32 - self.size.0 as f32 / 2.0) / self.scale
+    }
+
+    fn pointer_moved(&mut self, x: i32, _y: i32) {
+        self.pointer = Some(self.logical_x(x));
+        self.retarget();
+    }
+
+    fn pointer_left(&mut self) {
+        self.pointer = None;
+        self.retarget();
+    }
+
+    fn frame(&mut self) {
+        let now = Instant::now();
+        let dt = (now - self.last_frame).as_secs_f32().min(0.1);
+        self.last_frame = now;
+
+        let mut settled = true;
+        for (spring, target) in self.springs.iter_mut().zip(&self.targets) {
+            spring.step(*target, SpringParams::DOCK_MAGNIFY, dt);
+            if spring.is_settled(*target) {
+                *spring = Spring::at(*target);
+            } else {
+                settled = false;
+            }
+        }
+        self.render();
+        if settled {
+            self.window.set_animating(false);
+        }
+    }
+
+    fn render(&mut self) {
+        let layout = self.layout();
+        let running: Vec<bool> = self.model.items.iter().map(|i| i.is_running()).collect();
+        let frame = render::Frame {
+            width: self.size.0,
+            height: self.size.1,
+            scale: self.scale,
+            metrics: &self.metrics,
+            layout: &layout,
+            keys: &self.keys,
+            running: &running,
+            icons: &self.icons,
+        };
+        if render::draw(&frame, &mut self.pixels).is_none() {
+            warn!("could not draw a frame");
+            return;
+        }
+        if let Err(err) = self.window.present(
+            self.origin.0,
+            self.origin.1,
+            self.size.0 as i32,
+            self.size.1 as i32,
+            &self.pixels,
+        ) {
+            warn!(error = %err, "could not present a frame");
+        }
+    }
+
+    fn shell_event(&mut self, code: u32, handle: isize) {
+        let change = self
+            .registry
+            .apply(&Win32Windows, lumen_core::ShellEvent::decode(code, handle));
+        if change != lumen_core::window_registry::Change::Ignored {
+            self.rebuild_model();
+        }
+    }
+
+    fn clicked(&mut self, x: i32, _y: i32, button: Button) {
+        let layout = self.layout();
+        let Some(index) = hit_test(&layout, self.logical_x(x), &self.metrics) else {
+            return;
+        };
+        let Some(item) = self.model.items.get(index).cloned() else {
+            return;
+        };
+        if button == Button::Right {
+            debug!(label = %item.label, "right click (menu not implemented yet)");
+            return;
+        }
+
+        if item.is_running() {
+            let foreground = window_list::foreground();
+            match foreground.filter(|f| item.windows.contains(f)) {
+                // Clicking the app that is already in front minimizes it, as the taskbar does.
+                Some(front) => window_list::minimize(front),
+                None => {
+                    let target = item.windows[0];
+                    if !window_list::activate(target) {
+                        warn!(label = %item.label, "Windows refused to bring the window forward");
+                    }
+                }
+            }
+        } else if let ItemKey::App(id) = &item.key {
+            info!(label = %item.label, "launching");
+            if let Err(err) = apps::launch(id) {
+                warn!(label = %item.label, error = %err, "launch failed");
+            }
+        }
+    }
 }

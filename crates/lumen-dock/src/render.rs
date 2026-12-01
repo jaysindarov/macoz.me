@@ -1,0 +1,207 @@
+//! Drawing the dock with `tiny-skia` (`knowledge.md` #24): the only place that knows about
+//! pixels. Everything it draws comes from `lumen_core::dock`'s layout, so what is drawn and
+//! what is hit-tested can never disagree.
+
+use std::collections::HashMap;
+
+use lumen_core::dock::{ItemKey, Layout, Metrics};
+use lumen_core::CachedIcon;
+use tiny_skia::{
+    Color, FillRule, FilterQuality, IntSize, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Stroke,
+    Transform,
+};
+
+/// Colours from `design/tokens.json` → `color.dark`, as straight RGBA.
+mod palette {
+    pub const SLAB: (u8, u8, u8, u8) = (28, 28, 30, 214);
+    pub const SLAB_BORDER: (u8, u8, u8, u8) = (255, 255, 255, 40);
+    pub const SEPARATOR: (u8, u8, u8, u8) = (255, 255, 255, 64);
+    pub const INDICATOR: (u8, u8, u8, u8) = (255, 255, 255, 204);
+    pub const PLACEHOLDER: (u8, u8, u8, u8) = (120, 120, 128, 255);
+    pub const SHADOW: (u8, u8, u8, u8) = (0, 0, 0, 18);
+}
+
+/// `radius.dock` from the design tokens.
+const SLAB_RADIUS: f32 = 20.0;
+
+fn paint(rgba: (u8, u8, u8, u8)) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color(Color::from_rgba8(rgba.0, rgba.1, rgba.2, rgba.3));
+    p.anti_alias = true;
+    p
+}
+
+fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
+    let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.quad_to(x + w, y, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.quad_to(x + w, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.quad_to(x, y + h, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.quad_to(x, y, x + r, y);
+    pb.close();
+    pb.finish()
+}
+
+/// Straight RGBA (what the icon cache holds) to a premultiplied pixmap.
+pub fn icon_pixmap(icon: &CachedIcon) -> Option<Pixmap> {
+    let mut data = icon.rgba.clone();
+    for px in data.chunks_exact_mut(4) {
+        let a = px[3] as u32;
+        for c in &mut px[..3] {
+            *c = ((*c as u32 * a + 127) / 255) as u8;
+        }
+    }
+    Pixmap::from_vec(data, IntSize::from_wh(icon.width, icon.height)?)
+}
+
+/// Everything one frame needs.
+pub struct Frame<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+    pub metrics: &'a Metrics,
+    pub layout: &'a Layout,
+    pub keys: &'a [ItemKey],
+    pub running: &'a [bool],
+    pub icons: &'a HashMap<ItemKey, Pixmap>,
+}
+
+/// Draw a frame and return it as **premultiplied BGRA**, ready for the layered window.
+pub fn draw(frame: &Frame, out: &mut Vec<u8>) -> Option<()> {
+    let mut pixmap = Pixmap::new(frame.width, frame.height)?;
+    let s = frame.scale;
+    let m = frame.metrics;
+    let center = frame.width as f32 / 2.0;
+
+    // The slab: anchored to the bottom, fixed height, width follows the animated layout.
+    let slab_h = m.slab_height() * s;
+    let slab_w = frame.layout.slab_width * s;
+    let slab_x = center - slab_w / 2.0;
+    let slab_y = frame.height as f32 - m.edge_margin * s - slab_h;
+
+    // A soft shadow from a few widening, faint copies: tiny-skia has no blur.
+    for i in 1..=4 {
+        let grow = i as f32 * 2.0 * s;
+        if let Some(path) = rounded_rect(
+            slab_x - grow,
+            slab_y - grow + 2.0 * s,
+            slab_w + 2.0 * grow,
+            slab_h + 2.0 * grow,
+            SLAB_RADIUS * s + grow,
+        ) {
+            pixmap.fill_path(
+                &path,
+                &paint(palette::SHADOW),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+
+    let slab = rounded_rect(slab_x, slab_y, slab_w, slab_h, SLAB_RADIUS * s)?;
+    pixmap.fill_path(
+        &slab,
+        &paint(palette::SLAB),
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
+    let stroke = Stroke {
+        width: s.max(1.0),
+        ..Stroke::default()
+    };
+    pixmap.stroke_path(
+        &slab,
+        &paint(palette::SLAB_BORDER),
+        &stroke,
+        Transform::identity(),
+        None,
+    );
+
+    // Icons sit on a common baseline and grow upwards out of the slab, as on macOS.
+    let icon_baseline = slab_y + (m.padding + m.icon_size) * s;
+    let indicator_y = icon_baseline + (m.indicator_gap + m.indicator_size / 2.0) * s;
+
+    if let Some(sep) = frame.layout.separator_x {
+        let x = center + sep * s;
+        if let Some(rect) = tiny_skia::Rect::from_xywh(
+            x - m.separator_width * s / 2.0,
+            slab_y + m.padding * s,
+            (m.separator_width * s).max(1.0),
+            m.icon_size * s,
+        ) {
+            pixmap.fill_rect(
+                rect,
+                &paint(palette::SEPARATOR),
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+
+    for (i, slot) in frame.layout.slots.iter().enumerate() {
+        let size = slot.size * s;
+        let x = center + slot.center_x * s - size / 2.0;
+        let y = icon_baseline - size;
+
+        match frame.keys.get(i).and_then(|k| frame.icons.get(k)) {
+            Some(icon) => {
+                let sx = size / icon.width() as f32;
+                let sy = size / icon.height() as f32;
+                let paint = PixmapPaint {
+                    quality: FilterQuality::Bicubic,
+                    ..PixmapPaint::default()
+                };
+                pixmap.draw_pixmap(
+                    0,
+                    0,
+                    icon.as_ref(),
+                    &paint,
+                    Transform::from_row(sx, 0.0, 0.0, sy, x, y),
+                    None,
+                );
+            }
+            None => {
+                if let Some(path) = rounded_rect(x, y, size, size, size * 0.22) {
+                    pixmap.fill_path(
+                        &path,
+                        &paint(palette::PLACEHOLDER),
+                        FillRule::Winding,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+            }
+        }
+
+        if frame.running.get(i).copied().unwrap_or(false) {
+            if let Some(dot) = PathBuilder::from_circle(
+                center + slot.center_x * s,
+                indicator_y,
+                m.indicator_size * s / 2.0,
+            ) {
+                pixmap.fill_path(
+                    &dot,
+                    &paint(palette::INDICATOR),
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+            }
+        }
+    }
+
+    // tiny-skia stores premultiplied RGBA; UpdateLayeredWindow wants premultiplied BGRA.
+    out.clear();
+    out.extend_from_slice(pixmap.data());
+    for px in out.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    Some(())
+}

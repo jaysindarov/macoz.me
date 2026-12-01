@@ -16,9 +16,9 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetMessageW, LoadIconW, PostQuitMessage, RegisterClassW,
-    SetForegroundWindow, TrackPopupMenu, TranslateMessage, CW_USEDEFAULT, IDI_APPLICATION,
-    MF_SEPARATOR, MF_STRING, MSG, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DESTROY, WM_HOTKEY,
-    WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+    SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, CW_USEDEFAULT,
+    IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
+    WM_DESTROY, WM_HOTKEY, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
 use crate::hotkey::HOTKEY_PANIC;
@@ -47,6 +47,8 @@ pub enum HostEvent {
     /// Explorer restarted. Every tray icon and taskbar tweak we made is gone; re-apply them.
     /// (The shell-hook registration survives, but events may have been missed meanwhile.)
     TaskbarCreated,
+    /// A timer set with `HostWindow::set_timer` fired.
+    Timer(usize),
 }
 
 thread_local! {
@@ -117,10 +119,26 @@ impl HostWindow {
         Ok(Self { hwnd })
     }
 
+    /// Fire `HostEvent::Timer(id)` every `interval_ms` until the window is destroyed.
+    pub fn set_timer(&self, id: usize, interval_ms: u32) {
+        // SAFETY: our own window; re-setting an existing id just changes its interval.
+        unsafe {
+            SetTimer(self.hwnd, id, interval_ms, None);
+        }
+    }
+
     /// Deliberately **not** `pub`: a raw `HWND` never leaves this crate
     /// (`knowledge.md` §4).
     pub(crate) fn hwnd(&self) -> HWND {
         self.hwnd
+    }
+}
+
+impl crate::handle::Sealed for HostWindow {}
+
+impl crate::handle::OwnedWindow for HostWindow {
+    fn raw_hwnd(&self) -> crate::handle::RawHwnd {
+        crate::handle::RawHwnd(self.hwnd)
     }
 }
 
@@ -215,6 +233,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if lparam as u32 == WM_RBUTTONUP {
                 show_menu(hwnd);
             }
+            0
+        }
+        WM_TIMER => {
+            push(HostEvent::Timer(wparam));
             0
         }
         WM_HOTKEY => {

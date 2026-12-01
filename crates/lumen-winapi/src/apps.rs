@@ -30,6 +30,10 @@ pub struct AppEntry {
     pub aumid: String,
     /// What the user calls it.
     pub display_name: String,
+    /// The executable it runs, when Windows can tell: a shortcut's target, or a known-folder
+    /// app ID resolved to a real path. `None` for packaged apps, which are matched to their
+    /// windows by AppUserModelID instead.
+    pub target_path: Option<String>,
 }
 
 /// COM apartment guard. COM is per-thread, so whichever thread enumerates apps must hold
@@ -107,10 +111,44 @@ fn describe(item: &IShellItem) -> Option<AppEntry> {
     if display_name.is_empty() {
         return None;
     }
+    let target_path = shortcut_target(item).or_else(|| known_folder_target(&aumid));
     Some(AppEntry {
         aumid,
         display_name,
+        target_path,
     })
+}
+
+/// Where a Start-menu shortcut points (`System.Link.TargetParsingPath`).
+fn shortcut_target(item: &IShellItem) -> Option<String> {
+    use windows::core::Interface;
+    use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
+    use windows::Win32::UI::Shell::IShellItem2;
+
+    let item2: IShellItem2 = item.cast().ok()?;
+    // SAFETY: the shell allocates the string; it is freed with CoTaskMemFree.
+    unsafe {
+        let text = item2.GetString(&PKEY_Link_TargetParsingPath).ok()?;
+        let result = text.to_string().ok();
+        CoTaskMemFree(Some(text.0 as *const core::ffi::c_void));
+        result.filter(|s| !s.is_empty())
+    }
+}
+
+/// Resolve a path-shaped app ID (`{FOLDERID}\\relative\\path.exe`) to a real path.
+fn known_folder_target(app_id: &str) -> Option<String> {
+    use windows::core::GUID;
+    use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+
+    let (guid, relative) = lumen_core::app_id::split_known_folder(app_id)?;
+    let folder = GUID::try_from(guid).ok()?;
+    // SAFETY: the shell allocates the path; it is freed with CoTaskMemFree.
+    unsafe {
+        let base = SHGetKnownFolderPath(&folder, KF_FLAG_DEFAULT, None).ok()?;
+        let result = base.to_string().ok();
+        CoTaskMemFree(Some(base.0 as *const core::ffi::c_void));
+        Some(format!("{}\\{}", result?, relative))
+    }
 }
 
 fn display_name_raw(item: &IShellItem, kind: windows::Win32::UI::Shell::SIGDN) -> Option<String> {

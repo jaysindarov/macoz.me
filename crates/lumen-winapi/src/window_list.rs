@@ -15,14 +15,16 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DeregisterShellHookWindow, EnumWindows, GetWindow, GetWindowLongPtrW, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, RegisterShellHookWindow,
-    RegisterWindowMessageW, GWL_EXSTYLE, GW_OWNER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    DeregisterShellHookWindow, EnumWindows, FindWindowW, GetForegroundWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, PostMessageW, RegisterShellHookWindow, RegisterWindowMessageW,
+    SetForegroundWindow, ShowWindow, GWL_EXSTYLE, GW_OWNER, SW_MINIMIZE, SW_RESTORE, WM_CLOSE,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use lumen_core::window::{WindowId, WindowInfo};
 
-use crate::tray::HostWindow;
+use crate::handle::OwnedWindow;
 use crate::wide::to_wide;
 
 /// `HWND` for a window id. Private: a raw pointer never leaves this crate
@@ -152,9 +154,9 @@ pub fn executable_of(pid: u32) -> Option<String> {
 /// Explorer restart** (verified on Windows 11 24H2: events kept arriving after explorer.exe
 /// was killed and restarted). Registering an already-registered window fails, which is why
 /// the restart path uses [`resubscribe_to_shell_events`] instead.
-pub fn subscribe_to_shell_events(host: &HostWindow) -> Result<u32> {
-    // SAFETY: the HWND comes from a live `HostWindow` we own.
-    if unsafe { RegisterShellHookWindow(host.hwnd()) } == 0 {
+pub fn subscribe_to_shell_events(host: &impl OwnedWindow) -> Result<u32> {
+    // SAFETY: the HWND comes from a live window this process owns (`OwnedWindow`).
+    if unsafe { RegisterShellHookWindow(host.raw_hwnd().0) } == 0 {
         bail!("RegisterShellHookWindow failed");
     }
     Ok(shell_hook_message())
@@ -164,10 +166,10 @@ pub fn subscribe_to_shell_events(host: &HostWindow) -> Result<u32> {
 ///
 /// Deregisters first (harmless when not registered), then registers. Use after anything
 /// that might have disturbed the registration, such as an Explorer restart.
-pub fn resubscribe_to_shell_events(host: &HostWindow) -> Result<u32> {
+pub fn resubscribe_to_shell_events(host: &impl OwnedWindow) -> Result<u32> {
     // SAFETY: same window; deregistering an unregistered window is a no-op.
     unsafe {
-        DeregisterShellHookWindow(host.hwnd());
+        DeregisterShellHookWindow(host.raw_hwnd().0);
     }
     subscribe_to_shell_events(host)
 }
@@ -177,4 +179,74 @@ pub fn shell_hook_message() -> u32 {
     let name = to_wide("SHELLHOOK");
     // SAFETY: `name` is NUL-terminated and outlives the call.
     unsafe { RegisterWindowMessageW(name.as_ptr()) }
+}
+
+/// The window's explicit AppUserModelID, from its property store.
+///
+/// This is how UWP and packaged-app windows identify their app: they all run inside
+/// `ApplicationFrameHost.exe`, so the executable says nothing (`knowledge.md` §18). Classic
+/// Win32 windows usually have no explicit ID; `None` then means "match by executable".
+/// The calling thread must be in a COM apartment.
+pub fn app_user_model_id(id: WindowId) -> Option<String> {
+    use windows::Win32::Foundation::HWND as WinHwnd;
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+    use windows::Win32::UI::Shell::PropertiesSystem::{
+        IPropertyStore, SHGetPropertyStoreForWindow,
+    };
+
+    // SAFETY: a stale HWND makes these calls fail, never dereference; the string the shell
+    // allocates is freed with CoTaskMemFree on every path that receives one.
+    unsafe {
+        let store: IPropertyStore =
+            SHGetPropertyStoreForWindow(WinHwnd(id.0 as *mut core::ffi::c_void)).ok()?;
+        let value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
+        let text = PropVariantToStringAlloc(&value).ok()?;
+        let result = text.to_string().ok();
+        CoTaskMemFree(Some(text.0 as *const core::ffi::c_void));
+        result.filter(|s| !s.is_empty())
+    }
+}
+
+/// The window that currently has the user's focus, if it is one we would list.
+pub fn foreground() -> Option<WindowId> {
+    // SAFETY: no arguments; a null result is handled.
+    let hwnd = unsafe { GetForegroundWindow() };
+    (!hwnd.is_null()).then_some(WindowId(hwnd as isize))
+}
+
+/// Bring a window to the front, restoring it first if it is minimized.
+///
+/// `SetForegroundWindow` only succeeds for the process that received the last input event,
+/// which is the dock when the user has just clicked it, so call this from a click handler.
+pub fn activate(id: WindowId) -> bool {
+    let hwnd = hwnd_of(id);
+    // SAFETY: a stale HWND makes these calls fail harmlessly.
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetForegroundWindow(hwnd) != 0
+    }
+}
+
+/// Minimize a window, as clicking its taskbar button does when it is already in front.
+pub fn minimize(id: WindowId) {
+    // SAFETY: a stale HWND makes this a no-op.
+    unsafe {
+        ShowWindow(hwnd_of(id), SW_MINIMIZE);
+    }
+}
+
+/// Post `WM_CLOSE` to the first top-level window of `class_name`. Returns false if there is
+/// none. Used by the shell to stop the dock politely, so the dock can release its appbar
+/// reservation; a hard kill would leave the screen edge reserved.
+pub fn request_close(class_name: &str) -> bool {
+    let class = to_wide(class_name);
+    // SAFETY: `class` is NUL-terminated and outlives the call; a null result is handled.
+    unsafe {
+        let hwnd = FindWindowW(class.as_ptr(), std::ptr::null());
+        !hwnd.is_null() && PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0
+    }
 }
