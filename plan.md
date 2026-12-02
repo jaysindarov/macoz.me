@@ -162,9 +162,13 @@ fully restored on quit. Side-by-side screenshots on both builds are visually ide
 Reference: `design/reference/01-menubar.png`. Be honest about what it is: a status bar,
 not per-app menus (`knowledge.md` §7.1, §15.1).
 
-- [~] **Top appbar done** (reserves 26 px, follows display size/DPI, hides for full-screen apps,
-      re-registers after an Explorer restart; `docs/phase2/01-menubar-v1.png`). Per-monitor
-      (one bar per screen) and auto-hide still to do
+- [~] **Top appbar done** (reserves 26 px, follows display size/DPI and a 125 % scale change, hides
+      for full-screen apps, re-registers after an Explorer restart; `docs/phase2/01-…`, `10-…`).
+      **Monitor:** `menubar.monitor = "primary"` (default) or `"focused"` (follows the window in
+      front, like the dock). **Auto-hide:** `menubar.autohide = true` slides it away, reserves no
+      space and reveals it at the top edge (`docs/phase2/11-…`). Settings reload live. **Not
+      done: a bar on every monitor at once** (one window per screen; needs a second display to
+      test) and the second-monitor behaviour itself, untested
 - [x] **Clock + date + popover calendar**: `Wed 2 Dec  10:50 AM` (follows Windows' 12/24-hour
       setting); click it for a month grid with today highlighted, previous/next month, the
       title returns to today, week starts on Windows' first day of the week
@@ -194,7 +198,8 @@ not per-app menus (`knowledge.md` §7.1, §15.1).
       - [ ] 21H2 (build 22000) path: classic `ToolbarWindow32` — not built, no 21H2 machine yet
       - [ ] Live icon changes (a tray icon that animates or changes); the snapshot is taken
             when Windows last saved it
-      - [ ] Order as in the tray, a way to hide an icon, Windows' own icons (Security, update)
+      - [x] **Hide an icon**: `menubar.hidden_tray_icons = ["OneDrive.exe"]`, applied live
+      - [ ] Order as in the tray, Windows' own icons (Security, update)
 - [x] **App-name chip + Lumen commands menu**: a Lumen mark at the far left opens About,
       Open Settings File, Show Log Folder, Lock Screen, Sleep, Restart…, Shut Down…, Log Out…,
       Quit Lumen (the ones that close programs ask first, with No as the default); the app
@@ -206,7 +211,7 @@ not per-app menus (`knowledge.md` §7.1, §15.1).
       be reused by Phase 3
 - [ ] Experimental: UIA menu extraction for apps that expose a real MenuBar; off by
       default, labelled as experimental in the UI itself
-- [ ] Status-item plugin API sketch (don't paint ourselves into a corner; ship later)
+- [x] Status-item plugin API sketch: `docs/status-item-plugin-api-sketch.md` (design only)
 
 **R:** mirror mode is the most Windows-version-fragile code in the product. It must fail
 to "no status items", never to a crash or a hang (never block the UI thread on a

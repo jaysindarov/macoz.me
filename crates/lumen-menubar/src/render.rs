@@ -55,6 +55,9 @@ pub struct Frame<'a> {
     pub tip: Option<(f32, &'a [String])>,
     /// Decoded icons of the mirrored tray items, by key. A missing one gets a placeholder.
     pub tray_icons: &'a std::collections::HashMap<String, Pixmap>,
+    /// An auto-hidden bar: only its bottom rows are on screen, so paint just those, almost
+    /// transparent but not quite, which is what lets them catch the pointer.
+    pub hidden: bool,
 }
 
 /// Where each item was drawn, for hit-testing clicks.
@@ -501,6 +504,22 @@ pub fn draw(frame: &Frame, fonts: &mut Fonts, out: &mut Vec<u8>) -> Option<Layou
     let bar_w = frame.width as f32;
     let bar_h = frame.bar_height as f32;
     let mut layout = Layout::default();
+    if frame.hidden {
+        if let Some(strip) = Rect::from_xywh(
+            0.0,
+            bar_h - (lumen_core::dock::AUTOHIDE_STRIP_PX as f32 * s).ceil(),
+            bar_w,
+            bar_h,
+        ) {
+            pm.fill_rect(strip, &paint((0, 0, 0, 1)), Transform::identity(), None);
+        }
+        out.clear();
+        out.extend_from_slice(pm.data());
+        for px in out.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        return Some(layout);
+    }
 
     if let Some(bar) = Rect::from_xywh(0.0, 0.0, bar_w, bar_h) {
         pm.fill_rect(bar, &paint(BAR), Transform::identity(), None);

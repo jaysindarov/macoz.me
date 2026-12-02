@@ -99,6 +99,18 @@ fn first_line(s: &str) -> String {
     s.lines().next().unwrap_or("").trim().to_string()
 }
 
+/// `icons` without the programs the user chose to hide (file names, any case).
+pub fn without_hidden(icons: Vec<TrayIcon>, hidden: &[String]) -> Vec<TrayIcon> {
+    icons
+        .into_iter()
+        .filter(|i| {
+            !hidden
+                .iter()
+                .any(|h| file_name(h) == file_name(&i.executable))
+        })
+        .collect()
+}
+
 /// Does the tray button Windows names `ui_name` (its tooltip, possibly several lines such as
 /// `OneDrive\nNot signed in`) belong to this icon? By the program's name appearing in it, or
 /// by the registered tooltip's first line.
@@ -211,6 +223,16 @@ mod tests {
             icons.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(),
             ["alpha", "Zed"]
         );
+    }
+
+    #[test]
+    fn hidden_programs_are_dropped_by_file_name() {
+        let icons = visible_icons(&vm_records(), &running(), r"C:\Windows", &["lumen-shell"]);
+        assert_eq!(
+            without_hidden(icons.clone(), &["onedrive.EXE".into()]).len(),
+            0
+        );
+        assert_eq!(without_hidden(icons, &["other.exe".into()]).len(), 1);
     }
 
     #[test]

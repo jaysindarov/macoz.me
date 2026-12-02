@@ -49,6 +49,8 @@ const BLUETOOTH_EVERY: u32 = 3;
 /// feature, so they should appear within a couple of seconds, not ten.
 const PRIVACY_TIMER: usize = 5;
 const PRIVACY_INTERVAL_MS: u32 = 2_000;
+/// Auto-hide: fires shortly after the pointer leaves, to slide the bar away.
+const HIDE_TIMER: usize = 6;
 /// While the popover is open: checks for a click outside it, or Escape.
 const DISMISS_TIMER: usize = 4;
 const DISMISS_INTERVAL_MS: u32 = 60;
@@ -87,6 +89,13 @@ struct Bar {
     tip_for: Option<ItemKind>,
     /// Mirror other apps' tray icons (config `menubar.tray_mirror`).
     tray_mirror: bool,
+    hidden_tray: Vec<String>,
+    follow_focus: bool,
+    autohide: bool,
+    /// An auto-hide bar is slid up out of the screen, a strip left to catch the pointer.
+    hidden: bool,
+    hide_at: Option<std::time::Instant>,
+    config_mtime: Option<std::time::SystemTime>,
     tray_icons: Vec<lumen_core::tray_items::TrayIcon>,
     tray_pixmaps: HashMap<String, tiny_skia::Pixmap>,
     calendar_metrics: CalendarMetrics,
@@ -110,7 +119,8 @@ fn fake_battery_from_env() -> Option<Battery> {
 
 impl Bar {
     fn new(window: LayeredWindow, config: &Config) -> Result<Self> {
-        let monitor = monitor::choose(false)?;
+        let monitor =
+            monitor::choose(config.menubar.monitor == lumen_core::config::DockMonitor::Focused)?;
         let apps = apps::list()
             .context("listing installed apps")?
             .into_iter()
@@ -143,6 +153,12 @@ impl Bar {
             popover: None,
             tip_for: None,
             tray_mirror: config.menubar.tray_mirror,
+            hidden_tray: config.menubar.hidden_tray_icons.clone(),
+            follow_focus: config.menubar.monitor == lumen_core::config::DockMonitor::Focused,
+            autohide: config.menubar.autohide,
+            hidden: false,
+            hide_at: None,
+            config_mtime: None,
             tray_icons: Vec::new(),
             tray_pixmaps: HashMap::new(),
             calendar_metrics: CalendarMetrics::default(),
@@ -179,6 +195,11 @@ impl Bar {
     }
 
     fn reserve_space(&mut self) -> Result<()> {
+        if self.autohide {
+            // An auto-hide bar takes no screen space.
+            self.appbar = None;
+            return Ok(());
+        }
         if self.appbar.is_none() {
             self.appbar = Some(AppBar::register(&self.window, Edge::Top)?);
         }
@@ -236,7 +257,10 @@ impl Bar {
         if !self.tray_mirror {
             return false;
         }
-        let icons = tray_mirror::current_icons(&["lumen-shell", "lumen-dock", "lumen-menubar"]);
+        let icons = lumen_core::tray_items::without_hidden(
+            tray_mirror::current_icons(&["lumen-shell", "lumen-dock", "lumen-menubar"]),
+            &self.hidden_tray,
+        );
         if icons == self.tray_icons {
             return false;
         }
@@ -421,6 +445,7 @@ impl Bar {
             calendar,
             tip: tip.as_ref().map(|(left, lines)| (*left, lines.as_slice())),
             tray_icons: &self.tray_pixmaps,
+            hidden: self.hidden,
         };
         let mut pixels = std::mem::take(&mut self.pixels);
         let layout = render::draw(&frame, &mut self.fonts, &mut pixels);
@@ -430,9 +455,15 @@ impl Bar {
             return;
         };
         self.layout = layout;
+        let rise = if self.hidden {
+            self.bar_height as i32
+                - (lumen_core::dock::AUTOHIDE_STRIP_PX as f32 * self.scale).ceil() as i32
+        } else {
+            0
+        };
         if let Err(err) = self.window.present(
             self.monitor.rect.left,
-            self.monitor.rect.top,
+            self.monitor.rect.top - rise,
             self.size.0 as i32,
             self.size.1 as i32,
             &self.pixels,
@@ -653,8 +684,125 @@ impl Bar {
         }
     }
 
+    /// Slide an auto-hide bar into view.
+    fn show_bar(&mut self) {
+        self.hide_at = None;
+        if self.hidden {
+            self.hidden = false;
+            self.render();
+        }
+    }
+
+    /// Start the countdown to hiding, once the pointer has left the bar.
+    fn schedule_hide(&mut self) {
+        if self.autohide && !self.hidden {
+            self.hide_at = Some(
+                std::time::Instant::now()
+                    + std::time::Duration::from_secs_f32(lumen_core::dock::AUTOHIDE_DELAY_SECS),
+            );
+            self.window.set_timer(HIDE_TIMER, 250);
+        }
+    }
+
+    /// Hide an auto-hide bar once the pointer has been away from it for a moment. Runs on
+    /// `HIDE_TIMER`, which exists only while a hide is pending.
+    fn check_hide(&mut self) {
+        let over_bar = pointer::cursor().is_some_and(|(x, y)| {
+            x >= self.monitor.rect.left
+                && x < self.monitor.rect.right
+                && y >= self.monitor.rect.top
+                && y < self.monitor.rect.top + self.size.1 as i32
+        });
+        if !self.autohide || self.hidden || over_bar || self.popover.is_some() {
+            self.hide_at = None;
+            self.window.kill_timer(HIDE_TIMER);
+            return;
+        }
+        if self
+            .hide_at
+            .is_some_and(|at| std::time::Instant::now() >= at)
+        {
+            self.hidden = true;
+            self.hide_at = None;
+            self.window.kill_timer(HIDE_TIMER);
+            self.render();
+        }
+    }
+
+    /// In follow-focus mode, move to the monitor of the window that just came to the front.
+    fn follow_focus_monitor(&mut self) {
+        if !self.follow_focus || self.popover.is_some() {
+            return;
+        }
+        if let Ok(target) = monitor::choose(true) {
+            if target.rect != self.monitor.rect {
+                info!(to = ?target.rect, "following focus to another monitor");
+                self.monitor = target;
+                if let Err(err) = self.relayout_for_display() {
+                    warn!(error = %err, "could not move the menu bar");
+                }
+            }
+        }
+    }
+
+    /// Re-read `config.toml` when it changed (never moves or rewrites it).
+    fn reload_config(&mut self) {
+        let Ok(path) = lumen_core::paths::config_file() else {
+            return;
+        };
+        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if mtime.is_none() || mtime == self.config_mtime {
+            return;
+        }
+        self.config_mtime = mtime;
+        let config = match Config::read_existing() {
+            Ok(c) => c,
+            Err(err) => {
+                warn!(error = %err, "config.toml has an error; keeping the current settings");
+                return;
+            }
+        };
+        let follow = config.menubar.monitor == lumen_core::config::DockMonitor::Focused;
+        let mut relayout = follow != self.follow_focus || config.menubar.autohide != self.autohide;
+        self.follow_focus = follow;
+        if config.menubar.autohide != self.autohide {
+            info!(
+                autohide = config.menubar.autohide,
+                "menu bar auto-hide changed"
+            );
+            self.autohide = config.menubar.autohide;
+            self.hidden = false;
+            self.hide_at = None;
+            if self.autohide {
+                self.schedule_hide();
+            }
+        }
+        if config.menubar.hidden_tray_icons != self.hidden_tray
+            || config.menubar.tray_mirror != self.tray_mirror
+        {
+            self.hidden_tray = config.menubar.hidden_tray_icons.clone();
+            self.tray_mirror = config.menubar.tray_mirror;
+            if !self.tray_mirror {
+                self.tray_icons.clear();
+                self.status.tray.clear();
+                relayout = true;
+            } else {
+                // Force a re-read: clear what is shown, so an empty result still counts as a change.
+                self.tray_icons.clear();
+                self.status.tray.clear();
+                self.refresh_tray();
+                relayout = true;
+            }
+        }
+        if relayout {
+            if let Err(err) = self.relayout_for_display() {
+                warn!(error = %err, "could not apply the new menu bar settings");
+            }
+        }
+    }
+
     fn relayout_for_display(&mut self) -> Result<()> {
-        self.monitor = monitor::choose(false)?;
+        self.monitor = monitor::choose(self.follow_focus)?;
         self.compute_geometry();
         self.render(); // moves the window first: Windows reserves the edge on the window's monitor
         self.reserve_space()?;
@@ -712,6 +860,14 @@ fn main() -> Result<()> {
     bar.refresh_app();
     bar.refresh_privacy();
     bar.refresh_tray();
+    bar.config_mtime = lumen_core::paths::config_file()
+        .ok()
+        .and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+    if bar.autohide {
+        // Visible briefly at start so the user sees where it lives, then it slides away.
+        bar.hide_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
+        bar.window.set_timer(HIDE_TIMER, 250);
+    }
     bar.window.set_timer(STATUS_TIMER, STATUS_INTERVAL_MS);
     bar.window.set_timer(PRIVACY_TIMER, PRIVACY_INTERVAL_MS);
     bar.render(); // places the window; the edge is reserved on the monitor it is on
@@ -738,6 +894,7 @@ fn main() -> Result<()> {
                     // A focus event can be missed (the Start menu closing leaves no window to
                     // announce); the slow tick corrects the name.
                     let app = bar.refresh_app();
+                    bar.reload_config();
                     if status || tray || app {
                         bar.render();
                     }
@@ -752,6 +909,7 @@ fn main() -> Result<()> {
                         }
                     }
                     let app = bar.refresh_app();
+                    bar.follow_focus_monitor();
                     let input = bar.refresh_input();
                     if app || input {
                         bar.render();
@@ -778,8 +936,13 @@ fn main() -> Result<()> {
                         bar.render();
                     }
                 }
-                SurfaceEvent::PointerMove { x, y } => bar.hover(x, y),
+                SurfaceEvent::PointerMove { x, y } => {
+                    bar.show_bar();
+                    bar.hover(x, y);
+                }
+                SurfaceEvent::Timer(HIDE_TIMER) => bar.check_hide(),
                 SurfaceEvent::PointerLeave => {
+                    bar.schedule_hide();
                     if bar.tip_for.take().is_some() {
                         bar.compute_geometry();
                         bar.render();

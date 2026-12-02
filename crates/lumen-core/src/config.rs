@@ -26,6 +26,12 @@ pub struct MenuBar {
     /// Show other apps' notification-area icons in the bar. It follows Explorer's internals and
     /// can break on a Windows update; off leaves the bar as it was.
     pub tray_mirror: bool,
+    /// Programs whose tray icon is not mirrored, by file name (`"OneDrive.exe"`).
+    pub hidden_tray_icons: Vec<String>,
+    /// Which monitor the bar is on (`primary`, or `focused` to follow the window in front).
+    pub monitor: DockMonitor,
+    /// Slide the bar away until the pointer touches the top edge.
+    pub autohide: bool,
 }
 
 impl Default for MenuBar {
@@ -34,6 +40,9 @@ impl Default for MenuBar {
             enabled: true,
             clock_24h: None,
             tray_mirror: true,
+            hidden_tray_icons: Vec::new(),
+            monitor: DockMonitor::Primary,
+            autohide: false,
         }
     }
 }

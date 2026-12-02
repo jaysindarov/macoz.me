@@ -469,3 +469,19 @@ Same VM, debug build.
 Not yet: keyboard access to the menus, Settings window (Phase 8), localisation, the menu on a
 second monitor.
 
+---
+
+# Phase 2 closing checks (2026-12-02)
+
+| Check | Result | Evidence |
+|---|---|---|
+| Escape closes the calendar | **pass** | log `escape=true outside=false` (a real key press) |
+| Bar and calendar at 125 % scale | **pass** | [screenshot](phase2/10-menubar-125-percent.png); back at 100 % cleanly |
+| `menubar.autohide = true` live: bar gone, top strip not reserved | **pass** | [screenshot](phase2/11-menubar-autohide.png) |
+| `menubar.hidden_tray_icons = ["OneDrive.exe"]` live, and removed again | **pass** (after fix 29) | icon gone, then back |
+| `menubar.monitor = "focused"` | host tests + one monitor | moving between screens **not tested** |
+| Reveal at the top edge by moving the pointer | **not verified** | simulated clicks only; the strip's behaviour is the dock's, which was tested |
+
+29. **Hiding the only mirrored icon did nothing**: an empty result compared equal to the empty
+    previous list, so the old icon stayed. The reload now clears what is shown first.
+

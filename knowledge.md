@@ -926,3 +926,16 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
 - The Start menu and Search are `StartMenuExperienceHost` / `SearchHost`; closing them announces
   no focus event, so the front-app name is also re-read on the 10 s tick.
 
+**Bar monitor, auto-hide, Escape (2026-12-02)**
+- An auto-hide top bar needs nothing from the Windows taskbar (unlike the dock): the window is
+  slid up so only `AUTOHIDE_STRIP_PX` rows are on screen, painted alpha 1 so they catch the
+  pointer; a 250 ms timer exists only while a hide is pending. It registers no appbar, so windows
+  use the full height.
+- Escape-to-close was **verified** with a real `keybd_event` sent from a process started *before*
+  the popover opened. Starting the key sender from the test harness opens a console and a
+  scheduled task, whose own input trips the "button went down outside" check first.
+- Empty-after-filter needs an explicit refresh: "the set did not change" compared an empty list
+  with an empty list and left the old icon in the status.
+- At 125 % the bar is 33 px tall and the work area is `0,26`-style physical rows scaled, the
+  calendar and icons scale with it (`docs/phase2/10-…`).
+
