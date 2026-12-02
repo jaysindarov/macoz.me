@@ -102,6 +102,18 @@ fn main() -> Result<()> {
         "lumen-menubar.exe",
         lumen_core::ipc::MENUBAR_WINDOW_CLASS,
     )?;
+    let mut panels = supervisor::Supervisor::new(
+        "panels",
+        "lumen-panels.exe",
+        lumen_core::ipc::PANELS_WINDOW_CLASS,
+    )?;
+    if config.panels.enabled {
+        panels.start();
+        host.set_timer(
+            supervisor::PANELS_CHECK_TIMER,
+            supervisor::CHECK_INTERVAL_MS,
+        );
+    }
     if config.dock.enabled {
         apply_taskbar_autohide(&mut ledger)?;
         dock.start();
@@ -125,6 +137,7 @@ fn main() -> Result<()> {
         ledger: &mut ledger,
         dock: &mut dock,
         menubar: &mut menubar,
+        panels: &mut panels,
         dock_enabled: config.dock.enabled,
     };
     shell.run();
@@ -132,6 +145,7 @@ fn main() -> Result<()> {
     // Stop the surfaces before restoring: they must release their screen-edge reservations first.
     dock.stop();
     menubar.stop();
+    panels.stop();
     hotkey::unregister_panic(&host);
     restore_windows_state()?;
     info!("exited cleanly");
@@ -174,6 +188,7 @@ struct Shell<'a> {
     ledger: &'a mut RestoreLedger,
     dock: &'a mut supervisor::Supervisor,
     menubar: &'a mut supervisor::Supervisor,
+    panels: &'a mut supervisor::Supervisor,
     dock_enabled: bool,
 }
 
@@ -195,6 +210,7 @@ impl Shell<'_> {
                     HostEvent::TaskbarCreated => self.on_explorer_restart(),
                     HostEvent::Timer(supervisor::DOCK_CHECK_TIMER) => self.dock.check(),
                     HostEvent::Timer(supervisor::MENUBAR_CHECK_TIMER) => self.menubar.check(),
+                    HostEvent::Timer(supervisor::PANELS_CHECK_TIMER) => self.panels.check(),
                     HostEvent::Timer(_) => {}
                     HostEvent::About => self.show_about(),
                     HostEvent::Quit => {
@@ -205,6 +221,7 @@ impl Shell<'_> {
                         info!("restore-and-quit requested");
                         self.dock.stop();
                         self.menubar.stop();
+                        self.panels.stop();
                         if let Err(err) = restore_windows_state() {
                             error!(error = %err, "restore failed");
                         }

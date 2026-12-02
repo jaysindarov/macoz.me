@@ -14,6 +14,20 @@ pub struct Config {
     pub general: General,
     pub dock: Dock,
     pub menubar: MenuBar,
+    pub panels: Panels,
+}
+
+/// Control Center and Notification Center (`plan.md` Phase 3).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Panels {
+    pub enabled: bool,
+}
+
+impl Default for Panels {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// The menu bar along the top edge (`plan.md` Phase 2).
@@ -110,6 +124,7 @@ impl Default for Config {
             general: General::default(),
             dock: Dock::default(),
             menubar: MenuBar::default(),
+            panels: Panels::default(),
         }
     }
 }

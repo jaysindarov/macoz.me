@@ -10,4 +10,9 @@ name = "lumen-panels"
 path = "src/main.rs"
 
 [dependencies]
-# Dependencies arrive with this crate's phase.
+lumen-core.workspace = true
+lumen-winapi.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+# Software 2D rasteriser, as in the dock and menu bar (knowledge.md #24, #36).
+tiny-skia = "0.12.0"

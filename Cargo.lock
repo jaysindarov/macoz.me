@@ -257,6 +257,13 @@ version = "0.1.0"
 [[package]]
 name = "lumen-panels"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "lumen-core",
+ "lumen-winapi",
+ "tiny-skia",
+ "tracing",
+]
 
 [[package]]
 name = "lumen-restore"

@@ -29,10 +29,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, LoadCursorW, PostQuitMessage,
     RegisterClassW, SetTimer, ShowWindow, UpdateLayeredWindow, IDC_ARROW, MA_NOACTIVATE, SW_HIDE,
-    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_DROPFILES, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::handle::{OwnedWindow, RawHwnd, Sealed};
@@ -68,6 +68,15 @@ pub enum SurfaceEvent {
     },
     /// The frame timer fired: advance animations.
     Frame,
+    /// The mouse wheel turned over the surface: `delta` in 1/120ths of a notch (120 = one
+    /// notch; positive = up), at client position (`x`, `y`).
+    Wheel {
+        delta: i32,
+        x: i32,
+        y: i32,
+    },
+    /// Another Lumen process posted `WM_APP + code` (see `post_to_surface`).
+    AppMessage(u32),
     /// Files were dropped on the dock at this client position; read them with
     /// `take_dropped_files`.
     FilesDropped {
@@ -498,6 +507,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             0
         }
+        WM_MOUSEWHEEL => {
+            use windows_sys::Win32::Foundation::POINT;
+            use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
+            let mut at = POINT {
+                x: low_word_signed(lparam),
+                y: high_word_signed(lparam),
+            };
+            ScreenToClient(hwnd, &mut at);
+            let raw = ((wparam >> 16) & 0xFFFF) as u16 as i16;
+            push(SurfaceEvent::Wheel {
+                delta: i32::from(raw),
+                x: at.x,
+                y: at.y,
+            });
+            0
+        }
+        m if (WM_APP + 10..WM_APP + 20).contains(&m) => {
+            push(SurfaceEvent::AppMessage(m - WM_APP));
+            0
+        }
         WM_CAPTURECHANGED => {
             push(SurfaceEvent::CaptureLost);
             0
@@ -566,5 +595,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Post `WM_APP + code` to the first top-level window of `class_name` (another Lumen surface).
+/// False if there is no such window. Used by the bar to open a panel.
+pub fn post_to_surface(class_name: &str, code: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
+    let class = to_wide(class_name);
+    // SAFETY: `class` is NUL-terminated and outlives the call; a null result is handled.
+    unsafe {
+        let hwnd = FindWindowW(class.as_ptr(), null());
+        !hwnd.is_null() && PostMessageW(hwnd, WM_APP + code, 0, 0) != 0
     }
 }

@@ -33,6 +33,16 @@ pub fn read_u64(root: Root, subkey: &str, value: &str) -> Option<u64> {
     open(root, subkey)?.get_value::<u64, _>(value).ok()
 }
 
+/// Write a DWORD under `HKEY_CURRENT_USER`, creating the key if needed. For settings the user
+/// is changing right now by clicking a control; automatic changes go through the restore ledger.
+pub fn write_u32_current_user(subkey: &str, value: &str, data: u32) -> anyhow::Result<()> {
+    use winreg::enums::KEY_SET_VALUE;
+    let (key, _) =
+        RegKey::predef(HKEY_CURRENT_USER).create_subkey_with_flags(subkey, KEY_SET_VALUE)?;
+    key.set_value(value, &data)?;
+    Ok(())
+}
+
 /// Does the key exist and can we open it for read?
 pub fn key_exists(root: Root, subkey: &str) -> bool {
     open(root, subkey).is_some()

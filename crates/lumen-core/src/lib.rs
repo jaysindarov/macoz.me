@@ -13,6 +13,7 @@ pub mod ipc;
 pub mod logging;
 pub mod managed;
 pub mod menubar;
+pub mod panels;
 pub mod paths;
 pub mod pins;
 pub mod pixels;

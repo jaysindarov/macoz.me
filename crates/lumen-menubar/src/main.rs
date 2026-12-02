@@ -634,6 +634,16 @@ impl Bar {
                     self.open_popover();
                 }
             }
+            Some(ItemKind::ControlCenter) => {
+                self.close_popover();
+                let code = lumen_core::panels::PanelKind::ControlCenter.code();
+                if !layered::post_to_surface(lumen_core::ipc::PANELS_WINDOW_CLASS, code) {
+                    info!(
+                        "the panels process is not running; opening Windows quick settings instead"
+                    );
+                    apps::shell_open_detached("ms-settings:".to_string());
+                }
+            }
             Some(kind) => {
                 self.close_popover();
                 if let Some(uri) = settings_uri(kind) {

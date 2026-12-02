@@ -118,6 +118,7 @@ fn main() -> Result<()> {
                 SurfaceEvent::PointerMove { x, y } => dock.pointer_moved(x, y),
                 SurfaceEvent::PointerDown { x, y } => dock.pointer_down(x, y),
                 SurfaceEvent::CaptureLost => dock.capture_lost(),
+                SurfaceEvent::Wheel { .. } | SurfaceEvent::AppMessage(_) => {}
                 SurfaceEvent::PointerLeave => dock.pointer_left(),
                 SurfaceEvent::Click { x, y, button } => dock.clicked(x, y, button),
                 SurfaceEvent::Frame => {

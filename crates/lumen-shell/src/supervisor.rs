@@ -19,6 +19,7 @@ use tracing::{error, info, warn};
 /// Host-window timer ids used to check on each surface.
 pub const DOCK_CHECK_TIMER: usize = 7;
 pub const MENUBAR_CHECK_TIMER: usize = 8;
+pub const PANELS_CHECK_TIMER: usize = 9;
 /// How often to check, in milliseconds.
 pub const CHECK_INTERVAL_MS: u32 = 2_000;
 
