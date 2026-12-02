@@ -383,6 +383,7 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 | 23 | 2026-12-01 | Data folder is `%APPDATA%\Lumen` via `BaseDirs`, not `ProjectDirs` | `ProjectDirs` nests as `%APPDATA%\Lumen\Lumen\data` on Windows, contradicting every doc |
 | 24 | 2026-12-02 | **Revises #2 for the dock:** dock v1 renders in software (`tiny-skia`) into a per-pixel-alpha layered window (`UpdateLayeredWindow`), not `wgpu` | the only test machine (UTM VM) has no GPU; layered windows give exact transparency with click-through on transparent pixels and are what established Windows docks use. Cost: no backdrop blur (layered windows cannot have one) and CPU work that grows with dock size. Rendering sits behind one function, so a GPU/DirectComposition path can replace it when the perf budget (§10) says so |
 | 25 | 2026-12-02 | Dock v1 reads the window registry and app inventory itself; the shell spawns and restarts the dock process. Named-pipe IPC waits until a second surface needs shared state | one consumer does not justify a protocol; process isolation (#3) is kept |
+| 26 | 2026-12-02 | The taskbar stays auto-hidden; when it slides up the dock rises above it ("steps aside"). Followed by a WinEvent move hook, a 1 s safety read at rest and a 200 ms read while the taskbar is up | the user's choice over hiding the taskbar or letting it cover the dock. The hook alone proved unreliable on Windows 11 (§18), and one window-rect read a second costs nothing measurable (dock idle 0.05 %) |
 
 ---
 
@@ -728,3 +729,16 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
 - A per-pixel-alpha layered window passes clicks through transparent pixels, so a full-width
   dock window costs nothing outside the slab; the auto-hidden taskbar still reveals over it.
 - Idle cost measured: dock 0.00 %, shell 0.10 % of one core over 30 s.
+
+**Following the auto-hidden taskbar (2026-12-02)**
+- Auto-hidden, the taskbar rect is the bar moved down to leave a 2 px sliver on screen; revealed,
+  it sits fully on screen. `lumen_core::dock::taskbar_lift` turns that into how far to rise.
+- `EVENT_OBJECT_LOCATIONCHANGE` from an out-of-context hook on the tray window is **not**
+  delivered promptly: a hide arrived 20+ s late (only when something else woke the thread), and
+  after an Explorer restart a reveal never arrived. Treat it as a hint and poll as a backstop.
+- An appbar that re-sends `ABM_SETPOS` on every `ABN_POSCHANGED` ping-pongs with Windows: after
+  an Explorer restart this logged 57 reservations in milliseconds and spiked CPU to 13 %. Send
+  `ABM_SETPOS` only when the pinned rect differs from what was last granted.
+- Calling `ShowWindow` on every presented frame of a layered appbar window also generates
+  position notifications for nothing; show it once.
+

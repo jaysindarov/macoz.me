@@ -278,12 +278,13 @@ fn dump(caps: &Caps) -> Result<()> {
 
     let state = taskbar::state();
     println!(
-        "taskbar: present={} autohide={} saved_autohide={}\n",
+        "taskbar: present={} autohide={} saved_autohide={} rect={:?}\n",
         taskbar::exists(),
         state.autohide,
         taskbar::saved_autohide()
             .map(|b| b.to_string())
-            .unwrap_or_else(|| "unknown".into())
+            .unwrap_or_else(|| "unknown".into()),
+        taskbar::rect()
     );
 
     // Go through the registry rather than the raw list, so `--dump` exercises the same

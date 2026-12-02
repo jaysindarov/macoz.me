@@ -58,6 +58,10 @@ pub struct AppBar {
     hwnd: HWND,
     edge: Edge,
     registered: bool,
+    /// What Windows last granted. `ABM_SETPOS` notifies every appbar on the edge, and an
+    /// appbar that re-sends it on every notification ping-pongs with Windows; seen after an
+    /// Explorer restart. So it is only sent when the position would actually change.
+    granted: std::cell::Cell<Option<Rect>>,
 }
 
 impl AppBar {
@@ -76,6 +80,7 @@ impl AppBar {
             hwnd,
             edge,
             registered: true,
+            granted: std::cell::Cell::new(None),
         })
     }
 
@@ -99,6 +104,9 @@ impl AppBar {
         // thickness wrong, so pin it back before committing.
         let queried = from_win(data.rc);
         let final_rect = self.edge.pin_thickness(queried, thickness);
+        if self.granted.get() == Some(final_rect) {
+            return Ok(final_rect);
+        }
         data.rc = to_win(final_rect);
 
         // SAFETY: as above; ABM_SETPOS commits `rc`.
@@ -107,6 +115,7 @@ impl AppBar {
         }
 
         let granted = from_win(data.rc);
+        self.granted.set(Some(granted));
         debug!(?granted, ?proposed, "appbar space reserved");
         Ok(granted)
     }

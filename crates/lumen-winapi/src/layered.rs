@@ -72,6 +72,10 @@ pub enum SurfaceEvent {
     /// Windows says something on our screen edge changed (the taskbar hid or showed, another
     /// appbar came or went): renegotiate the reservation.
     AppBarPositionChanged,
+    /// The Windows taskbar moved (slid in or out of view). See `taskbar_watch`.
+    TaskbarMoved,
+    /// A timer from `LayeredWindow::set_timer` fired.
+    Timer(usize),
     /// A full-screen app opened (`true`) or closed (`false`) on our monitor.
     FullscreenApp(bool),
     /// Someone asked the window to close (`WM_CLOSE`), e.g. the shell shutting down.
@@ -91,7 +95,7 @@ thread_local! {
     static TRACKING_LEAVE: Cell<bool> = const { Cell::new(false) };
 }
 
-fn push(event: SurfaceEvent) {
+pub(crate) fn push(event: SurfaceEvent) {
     EVENTS.with(|e| e.borrow_mut().push(event));
 }
 
@@ -135,6 +139,7 @@ pub struct LayeredWindow {
     hwnd: HWND,
     back: RefCell<Option<Backbuffer>>,
     timer_on: Cell<bool>,
+    shown: Cell<bool>,
 }
 
 impl Sealed for LayeredWindow {}
@@ -182,6 +187,7 @@ impl LayeredWindow {
             hwnd,
             back: RefCell::new(None),
             timer_on: Cell::new(false),
+            shown: Cell::new(false),
         })
     }
 
@@ -248,7 +254,11 @@ impl LayeredWindow {
             if ok == 0 {
                 bail!("UpdateLayeredWindow failed");
             }
-            ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            // Only on the first frame: showing an appbar window on every frame generates
+            // position notifications for nothing.
+            if !self.shown.replace(true) {
+                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            }
         }
         Ok(())
     }
@@ -260,6 +270,24 @@ impl LayeredWindow {
         // SAFETY: our own live window.
         unsafe {
             ShowWindow(self.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        }
+        self.shown.set(visible);
+    }
+
+    /// Fire `SurfaceEvent::Timer(id)` every `interval_ms` until `kill_timer(id)`.
+    /// `id` must not be 1, which the frame timer uses.
+    pub fn set_timer(&self, id: usize, interval_ms: u32) {
+        debug_assert_ne!(id, FRAME_TIMER);
+        // SAFETY: our own window.
+        unsafe {
+            SetTimer(self.hwnd, id, interval_ms, None);
+        }
+    }
+
+    pub fn kill_timer(&self, id: usize) {
+        // SAFETY: our own window; killing an unknown id is harmless.
+        unsafe {
+            KillTimer(self.hwnd, id);
         }
     }
 
@@ -389,6 +417,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
         WM_TIMER if wparam == FRAME_TIMER => {
             push(SurfaceEvent::Frame);
+            0
+        }
+        WM_TIMER => {
+            push(SurfaceEvent::Timer(wparam));
             0
         }
         WM_DPICHANGED => {

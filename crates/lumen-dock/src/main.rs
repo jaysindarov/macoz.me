@@ -31,11 +31,19 @@ use lumen_winapi::apps::{self, ComApartment};
 use lumen_winapi::icons::IconService;
 use lumen_winapi::layered::{self, Button, LayeredWindow, SurfaceEvent};
 use lumen_winapi::monitor::{self, Monitor};
+use lumen_winapi::taskbar_watch::TaskbarWatch;
 use lumen_winapi::{dpi, taskbar, tray, window_list};
 use tiny_skia::Pixmap;
 use tracing::{debug, info, warn};
 
 use lumen_core::ipc::DOCK_WINDOW_CLASS;
+
+/// Re-reads the taskbar once a second as a safety net (see `Dock::watch_taskbar`).
+const SAFETY_TIMER: usize = 2;
+const SAFETY_INTERVAL_MS: u32 = 1_000;
+/// Polls the taskbar while it is revealed, so the dock comes down as soon as it hides.
+const FOLLOW_TIMER: usize = 3;
+const FOLLOW_INTERVAL_MS: u32 = 200;
 
 struct Win32Windows;
 
@@ -78,6 +86,7 @@ fn main() -> Result<()> {
     }
 
     let mut dock = Dock::new(window, metrics, config.dock.pinned.clone())?;
+    dock.watch_taskbar();
     dock.reserve_space()?;
     dock.rebuild_model();
     dock.render();
@@ -98,7 +107,13 @@ fn main() -> Result<()> {
                 SurfaceEvent::Frame => dock.frame(),
                 SurfaceEvent::ShellHook { code, handle } => dock.shell_event(code, handle),
                 SurfaceEvent::TaskbarCreated => dock.on_explorer_restart(),
+                SurfaceEvent::TaskbarMoved => dock.taskbar_moved(),
+                SurfaceEvent::Timer(SAFETY_TIMER) => dock.taskbar_moved(),
+                SurfaceEvent::Timer(FOLLOW_TIMER) => dock.taskbar_moved(),
+                SurfaceEvent::Timer(_) => {}
                 SurfaceEvent::AppBarPositionChanged => {
+                    // Auto-hide toggling (ABN_STATECHANGE) lands here too.
+                    dock.taskbar_moved();
                     // E.g. the taskbar just re-hid after an Explorer restart: slide back down.
                     if let Err(err) = dock.reserve_space() {
                         warn!(error = %err, "could not renegotiate the screen edge");
@@ -159,6 +174,14 @@ struct Dock {
     icons: HashMap<ItemKey, Pixmap>,
     last_frame: Instant,
     pixels: Vec<u8>,
+
+    /// How far the dock is raised above the screen edge to clear a revealed taskbar
+    /// (physical pixels, animated), and where it is heading.
+    lift: Spring,
+    lift_target: f32,
+    /// Last edge Windows granted, so renegotiations that change nothing stay quiet.
+    reserved: Option<lumen_core::geometry::Rect>,
+    taskbar_watch: Option<TaskbarWatch>,
 }
 
 impl Dock {
@@ -203,6 +226,10 @@ impl Dock {
             icons: HashMap::new(),
             last_frame: Instant::now(),
             pixels: Vec::new(),
+            lift: Spring::at(0.0),
+            lift_target: 0.0,
+            reserved: None,
+            taskbar_watch: None,
         };
         dock.compute_geometry();
         Ok(dock)
@@ -229,9 +256,51 @@ impl Dock {
         let thickness = (self.metrics.reserved_height() * self.scale).ceil() as i32;
         if let Some(appbar) = &self.appbar {
             let granted = appbar.reserve(thickness)?;
-            info!(?granted, thickness, "screen edge reserved");
+            if self.reserved != Some(granted) {
+                self.reserved = Some(granted);
+                info!(?granted, thickness, "screen edge reserved");
+            }
         }
         Ok(())
+    }
+
+    /// Follow the Windows taskbar: when the auto-hidden taskbar slides up, rise above it
+    /// instead of being covered (the user chose this over hiding the taskbar entirely).
+    fn watch_taskbar(&mut self) {
+        self.taskbar_watch = None; // unhook from an Explorer that may be gone
+        match TaskbarWatch::start() {
+            Ok(watch) => {
+                info!("following the taskbar");
+                self.taskbar_watch = Some(watch);
+            }
+            Err(err) => warn!(error = %err, "cannot follow the taskbar; it may cover the dock"),
+        }
+        self.taskbar_moved();
+        // The move hook is the fast path, but on Windows its events reached the dock only
+        // when something else woke the thread: a hide arrived 20+ s late, and after an
+        // Explorer restart a reveal never arrived. A once-a-second read of one window rect
+        // (microseconds; within the "nothing faster than 1 s at rest" budget) bounds a missed
+        // event to one second of overlap. While the taskbar is up, FOLLOW_TIMER polls faster.
+        self.window.set_timer(SAFETY_TIMER, SAFETY_INTERVAL_MS);
+    }
+
+    fn taskbar_moved(&mut self) {
+        let rect = taskbar::rect();
+        let target = dock::taskbar_lift(self.monitor.rect, rect) as f32;
+        if (target - self.lift_target).abs() >= 1.0 {
+            debug!(?rect, target, "taskbar moved");
+            self.lift_target = target;
+            self.last_frame = Instant::now();
+            self.window.set_animating(true);
+            // The move hook reliably reports the reveal, but on Windows 11 the hide reached
+            // the dock only when something else woke its thread, up to 20+ s later. So while
+            // the taskbar is up, and only then, re-read its position until it is down again.
+            if target > 0.0 {
+                self.window.set_timer(FOLLOW_TIMER, FOLLOW_INTERVAL_MS);
+            } else {
+                self.window.kill_timer(FOLLOW_TIMER);
+            }
+        }
     }
 
     /// Explorer restarted and threw away every appbar reservation, ours included. Without
@@ -240,10 +309,12 @@ impl Dock {
         warn!("Explorer restarted; re-reserving the screen edge");
         // The old registration is already gone; dropping it just sends a harmless ABM_REMOVE.
         self.appbar = None;
+        self.reserved = None;
         if let Err(err) = self.reserve_space() {
             warn!(error = %err, "could not re-reserve the screen edge");
         }
         self.registry.resync(&Win32Windows);
+        self.watch_taskbar();
         self.rebuild_model();
         self.render();
     }
@@ -376,6 +447,13 @@ impl Dock {
                 settled = false;
             }
         }
+        self.lift
+            .step(self.lift_target, SpringParams::DOCK_MAGNIFY, dt);
+        if self.lift.is_settled(self.lift_target) {
+            self.lift = Spring::at(self.lift_target);
+        } else {
+            settled = false;
+        }
         self.render();
         if settled {
             self.window.set_animating(false);
@@ -401,7 +479,7 @@ impl Dock {
         }
         if let Err(err) = self.window.present(
             self.origin.0,
-            self.origin.1,
+            self.origin.1 - self.lift.value.round() as i32,
             self.size.0 as i32,
             self.size.1 as i32,
             &self.pixels,

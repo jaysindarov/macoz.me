@@ -18,6 +18,7 @@ pub mod layered;
 pub mod monitor;
 pub mod registry;
 pub mod taskbar;
+pub mod taskbar_watch;
 pub mod tray;
 pub mod wide;
 pub mod window_list;

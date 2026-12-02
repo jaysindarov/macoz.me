@@ -332,6 +332,23 @@ pub fn layout_with(sizes: &[f32], separator_before: Option<usize>, m: &Metrics) 
     }
 }
 
+/// How far, in physical pixels, the dock must rise so the Windows taskbar does not cover it.
+///
+/// The taskbar stays auto-hidden (Start, clock and tray remain reachable) and slides up when
+/// the pointer touches the bottom edge; the dock steps aside instead of being covered. While
+/// hidden, a sliver of a couple of pixels stays on screen: that is not a reason to move. A
+/// taskbar that is not on the bottom edge, or a nonsensical rectangle, never lifts the dock.
+pub fn taskbar_lift(monitor: crate::geometry::Rect, taskbar: Option<crate::geometry::Rect>) -> i32 {
+    const SLIVER: i32 = 4;
+    let Some(bar) = taskbar else { return 0 };
+    let on_bottom_edge = bar.bottom >= monitor.bottom - SLIVER && bar.top > monitor.top;
+    let visible = monitor.bottom - bar.top;
+    if !on_bottom_edge || visible <= SLIVER || visible > monitor.height() / 3 {
+        return 0;
+    }
+    visible
+}
+
 /// Which slot a pointer at `x` (relative to the dock centre) is over. Each slot owns half
 /// the gap on either side, so there is no dead zone between icons.
 pub fn hit_test(layout: &Layout, x: f32, m: &Metrics) -> Option<usize> {
@@ -649,6 +666,35 @@ mod tests {
             "symmetric around the pointer"
         );
         assert_eq!(target_sizes(&model, None, &m), vec![m.icon_size; 5]);
+    }
+
+    #[test]
+    fn the_dock_rises_by_whatever_part_of_the_taskbar_is_on_screen() {
+        use crate::geometry::Rect;
+        let monitor = Rect::new(0, 0, 1024, 768);
+        let bar = |top| Some(Rect::new(0, top, 1024, top + 48));
+        assert_eq!(
+            taskbar_lift(monitor, bar(766)),
+            0,
+            "auto-hidden: 2 px sliver"
+        );
+        assert_eq!(taskbar_lift(monitor, bar(720)), 48, "fully revealed");
+        assert_eq!(
+            taskbar_lift(monitor, Some(Rect::new(0, 748, 1024, 768))),
+            20,
+            "mid-slide"
+        );
+        assert_eq!(taskbar_lift(monitor, None), 0, "Explorer not running");
+        assert_eq!(
+            taskbar_lift(monitor, Some(Rect::new(0, 0, 1024, 48))),
+            0,
+            "taskbar on top edge"
+        );
+        assert_eq!(
+            taskbar_lift(monitor, Some(Rect::new(0, 100, 1024, 768))),
+            0,
+            "nonsense"
+        );
     }
 
     #[test]

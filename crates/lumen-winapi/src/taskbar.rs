@@ -52,7 +52,7 @@ pub fn exists() -> bool {
     !tray_hwnd().is_null()
 }
 
-fn tray_hwnd() -> HWND {
+pub(crate) fn tray_hwnd() -> HWND {
     let class = to_wide(TRAY_CLASS);
     // SAFETY: `class` is NUL-terminated and outlives the call; a null result is handled.
     unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) }
@@ -165,4 +165,23 @@ pub fn taskbar_created_message() -> u32 {
     let name = to_wide("TaskbarCreated");
     // SAFETY: `name` is NUL-terminated and outlives the call.
     unsafe { RegisterWindowMessageW(name.as_ptr()) }
+}
+
+/// The taskbar window's rectangle in physical screen pixels, `None` while Explorer is down.
+/// When auto-hidden it sits almost entirely below the screen, with a sliver left showing.
+pub fn rect() -> Option<lumen_core::geometry::Rect> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let hwnd = tray_hwnd();
+    if hwnd.is_null() {
+        return None;
+    }
+    let mut r = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: `r` is a local out-parameter; a stale HWND makes the call fail.
+    (unsafe { GetWindowRect(hwnd, &mut r) } != 0)
+        .then(|| lumen_core::geometry::Rect::new(r.left, r.top, r.right, r.bottom))
 }

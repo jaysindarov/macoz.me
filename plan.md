@@ -108,8 +108,9 @@ Visual parity with the reference
       all driven by `tokens.json` spring constants
 
 Interaction
-- [ ] **The auto-hidden Windows taskbar slides up over the dock** when the pointer touches the
-      bottom edge (`docs/phase1/08-known-issue-taskbar-over-dock.png`). Top polish item
+- [x] **Dock steps aside for the Windows taskbar**: when the auto-hidden taskbar slides up, the
+      dock rises above it and comes back down when it hides (user's choice, 2026-12-02;
+      `docs/phase1/09-dock-steps-aside.png`)
 - [ ] Hover labels (needs text rendering: `cosmic-text` + Inter)
 - [~] **Click to launch/focus/minimize done**; middle-click new instance, right-click menu
       (window list, Options → Keep in Dock / Open at Login, Quit), drag to reorder

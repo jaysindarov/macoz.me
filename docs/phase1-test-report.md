@@ -112,8 +112,8 @@ supervised by the shell (#25).
 
 ## Known issues (open)
 
-- **The auto-hidden Windows taskbar slides up over the dock** when the pointer touches the
-  bottom edge ([screenshot](phase1/08-known-issue-taskbar-over-dock.png)). Top polish item.
+- ~~The auto-hidden Windows taskbar slides up over the dock~~ ([before](phase1/08-known-issue-taskbar-over-dock.png)):
+  fixed, see "Dock steps aside" below.
 - No hover labels yet (needs text rendering), no right-click menu, no launch bounce.
 - No backdrop blur: layered windows cannot have one (#24).
 - Store apps can supply only 44×44 icons; they upscale soft.
@@ -124,3 +124,33 @@ supervised by the shell (#25).
 
 Also learned: a hard-killed dock's appbar reservation **is** cleaned up by Windows (work area
 was correct after `taskkill /f`), so the polite stop is good practice rather than critical.
+
+---
+
+# Dock steps aside for the taskbar (2026-12-02)
+
+The user chose to keep the Windows taskbar auto-hidden and have the dock rise above it when it
+slides up (`knowledge.md` #26). Same VM, debug build.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Taskbar revealed (pointer on bottom edge, Start open) → dock rises above it | **pass** | slab sits just above the taskbar's top edge (y 720) |
+| Taskbar hides → dock comes back down | **pass** | within 1 s, every round |
+| Explorer restarted, then reveal and hide | **pass** (after fixes 12–14) | [screenshot](phase1/09-dock-steps-aside.png) |
+| Cold starts (3) → dock at rest, work area 688 | **pass** | one reservation logged per start |
+| Idle CPU over 30 s, safety read running | **pass** | dock 0.05 %, shell 0.00 % of one core |
+
+## Bugs found and fixed
+
+12. **Missed taskbar events.** The WinEvent move hook delivered a hide 20+ s late, and after an
+    Explorer restart never delivered the reveal, leaving the taskbar over the dock. A 1 s safety
+    read of the taskbar rect now backs up the hook (200 ms while the taskbar is up).
+13. **Reservation storm after an Explorer restart.** Re-sending `ABM_SETPOS` on every
+    `ABN_POSCHANGED` ping-ponged with Windows (57 reservations in milliseconds, 13 % CPU for a
+    moment). `AppBar` now skips `ABM_SETPOS` when nothing would change; the dock logs only changes.
+14. **`ShowWindow` on every frame** fed the same notifications. The layered window is shown once.
+
+Noticed, not a bug: the debug shell's console loses its title after a while; untitled windows are
+not "open" (same filter for enumeration and shell-hook events), so it drops out of the dock on
+the next resync.
+
