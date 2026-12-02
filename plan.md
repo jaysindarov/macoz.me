@@ -226,41 +226,54 @@ clicks **on both the XAML and the classic tray path**.
 
 Reference: `design/reference/03-notification-center-widgets.webp`. **Do the MSIX
 packaging work at the start of this phase**, not the end — it changes how everything
-launches and debugs.
+launches and debugs. Report: `docs/phase1-test-report.md`, "Phase 3". Screens: `docs/phase3/`.
+**Legend for this phase:** `[x]` built and run in the VM; `[~]` built and host-tested, but the VM
+has no hardware to run it on (said plainly on each line).
 
 Packaging + notifications
-- [ ] MSIX package identity + `userNotificationListener` capability in the build
-- [ ] `UserNotificationListener`: request access, handle denial/policy block, read
-      history, group by app, dismiss one/all, click through to the source app
-- [ ] Feed per-app unread counts to the dock badges from Phase 1
-- [ ] Notification Center panel: grouped stacks, "show more", clear all, DND toggle
+- [x] MSIX package identity + `userNotificationListener` capability (`packaging/`,
+      `scripts/windows/lumen-package.ps1`, `docs/packaging.md`); test certificate only
+- [~] `UserNotificationListener`: access, history, group by app, dismiss one/all and click
+      through to the source app **run in the VM**; the *denied* and *policy-blocked* states are
+      host-tested only (the consent registry value does not deny it, and there is no domain-joined image)
+- [x] Per-app unread counts reach the dock badges (`badges.json`, `docs/phase3/03-dock-badge.png`)
+- [x] Notification Center panel: grouped stacks, "show N more", clear all, Focus toggle
 
-Widget framework (new — macOS parity that Windows cannot host for us)
-- [ ] Widget host: 2-column canvas, S / M / L sizes, drag-reorder, resize,
-      **Edit Widgets** mode, per-widget settings, persisted layout
-- [ ] Built-in widgets:
-      - [ ] Battery rings — laptop + **peripherals** (BLE GATT `0x180F`, HID usage `0x85`);
-            classic BT headsets show "unknown", by design
-      - [ ] Calendar month grid (events deferred — no system calendar API on Windows)
-      - [ ] Weather + hourly strip (opt-in, coarse location, no PII)
-      - [ ] Analog clock + flip clock
-      - [ ] Photos (local folder)
-      - [ ] Now Playing (`GlobalSystemMediaTransportControlsSessionManager`)
-- [ ] Widget SDK shape defined (manifest + WebView render target) — published later
+Widget framework
+- [x] Widget host: 2-column canvas, S / M / L, drag-reorder, resize, **Edit** mode, per-widget
+      settings (flip 12/24 h, °C/°F, weather on/off, photo folder in `widgets.json`), layout saved
+      in `%APPDATA%\Lumen\widgets.json`; the panel scrolls when taller than the screen
+- [~] Built-in widgets (all draw; what each needs from hardware is noted):
+      - [~] Battery rings — laptop battery plus paired Bluetooth devices that report
+            `BatteryLifePercent`; classic headsets show "unknown". No battery or Bluetooth in the VM
+      - [x] Calendar month grid (events deferred — Windows has no system calendar API)
+      - [~] Weather + hourly strip — opt-in, coarse location, 0.1° rounding, Open-Meteo. Parser
+            host-tested; live fetch only as far as the VM has internet
+      - [x] Analog clock + flip clock
+      - [x] Photos (local folder; JPEG and PNG)
+      - [~] Now Playing (`GlobalSystemMediaTransportControlsSessionManager`) — no media in the VM
+- [x] Widget SDK shape written down (`docs/widget-sdk-sketch.md`, design only)
 
 Control Center
-- [ ] Wi-Fi toggle + network list, Bluetooth toggle + paired devices
-- [ ] Volume slider + output picker, **per-app volume mixer** (`IAudioSessionManager2`)
-- [ ] Brightness: WMI for internal panel, DDC/CI for external — feature-detect per
-      monitor and **hide** the slider where it doesn't work
-- [ ] Dark/light toggle, Focus/DND, Now Playing tile with art + transport + scrub
-- [ ] Keyboard navigation + accessibility pass across both panels
+- [x] Appearance (dark/light) and Focus toggles, reflecting a change made elsewhere within one tick
+- [~] Wi-Fi toggle + network list, Bluetooth toggle + paired devices — no radios in the VM; the
+      panel hides what the PC cannot do
+- [~] Volume slider, mute, **per-app mixer** (`IAudioSessionManager2`); the output picker opens
+      Windows' Sound page (switching the default device needs an undocumented interface). No audio device in the VM
+- [~] Brightness: WMI for the internal panel, DDC/CI for external; **hidden** where unsupported (it
+      is hidden in the VM, which is the only path run)
+- [~] Now Playing tile with title, artist and transport. **Album art and a scrub bar are not done**
+- [~] Keyboard navigation: Tab, arrows, Enter/Space, Escape, arrows move sliders, in both panels
+      (works by polling keys, see `knowledge.md` §18). **Screen-reader exposure (UI Automation
+      provider) is not done**: the panels are software-drawn bitmaps
 
 **R:** external-monitor brightness (DDC/CI) is genuinely unreliable; notification access
 can be denied by Group Policy on managed Pro machines (`knowledge.md` §17.4). Both need
 graceful empty states, and the policy path must be tested on a domain-joined Pro image.
 **X:** toggles reflect reality within 200 ms of a change made from Windows' own UI;
 no polling loop faster than 1 s; widget layout survives restart and DPI change.
+Status: Appearance and Focus follow a change in at most 250 ms (the tick); the 250 ms tick runs
+only while a panel is open, nothing runs while closed (#36). Layout is stored in logical pixels.
 
 ---
 

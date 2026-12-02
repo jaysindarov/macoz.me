@@ -13,9 +13,10 @@
 mod control_center;
 mod notification_center;
 mod ui;
+mod widgets;
 
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use lumen_core::ipc::PANELS_WINDOW_CLASS;
@@ -28,12 +29,16 @@ use lumen_core::panels::{
     PANEL_WIDTH,
 };
 use lumen_core::text::Fonts;
+use lumen_core::weather::{forecast_url, parse_open_meteo};
+use lumen_core::widgets::{
+    drop_index, edit_hit, pack, Placed, WidgetAction, WidgetKind, WidgetLayout,
+};
 use lumen_core::{logging, Config};
 use lumen_winapi::apps::{self, ComApartment};
 use lumen_winapi::controls::{self, AppVolume, RadioWanted, Transport};
 use lumen_winapi::layered::{self, Button, LayeredWindow, SurfaceEvent};
 use lumen_winapi::monitor::{self, Monitor};
-use lumen_winapi::{dpi, notifications, pointer, tray};
+use lumen_winapi::{clock_power, dpi, notifications, pointer, tray};
 use tracing::{debug, info, warn};
 
 /// Light-dismiss check while a panel is open.
@@ -134,6 +139,7 @@ fn gather(expanded: Option<Section>) -> Snapshot {
 
 /// What a worker thread sends back.
 enum Update {
+    Widgets(Box<WidgetUpdate>),
     Cc(Box<Snapshot>),
     Nc {
         access: Access,
@@ -157,6 +163,87 @@ fn gather_notifications() -> Update {
     Update::Nc { access, list }
 }
 
+/// What to refresh for the widgets, decided on the window's thread and done on a worker.
+#[derive(Default)]
+struct WidgetJob {
+    peripherals: bool,
+    now_playing: bool,
+    /// Fetch the forecast for these coordinates (`celsius` last); ask Windows for them first
+    /// when `locate` is set.
+    weather: Option<(f64, f64, bool)>,
+    locate: bool,
+    photo: Option<(std::path::PathBuf, u64)>,
+}
+
+impl WidgetJob {
+    fn is_empty(&self) -> bool {
+        !self.peripherals
+            && !self.now_playing
+            && self.weather.is_none()
+            && !self.locate
+            && self.photo.is_none()
+    }
+}
+
+#[derive(Default)]
+struct WidgetUpdate {
+    peripherals: Option<Vec<(String, Option<u8>)>>,
+    now_playing: Option<Option<lumen_core::panels::NowPlaying>>,
+    weather: Option<widgets::WeatherState>,
+    location: Option<Option<(f64, f64)>>,
+    photo: Option<(Option<widgets::Photo>, bool)>,
+}
+
+fn run_widget_job(job: WidgetJob) -> WidgetUpdate {
+    let mut out = WidgetUpdate::default();
+    if job.peripherals {
+        out.peripherals = Some(controls::peripheral_batteries());
+    }
+    if job.now_playing {
+        out.now_playing = Some(controls::now_playing());
+    }
+    let mut weather = job.weather;
+    if job.locate {
+        let at = controls::coarse_location();
+        out.location = Some(at);
+        weather = at.map(|(lat, lon)| (lat, lon, weather.map_or(true, |w| w.2)));
+        if at.is_none() {
+            out.weather = Some(widgets::WeatherState::Unavailable);
+        }
+    }
+    if let Some((lat, lon, celsius)) = weather {
+        // Only the coordinates, rounded to 0.1 degrees, leave the PC (knowledge.md #38).
+        out.weather = Some(
+            controls::http_get(&forecast_url(lat, lon, celsius))
+                .and_then(|json| parse_open_meteo(&json, 8))
+                .map_or(
+                    widgets::WeatherState::Unavailable,
+                    widgets::WeatherState::Ready,
+                ),
+        );
+    }
+    if let Some((folder, seconds)) = job.photo {
+        out.photo = Some(match widgets::load_photo(&folder, seconds) {
+            Ok(Some(photo)) => (Some(photo), false),
+            Ok(None) | Err(_) => (None, true),
+        });
+    }
+    out
+}
+
+fn layout_file() -> Option<std::path::PathBuf> {
+    lumen_core::paths::data_dir()
+        .ok()
+        .map(|d| d.join("widgets.json"))
+}
+
+fn load_layout() -> WidgetLayout {
+    layout_file()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| WidgetLayout::parse(&t))
+        .unwrap_or_default()
+}
+
 fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -169,6 +256,35 @@ struct Drag {
     kind: SliderKind,
     last: f32,
 }
+
+/// A widget being dragged in Edit mode.
+struct WidgetDrag {
+    index: usize,
+    start: (f32, f32),
+    moved: bool,
+    over: Option<usize>,
+}
+
+/// Something the keyboard can land on.
+#[derive(Clone, Debug)]
+enum Target {
+    Cc(CcAction, SliderKind2),
+    Nc(NcAction),
+    Edit,
+    Remove(usize),
+    Cycle(usize),
+    Add(WidgetKind),
+    Press(usize),
+}
+
+/// The slider a Control Center target is, if it is one (arrow keys move it).
+type SliderKind2 = Option<SliderKind>;
+
+/// Distance the pointer must travel before a press on a widget becomes a drag.
+const DRAG_SLOP: f32 = 6.0;
+/// Pixels one wheel notch scrolls.
+const SCROLL_STEP: f32 = 48.0;
+const WIDGET_HEADER: f32 = 28.0;
 
 struct Panels {
     window: LayeredWindow,
@@ -191,6 +307,27 @@ struct Panels {
     reading: bool,
     ticks: u32,
     opened_at: Instant,
+    layout: WidgetLayout,
+    editing: bool,
+    wdata: widgets::WidgetData,
+    widget_reading: bool,
+    placed: Vec<Placed>,
+    chips: Vec<(WidgetKind, Box2)>,
+    /// Top of the widget canvas in panel coordinates (before scrolling).
+    canvas_top: f32,
+    header: Box2,
+    /// Full height of the Notification Center's content, and how far it is scrolled.
+    content_height: f32,
+    scroll: f32,
+    widget_drag: Option<WidgetDrag>,
+    last_periph: Option<Instant>,
+    last_weather: Option<Instant>,
+    last_photo_slot: Option<u64>,
+    /// Added to the clock when picking a picture, so a press shows the next one.
+    photo_bump: u64,
+    last_minute: u8,
+    /// Keyboard focus: an index into `targets()`. `None` until the user presses Tab or an arrow.
+    focus: Option<usize>,
 }
 
 impl Panels {
@@ -216,6 +353,23 @@ impl Panels {
             reading: false,
             ticks: 0,
             opened_at: Instant::now(),
+            layout: load_layout(),
+            editing: false,
+            wdata: widgets::WidgetData::default(),
+            widget_reading: false,
+            placed: Vec::new(),
+            chips: Vec::new(),
+            canvas_top: 0.0,
+            header: Box2::new(0.0, 0.0, 0.0, 0.0),
+            content_height: 0.0,
+            scroll: 0.0,
+            widget_drag: None,
+            last_periph: None,
+            last_weather: None,
+            last_photo_slot: None,
+            photo_bump: 0,
+            last_minute: 99,
+            focus: None,
         })
     }
 
@@ -268,10 +422,32 @@ impl Panels {
     fn relayout(&mut self) {
         match self.open {
             Some(PanelKind::NotificationCenter) => {
-                let (elements, end) =
-                    layout_notifications(&self.nc, now_unix(), lumen_core::panels::PANEL_PADDING);
+                let pad = lumen_core::panels::PANEL_PADDING;
+                let (elements, end) = layout_notifications(&self.nc, now_unix(), pad);
                 self.nc_elements = elements;
-                self.height = end + lumen_core::panels::PANEL_PADDING;
+                let canvas_w = NC_WIDTH - 2.0 * pad;
+                self.header = Box2::new(pad, end + 14.0, canvas_w, WIDGET_HEADER);
+                self.canvas_top = self.header.bottom() + 8.0;
+                let (placed, canvas_h) = pack(&self.layout.widgets, canvas_w);
+                self.placed = placed;
+                let bottom = if self.editing {
+                    let (chips, bottom) = widgets::chips_for(&self.layout, canvas_h, canvas_w);
+                    self.chips = chips;
+                    bottom
+                } else {
+                    self.chips.clear();
+                    canvas_h
+                };
+                self.content_height = self.canvas_top + bottom + pad;
+                // The panel grows to its content and then stops at the screen's edge; past
+                // that it scrolls.
+                let room = (self.monitor.rect.bottom - self.monitor.rect.top) as f32 / self.scale
+                    - BAR_HEIGHT
+                    - 24.0;
+                self.height = self.content_height.min(room.max(200.0));
+                self.scroll = self
+                    .scroll
+                    .clamp(0.0, (self.content_height - self.height).max(0.0));
             }
             _ => {
                 let (elements, height) = layout_control_center(&self.model);
@@ -301,12 +477,19 @@ impl Panels {
         // the pointer a moment before outside clicks count.
         let _ = (pointer::any_button_down(), pointer::escape_down());
         self.opened_at = Instant::now();
+        self.focus = None;
         // Cheap values first so the panel is not empty; the full read follows.
         self.model.dark_mode = controls::dark_mode();
         self.model.focus = controls::focus_on();
         self.nc.focus = self.model.focus;
         if kind == PanelKind::ControlCenter {
             self.model.expanded = None;
+        } else {
+            // Re-read the layout so an edit made outside (or by an earlier run) is honoured.
+            self.layout = load_layout();
+            self.editing = false;
+            self.scroll = 0.0;
+            self.wdata.laptop = clock_power::battery();
         }
         self.relayout();
         self.window.set_visible(true);
@@ -323,6 +506,8 @@ impl Panels {
         }
         debug!("panel closed");
         self.drag = None;
+        self.widget_drag = None;
+        self.editing = false;
         self.window.kill_timer(DISMISS_TIMER);
         self.window.kill_timer(REFRESH_TIMER);
         self.window.set_visible(false);
@@ -352,14 +537,7 @@ impl Panels {
         ui::panel_body(&mut pm, body, PANEL_RADIUS, s);
         let size_px = 13.0 * s;
         match self.open {
-            Some(PanelKind::NotificationCenter) => notification_center::draw(
-                &mut pm,
-                &mut self.fonts,
-                &self.nc_elements,
-                s,
-                (SHADOW * s, SHADOW * s),
-                size_px,
-            ),
+            Some(PanelKind::NotificationCenter) => self.draw_nc(&mut pm, size_px),
             _ => control_center::draw(
                 &mut pm,
                 &mut self.fonts,
@@ -369,6 +547,9 @@ impl Panels {
                 size_px,
             ),
         }
+        if self.open == Some(PanelKind::ControlCenter) {
+            self.draw_focus(&mut pm, (SHADOW * s, SHADOW * s));
+        }
         self.pixels.clear();
         self.pixels.extend_from_slice(pm.data());
         for px in self.pixels.chunks_exact_mut(4) {
@@ -377,6 +558,520 @@ impl Panels {
         if let Err(err) = self.window.present(x, y, w as i32, h as i32, &self.pixels) {
             warn!(error = %err, "could not present the panel");
         }
+    }
+
+    /// The Notification Center: notifications, then the widget canvas, scrolled together and
+    /// clipped to the panel's rounded body.
+    fn draw_nc(&mut self, pm: &mut tiny_skia::Pixmap, size_px: f32) {
+        let s = self.scale;
+        let (bw, bh) = (
+            (self.width() * s).ceil() as u32,
+            (self.height * s).ceil() as u32,
+        );
+        let Some(mut content) = tiny_skia::Pixmap::new(bw, bh) else {
+            return;
+        };
+        notification_center::draw(
+            &mut content,
+            &mut self.fonts,
+            &self.nc_elements,
+            s,
+            (0.0, -self.scroll * s),
+            size_px,
+        );
+        let h = self.header;
+        let hy = h.y - self.scroll;
+        ui::text(
+            &mut content,
+            &mut self.fonts,
+            "Widgets",
+            (h.x + 2.0) * s,
+            (hy + h.h / 2.0) * s,
+            size_px * 1.2,
+            255,
+            200.0 * s,
+        );
+        let pill = Box2::new(h.x + h.w - 58.0, hy + 2.0, 58.0, 24.0);
+        ui::fill_round(
+            &mut content,
+            pill,
+            12.0,
+            if self.editing {
+                ui::TILE_ON
+            } else {
+                ui::TILE_OFF
+            },
+            s,
+        );
+        let label = if self.editing { "Done" } else { "Edit" };
+        let lw = self.fonts.measure(label, size_px * 0.9);
+        ui::text(
+            &mut content,
+            &mut self.fonts,
+            label,
+            (pill.x + pill.w / 2.0) * s - lw / 2.0,
+            (pill.y + pill.h / 2.0) * s,
+            size_px * 0.9,
+            255,
+            pill.w * s,
+        );
+        let scene = widgets::Scene {
+            layout: &self.layout,
+            placed: &self.placed,
+            data: &self.wdata,
+            now: clock_power::local_now(),
+            first_weekday: clock_power::first_weekday(),
+            editing: self.editing,
+            dragging: self
+                .widget_drag
+                .as_ref()
+                .filter(|d| d.moved)
+                .map(|d| (d.index, d.over)),
+            origin: (
+                lumen_core::panels::PANEL_PADDING,
+                self.canvas_top - self.scroll,
+            ),
+            scale: s,
+            size_px,
+            chips: &self.chips,
+        };
+        widgets::draw_widgets(&mut content, &mut self.fonts, &scene);
+        self.draw_focus(&mut content, (0.0, -self.scroll * s));
+        if self.content_height > self.height {
+            // A thin scroll indicator on the right edge.
+            let track = self.height - 16.0;
+            let thumb = (track * self.height / self.content_height).max(24.0);
+            let top =
+                8.0 + (track - thumb) * self.scroll / (self.content_height - self.height).max(1.0);
+            ui::fill_round(
+                &mut content,
+                Box2::new(self.width() - 6.0, top, 3.0, thumb),
+                1.5,
+                (255, 255, 255, 70),
+                s,
+            );
+        }
+        let origin = (SHADOW * s) as i32;
+        let mut mask = tiny_skia::Mask::new(pm.width(), pm.height());
+        if let (Some(mask), Some(path)) = (
+            mask.as_mut(),
+            ui::rounded(
+                SHADOW * s,
+                SHADOW * s,
+                bw as f32,
+                bh as f32,
+                PANEL_RADIUS * s,
+            ),
+        ) {
+            mask.fill_path(
+                &path,
+                tiny_skia::FillRule::Winding,
+                true,
+                tiny_skia::Transform::identity(),
+            );
+        }
+        pm.draw_pixmap(
+            origin,
+            origin,
+            content.as_ref(),
+            &tiny_skia::PixmapPaint::default(),
+            tiny_skia::Transform::identity(),
+            mask.as_ref(),
+        );
+    }
+
+    /// Everything the keyboard can reach, in reading order, with its box in panel coordinates
+    /// (before scrolling).
+    fn targets(&self) -> Vec<(Box2, Target)> {
+        let mut out = Vec::new();
+        match self.open {
+            Some(PanelKind::ControlCenter) => {
+                for e in &self.elements {
+                    if let Some(a) = e.action.clone() {
+                        let slider = match &e.shape {
+                            CcShape::Slider { kind, .. } => Some(*kind),
+                            _ => None,
+                        };
+                        let a = if matches!(slider, Some(SliderKind::Volume)) {
+                            CcAction::ToggleMute
+                        } else {
+                            a
+                        };
+                        out.push((e.bounds, Target::Cc(a, slider)));
+                    }
+                }
+            }
+            Some(PanelKind::NotificationCenter) => {
+                for e in &self.nc_elements {
+                    if let Some(a) = e.action.clone() {
+                        out.push((e.bounds, Target::Nc(a)));
+                    }
+                }
+                out.push((
+                    Box2::new(
+                        self.header.x + self.header.w - 58.0,
+                        self.header.y + 2.0,
+                        58.0,
+                        24.0,
+                    ),
+                    Target::Edit,
+                ));
+                let pad = lumen_core::panels::PANEL_PADDING;
+                let at = |b: Box2| Box2::new(b.x + pad, b.y + self.canvas_top, b.w, b.h);
+                for p in &self.placed {
+                    let b = at(p.bounds);
+                    if self.editing {
+                        out.push((
+                            Box2::new(b.x + 4.0, b.y + 4.0, 24.0, 24.0),
+                            Target::Remove(p.index),
+                        ));
+                        out.push((
+                            Box2::new(b.x + b.w - 28.0, b.y + 4.0, 24.0, 24.0),
+                            Target::Cycle(p.index),
+                        ));
+                    } else {
+                        out.push((b, Target::Press(p.index)));
+                    }
+                }
+                for (kind, c) in &self.chips {
+                    out.push((at(*c), Target::Add(*kind)));
+                }
+            }
+            None => {}
+        }
+        out
+    }
+
+    /// Keys, polled with the dismiss timer (the panel never has keyboard focus, so Windows
+    /// does not send them to it). Nothing happens until Tab or an arrow engages the panel.
+    fn keyboard(&mut self) {
+        use pointer::{key_pressed, Key};
+        let (tab, up, down, left, right, enter, space) = (
+            key_pressed(Key::Tab),
+            key_pressed(Key::Up),
+            key_pressed(Key::Down),
+            key_pressed(Key::Left),
+            key_pressed(Key::Right),
+            key_pressed(Key::Enter),
+            key_pressed(Key::Space),
+        );
+        let targets = self.targets();
+        if targets.is_empty() {
+            return;
+        }
+        let backwards = up || (tab && pointer::shift_down());
+        let forwards = down || (tab && !backwards);
+        let Some(current) = self.focus else {
+            if forwards || backwards {
+                self.focus = Some(if backwards { targets.len() - 1 } else { 0 });
+                self.focus_changed(&targets);
+            }
+            return;
+        };
+        let current = current.min(targets.len() - 1);
+        if forwards {
+            self.focus = Some((current + 1) % targets.len());
+            self.focus_changed(&targets);
+        } else if backwards {
+            self.focus = Some((current + targets.len() - 1) % targets.len());
+            self.focus_changed(&targets);
+        } else if left || right {
+            if let Target::Cc(_, Some(kind)) = &targets[current].1 {
+                self.nudge_slider(*kind, if right { 0.05 } else { -0.05 });
+            }
+        } else if enter || space {
+            self.activate(targets[current].1.clone());
+        }
+    }
+
+    /// Bring the focused target into view and redraw.
+    fn focus_changed(&mut self, targets: &[(Box2, Target)]) {
+        if let (Some(i), Some(PanelKind::NotificationCenter)) = (self.focus, self.open) {
+            if let Some((b, _)) = targets.get(i) {
+                let max = (self.content_height - self.height).max(0.0);
+                if b.y < self.scroll + 8.0 {
+                    self.scroll = (b.y - 8.0).clamp(0.0, max);
+                } else if b.bottom() > self.scroll + self.height - 8.0 {
+                    self.scroll = (b.bottom() - self.height + 8.0).clamp(0.0, max);
+                }
+            }
+        }
+        self.render();
+    }
+
+    fn nudge_slider(&mut self, kind: SliderKind, delta: f32) {
+        let current = match kind {
+            SliderKind::Volume => self.model.volume.map(|v| v.0),
+            SliderKind::Brightness => self.model.brightness,
+            SliderKind::App(i) => self.model.app_volumes.get(i).and_then(|e| e.level),
+        };
+        let Some(value) = current.map(|v| (v + delta).clamp(0.0, 1.0)) else {
+            return;
+        };
+        match kind {
+            SliderKind::Volume => {
+                controls::set_volume(value);
+                self.model.volume = Some((value, false));
+            }
+            SliderKind::Brightness => {
+                controls::set_brightness(value);
+                self.model.brightness = Some(value);
+            }
+            SliderKind::App(i) => {
+                if let Some(app) = self.apps.get(i) {
+                    controls::set_app_volume(app.pid, value);
+                }
+                if let Some(e) = self.model.app_volumes.get_mut(i) {
+                    e.level = Some(value);
+                }
+            }
+        }
+        self.relayout();
+        self.render();
+    }
+
+    /// Enter or Space on the focused target.
+    fn activate(&mut self, target: Target) {
+        match target {
+            Target::Cc(action, _) => self.perform(action),
+            Target::Nc(action) => self.perform_nc(action),
+            Target::Edit => {
+                self.editing = !self.editing;
+                self.relayout();
+                self.render();
+            }
+            Target::Remove(i) => {
+                self.layout.remove(i);
+                self.save_layout();
+                self.relayout();
+                self.render();
+            }
+            Target::Cycle(i) => {
+                self.layout.cycle_size(i);
+                self.save_layout();
+                self.relayout();
+                self.render();
+            }
+            Target::Add(kind) => {
+                self.layout.add(kind);
+                self.save_layout();
+                self.relayout();
+                self.render();
+            }
+            Target::Press(i) => {
+                if let Some(p) = self.placed.iter().find(|p| p.index == i).copied() {
+                    self.widget_press(i, p.bounds.w / 2.0, p.bounds.h - 30.0);
+                    self.relayout();
+                    self.render();
+                }
+            }
+        }
+    }
+
+    /// Outline the focused target (physical pixels; `shift` is the body's offset and the scroll
+    /// already applied).
+    fn draw_focus(&self, pm: &mut tiny_skia::Pixmap, shift: (f32, f32)) {
+        let Some(i) = self.focus else { return };
+        let targets = self.targets();
+        let Some((b, _)) = targets.get(i.min(targets.len().saturating_sub(1))) else {
+            return;
+        };
+        let s = self.scale;
+        if let Some(p) = ui::rounded(
+            (b.x - 2.0) * s + shift.0,
+            (b.y - 2.0) * s + shift.1,
+            (b.w + 4.0) * s,
+            (b.h + 4.0) * s,
+            14.0 * s,
+        ) {
+            pm.stroke_path(
+                &p,
+                &ui::paint((255, 255, 255, 235)),
+                &ui::stroke(2.0 * s),
+                tiny_skia::Transform::identity(),
+                None,
+            );
+        }
+    }
+
+    fn save_layout(&self) {
+        let Some(path) = layout_file() else { return };
+        let tmp = path.with_extension("json.tmp");
+        if let Err(err) =
+            std::fs::write(&tmp, self.layout.to_json()).and_then(|_| std::fs::rename(&tmp, &path))
+        {
+            warn!(error = %err, "could not save the widget layout");
+        }
+    }
+
+    fn has_widget(&self, kind: WidgetKind) -> bool {
+        self.layout.widgets.iter().any(|w| w.kind == kind)
+    }
+
+    /// Decide what the widgets need refreshed and start one worker for it.
+    fn schedule_widgets(&mut self) {
+        if self.open != Some(PanelKind::NotificationCenter) || self.widget_reading {
+            return;
+        }
+        let stale = |t: Option<Instant>, limit: Duration| t.map_or(true, |t| t.elapsed() > limit);
+        let mut job = WidgetJob::default();
+        if self.has_widget(WidgetKind::Battery) && stale(self.last_periph, Duration::from_secs(60))
+        {
+            job.peripherals = true;
+            self.last_periph = Some(Instant::now());
+        }
+        if self.has_widget(WidgetKind::NowPlaying) && self.ticks % 8 == 1 {
+            job.now_playing = true;
+        }
+        if self.has_widget(WidgetKind::Weather) {
+            let st = self.layout.settings.clone();
+            if !st.weather_enabled {
+                self.wdata.weather = widgets::WeatherState::Off;
+            } else if stale(self.last_weather, Duration::from_secs(15 * 60)) {
+                job.weather = Some((st.latitude, st.longitude, st.celsius));
+                job.locate = st.latitude == 0.0 && st.longitude == 0.0;
+                self.last_weather = Some(Instant::now());
+                if !matches!(self.wdata.weather, widgets::WeatherState::Ready(_)) {
+                    self.wdata.weather = widgets::WeatherState::Loading;
+                }
+            }
+        }
+        if self.has_widget(WidgetKind::Photos) {
+            let slot = now_unix() as u64 / widgets::PHOTO_PERIOD + self.photo_bump;
+            if self.last_photo_slot != Some(slot) {
+                self.last_photo_slot = Some(slot);
+                job.photo = Some((
+                    widgets::photos_folder(&self.layout.settings.photos_folder),
+                    slot * widgets::PHOTO_PERIOD,
+                ));
+            }
+        }
+        if job.is_empty() {
+            return;
+        }
+        self.widget_reading = true;
+        let tx = self.tx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("lumen-widgets".into())
+            .spawn(move || {
+                let _com = ComApartment::enter();
+                let _ = tx.send(Update::Widgets(Box::new(run_widget_job(job))));
+            });
+        if spawned.is_err() {
+            self.widget_reading = false;
+        }
+    }
+
+    fn apply_widgets(&mut self, u: WidgetUpdate) {
+        self.widget_reading = false;
+        if let Some(p) = u.peripherals {
+            self.wdata.peripherals = p;
+        }
+        if let Some(n) = u.now_playing {
+            self.wdata.now_playing = n;
+        }
+        if let Some(w) = u.weather {
+            self.wdata.weather = w;
+        }
+        if let Some(Some((lat, lon))) = u.location {
+            self.layout.settings.latitude = lat;
+            self.layout.settings.longitude = lon;
+            self.save_layout();
+        }
+        if let Some((photo, empty)) = u.photo {
+            self.wdata.photo = photo;
+            self.wdata.photos_empty = empty;
+        }
+        if self.open == Some(PanelKind::NotificationCenter) {
+            self.render();
+        }
+    }
+
+    /// A press on a widget in normal mode.
+    fn widget_press(&mut self, index: usize, x: f32, y: f32) {
+        let Some(spec) = self.layout.widgets.get(index).copied() else {
+            return;
+        };
+        match spec.kind {
+            WidgetKind::Weather => {
+                let st = &mut self.layout.settings;
+                if !st.weather_enabled {
+                    st.weather_enabled = true;
+                } else {
+                    st.celsius = !st.celsius;
+                }
+                self.wdata.weather = widgets::WeatherState::Loading;
+                self.last_weather = None;
+                self.save_layout();
+            }
+            WidgetKind::FlipClock => {
+                self.layout.settings.flip_24h = !self.layout.settings.flip_24h;
+                self.save_layout();
+            }
+            WidgetKind::Photos => {
+                self.photo_bump += 1;
+                self.last_photo_slot = None;
+            }
+            WidgetKind::NowPlaying => {
+                let Some(p) = self.placed.iter().find(|p| p.index == index) else {
+                    return;
+                };
+                if let Some(cmd) =
+                    widgets::now_playing_button(p.bounds.w, p.bounds.h, spec.size, x, y)
+                {
+                    self.run_then_read(move || {
+                        controls::transport(cmd);
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A click on the Notification Center's widget header or canvas. `true` if it was one.
+    fn nc_widget_click(&mut self, px: f32, py: f32) -> bool {
+        let pad = lumen_core::panels::PANEL_PADDING;
+        let cy = py + self.scroll;
+        let pill = Box2::new(
+            self.header.x + self.header.w - 58.0,
+            self.header.y + 2.0,
+            58.0,
+            24.0,
+        );
+        if pill.contains(px, cy) {
+            self.editing = !self.editing;
+            self.widget_drag = None;
+            return true;
+        }
+        let (lx, ly) = (px - pad, cy - self.canvas_top);
+        if self.editing {
+            match edit_hit(&self.placed, &self.chips, lx, ly) {
+                Some(WidgetAction::Remove(i)) => {
+                    self.layout.remove(i);
+                    self.save_layout();
+                }
+                Some(WidgetAction::CycleSize(i)) => {
+                    self.layout.cycle_size(i);
+                    self.save_layout();
+                }
+                Some(WidgetAction::Add(kind)) => {
+                    self.layout.add(kind);
+                    self.save_layout();
+                }
+                Some(WidgetAction::Press(_)) | None => return ly >= 0.0,
+            }
+            return true;
+        }
+        if let Some(p) = self
+            .placed
+            .iter()
+            .find(|p| p.bounds.contains(lx, ly))
+            .copied()
+        {
+            self.widget_press(p.index, lx - p.bounds.x, ly - p.bounds.y);
+            return true;
+        }
+        false
     }
 
     /// Client pixels to panel-body logical coordinates.
@@ -395,10 +1090,29 @@ impl Panels {
     }
 
     fn pointer_down(&mut self, x: i32, y: i32) {
+        let (px, py) = self.to_panel(x, y);
+        if self.open == Some(PanelKind::NotificationCenter) {
+            if self.editing {
+                let (lx, ly) = (
+                    px - lumen_core::panels::PANEL_PADDING,
+                    py + self.scroll - self.canvas_top,
+                );
+                if let Some(WidgetAction::Press(index)) =
+                    edit_hit(&self.placed, &self.chips, lx, ly)
+                {
+                    self.widget_drag = Some(WidgetDrag {
+                        index,
+                        start: (px, py),
+                        moved: false,
+                        over: None,
+                    });
+                }
+            }
+            return;
+        }
         if self.open != Some(PanelKind::ControlCenter) {
             return;
         }
-        let (px, py) = self.to_panel(x, y);
         // A press on the mute speaker is a click, not a drag.
         if matches!(cc_hit(&self.elements, px, py), Some(CcAction::ToggleMute)) {
             return;
@@ -413,9 +1127,38 @@ impl Panels {
         }
     }
 
-    fn pointer_moved(&mut self, x: i32) {
+    fn pointer_moved(&mut self, x: i32, y: i32) {
         if self.drag.is_some() {
             self.drag_to(x);
+        }
+        let (px, py) = self.to_panel(x, y);
+        let (scroll, top) = (self.scroll, self.canvas_top);
+        if let Some(d) = self.widget_drag.as_mut() {
+            if !d.moved && (px - d.start.0).hypot(py - d.start.1) < DRAG_SLOP {
+                return;
+            }
+            d.moved = true;
+            let over = drop_index(
+                &self.placed,
+                px - lumen_core::panels::PANEL_PADDING,
+                py + scroll - top,
+            );
+            if over != d.over {
+                d.over = over;
+                self.render();
+            }
+        }
+    }
+
+    fn wheel(&mut self, delta: i32) {
+        if self.open != Some(PanelKind::NotificationCenter) {
+            return;
+        }
+        let max = (self.content_height - self.height).max(0.0);
+        let next = (self.scroll - delta as f32 / 120.0 * SCROLL_STEP).clamp(0.0, max);
+        if (next - self.scroll).abs() > 0.5 {
+            self.scroll = next;
+            self.render();
         }
     }
 
@@ -458,10 +1201,27 @@ impl Panels {
         }
         let (px, py) = self.to_panel(x, y);
         if px < 0.0 || py < 0.0 || px >= self.width() || py >= self.height {
+            self.widget_drag = None;
             return;
         }
         if self.open == Some(PanelKind::NotificationCenter) {
-            if let Some(action) = nc_hit(&self.nc_elements, px, py) {
+            if let Some(d) = self.widget_drag.take() {
+                if d.moved {
+                    if let Some(to) = d.over.filter(|to| *to != d.index) {
+                        self.layout.move_to(d.index, to);
+                        self.save_layout();
+                    }
+                    self.relayout();
+                    self.render();
+                    return;
+                }
+            }
+            if self.nc_widget_click(px, py) {
+                self.relayout();
+                self.render();
+                return;
+            }
+            if let Some(action) = nc_hit(&self.nc_elements, px, py + self.scroll) {
                 debug!(?action, "notification action");
                 self.perform_nc(action);
             }
@@ -551,11 +1311,16 @@ impl Panels {
     }
 
     fn apply(&mut self, update: Update) {
+        if let Update::Widgets(u) = update {
+            self.apply_widgets(*u);
+            return;
+        }
         self.reading = false;
         if self.open.is_none() {
             return;
         }
         match update {
+            Update::Widgets(_) => {}
             Update::Cc(snap) => {
                 if self.open != Some(PanelKind::ControlCenter) {
                     return;
@@ -679,7 +1444,9 @@ impl Panels {
             && self.drag.is_none();
         if pointer::escape_down() || outside {
             self.close();
+            return;
         }
+        self.keyboard();
     }
 
     /// Update the badge file in the background (only possible with package identity).
@@ -719,6 +1486,16 @@ impl Panels {
         }
         if self.ticks % 8 == 0 {
             self.start_read();
+        }
+        if self.open == Some(PanelKind::NotificationCenter) {
+            self.schedule_widgets();
+            let battery = clock_power::battery();
+            let minute = clock_power::local_now().minute;
+            if battery != self.wdata.laptop || minute != self.last_minute {
+                self.wdata.laptop = battery;
+                self.last_minute = minute;
+                changed = true;
+            }
         }
         if changed {
             self.relayout();
@@ -760,13 +1537,17 @@ fn main() -> Result<()> {
                 SurfaceEvent::Timer(REFRESH_TIMER) => panels.tick(),
                 SurfaceEvent::Timer(BADGE_TIMER) => panels.refresh_badges(),
                 SurfaceEvent::PointerDown { x, y } => panels.pointer_down(x, y),
-                SurfaceEvent::PointerMove { x, .. } => panels.pointer_moved(x),
+                SurfaceEvent::PointerMove { x, y } => panels.pointer_moved(x, y),
+                SurfaceEvent::Wheel { delta, .. } => panels.wheel(delta),
                 SurfaceEvent::Click {
                     x,
                     y,
                     button: Button::Left,
                 } => panels.clicked(x, y),
-                SurfaceEvent::CaptureLost => panels.drag = None,
+                SurfaceEvent::CaptureLost => {
+                    panels.drag = None;
+                    panels.widget_drag = None;
+                }
                 SurfaceEvent::DpiChanged(_) | SurfaceEvent::DisplayChanged => {
                     if panels.open.is_some() {
                         panels.close();

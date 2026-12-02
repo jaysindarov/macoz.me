@@ -1,0 +1,1 @@
+{"schema":1,"widgets":[{"kind":"flip_clock","size":"medium"},{"kind":"weather","size":"medium"},{"kind":"photos","size":"large"},{"kind":"now_playing","size":"small"},{"kind":"battery","size":"small"}],"settings":{"weather_enabled":true,"latitude":51.5,"longitude":-0.1,"celsius":true,"photos_folder":"","flip_24h":true}}

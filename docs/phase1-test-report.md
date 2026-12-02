@@ -485,3 +485,69 @@ second monitor.
 29. **Hiding the only mirrored icon did nothing**: an empty result compared equal to the empty
     previous list, so the old icon stayed. The reload now clears what is shown first.
 
+
+---
+
+# Phase 3 — Notification Center, Widgets & Control Center (2026-12-02)
+
+VM: Windows 11 24H2 ARM64, no Wi-Fi, Bluetooth, audio device, battery, brightness panel,
+camera, location, second monitor or domain join. Anything that needs those is **written and
+host-tested only**, and said so here.
+
+## Run in the VM
+
+| Check | Result | Evidence |
+|---|---|---|
+| Package installs (self-signed cert, user-approved), panels run with identity | **pass** | log `package=Some("Lumen.Shell_0.1.0.0_arm64__qaenbyf9f17x6")` |
+| Control Center opens from its bar icon; Focus and Appearance toggles write the real settings | **pass** | [01](phase3/01-control-center.png); `AppsUseLightTheme`, toasts-enabled |
+| Panel follows an outside change of those settings | **pass** | within one 250 ms tick |
+| Light-dismiss: click outside, Escape | **pass** | |
+| Notification Center: access, history, group by app, stacks, "Show N more" | **pass** | [02](phase3/02-notification-center.png) |
+| Dismiss one, clear one app, clear all, click-through to the source app | **pass** | badge 3→2 on click-through |
+| Dock badge from the unread count | **pass** | [03](phase3/03-dock-badge.png) |
+| Widgets: calendar, analog clock, flip clock, batteries ("No batteries") | **pass** | [05](phase3/05-widgets-default.png) |
+| Photos: JPEG and PNG, cover-fit, rotates every 30 s | **pass** | picture changed 0→2→1 across opens |
+| Weather: off state with privacy text; on → real forecast (London, 0.1° rounding) with hourly strip | **pass** after fix 2 | [04](phase3/04-widgets-weather-flip-photos.png) |
+| Edit mode: remove, add chips, size badge; layout saved to `widgets.json` | **pass** | [06](phase3/06-widgets-edit-mode.png) |
+| Layout survives restart of the panels process | **pass** | killed `lumen-panels.exe`; supervisor restarted it; same widgets |
+| Keyboard: Tab moves focus ring, Enter activates (Clear emptied the list) | **pass** | [07](phase3/07-keyboard-focus.png) |
+| Panel taller than the screen is capped and shows a scroll bar | **pass** (drawn) | wheel scrolling **not** driven in the VM (no wheel tool) |
+
+## Not verified (no hardware / no tool)
+
+Wi-Fi toggle and list, Bluetooth toggle and list, volume, mute, output list, per-app mixer, internal
+and DDC/CI brightness, Now Playing data and transport, laptop and Bluetooth peripheral batteries,
+"use my location" for Weather, denied and Group-Policy-blocked notification access, drag-reorder
+with a real pointer, mouse-wheel scrolling, layout at 125 % DPI, multi-monitor. The Control Center
+omits any control the PC cannot do, so on this VM it shows only Focus and Appearance.
+
+## Findings
+
+1. **Test toasts had no app info** (`AppInfo()` → `E_NOTIMPL`) when posted under an AUMID with no
+   registered display info; real apps are fine. Tests use registered test AUMIDs.
+2. **Weather failed with `0x80072F8F`** from the packaged panels process although `curl.exe` and the
+   browser reached the same host. The package also lacked `internetClient` and `location`
+   capabilities (added). The WinRT `HttpClient` still failed, so the forecast is fetched with the
+   system's `curl.exe` (hidden window, 10 s limit). The root cause of the TLS failure is **not
+   established**; it may be specific to this VM.
+3. The consent registry value does not deny the notification listener, so denial is host-tested only.
+4. In Edit mode the remove badge covered widget titles; titles now move right.
+5. Keys also reach the app that has focus (Enter in PowerShell added a prompt line while the panel
+   acted on it). Navigation starts only after the first Tab or arrow. Not fixable without taking focus.
+
+## Budget
+
+Release build, 30 s idle, no panel open (`scripts/vm/guest-idle-all.ps1`):
+
+| Process | CPU (of one core) | Private memory |
+|---|---|---|
+| lumen-shell | 0.05 % | 8.2 MB |
+| lumen-dock | 0.10 % | 11.1 MB |
+| lumen-menubar | 0.31 % | 10.4 MB |
+| lumen-panels | 0.05 % | 9.1 MB |
+| **total** | **0.52 %** | |
+
+The panels process adds about 0.05 % and 9 MB while closed. The total is at the edge of the 0.5 %
+budget (earlier runs without panels measured 0.36–0.53 %, so this is within the VM's noise, not
+a measured regression). The 250 ms refresh tick exists only while a panel is open; its cost
+open was not measured.

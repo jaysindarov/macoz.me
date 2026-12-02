@@ -22,6 +22,8 @@ pub mod restore;
 pub mod stuck_rects;
 pub mod text;
 pub mod tray_items;
+pub mod weather;
+pub mod widgets;
 pub mod window;
 pub mod window_registry;
 

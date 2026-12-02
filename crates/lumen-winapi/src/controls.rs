@@ -740,3 +740,92 @@ pub fn bluetooth_devices() -> Vec<String> {
     })
     .unwrap_or_default()
 }
+
+// --- Widget data ------------------------------------------------------------------------------
+
+/// Paired Bluetooth devices with a known battery level: `(name, percent)`. Windows keeps the level
+/// in the device's `BatteryLifePercent` property for devices that report it (many BLE mice,
+/// keyboards, headphones); a device that does not report it is listed with `None`, so the widget
+/// can say "unknown" instead of hiding it (classic headsets, by design).
+pub fn peripheral_batteries() -> Vec<(String, Option<u8>)> {
+    use windows::core::{Interface, HSTRING};
+    use windows::Devices::Bluetooth::BluetoothDevice;
+    use windows::Devices::Enumeration::DeviceInformation;
+    use windows::Foundation::IPropertyValue;
+    on_mta_thread(Duration::from_secs(4), || {
+        let selector = BluetoothDevice::GetDeviceSelectorFromPairingState(true).ok()?;
+        let key = HSTRING::from("{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2");
+        let wanted: windows_collections::IIterable<HSTRING> = vec![key.clone()].into();
+        let found =
+            DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(&selector, &wanted)
+                .ok()?
+                .get()
+                .ok()?;
+        let mut out: Vec<(String, Option<u8>)> = Vec::new();
+        for d in found {
+            let name = d.Name().ok()?.to_string();
+            let level = d
+                .Properties()
+                .ok()
+                .and_then(|p| p.Lookup(&key).ok())
+                .and_then(|v| v.cast::<IPropertyValue>().ok())
+                .and_then(|v| v.GetUInt8().ok());
+            if !name.is_empty() && !out.iter().any(|(n, _)| *n == name) {
+                out.push((name, level));
+            }
+        }
+        out.sort();
+        Some(out)
+    })
+    .unwrap_or_default()
+}
+
+/// The PC's rough position (rounded to 0.1°), if Windows location is on and allows it. Used only
+/// when the user asks the Weather widget to use their location.
+pub fn coarse_location() -> Option<(f64, f64)> {
+    use windows::Devices::Geolocation::{GeolocationAccessStatus, Geolocator, PositionAccuracy};
+    on_mta_thread(Duration::from_secs(15), || {
+        if Geolocator::RequestAccessAsync().ok()?.get().ok()? != GeolocationAccessStatus::Allowed {
+            return None;
+        }
+        let locator = Geolocator::new().ok()?;
+        locator.SetDesiredAccuracy(PositionAccuracy::Default).ok()?;
+        let position = locator.GetGeopositionAsync().ok()?.get().ok()?;
+        let point = position.Coordinate().ok()?.Point().ok()?.Position().ok()?;
+        let round = |v: f64| (v * 10.0).round() / 10.0;
+        Some((round(point.Latitude), round(point.Longitude)))
+    })
+}
+
+/// Fetch a URL as text (HTTPS GET), for the weather forecast only.
+///
+/// Uses `curl.exe`, which ships in System32 on every Windows 11: the WinRT `HttpClient` failed
+/// with `0x80072F8F` (a TLS "security problem") from the packaged panels process on a machine
+/// where `curl.exe` and the browser reach the same host (`knowledge.md` #38). The window is
+/// hidden, the wait is bounded, and only the URL (rounded coordinates) is passed.
+pub fn http_get(url: &str) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let windir = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
+    let curl = std::path::Path::new(&windir)
+        .join("System32")
+        .join("curl.exe");
+    let out = std::process::Command::new(curl)
+        .args([
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--max-time",
+            "10",
+            url,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|err| tracing::warn!(error = %err, "could not run curl.exe"))
+        .ok()?;
+    if !out.status.success() {
+        tracing::warn!(stderr = %String::from_utf8_lossy(&out.stderr).trim(), "HTTP request failed");
+        return None;
+    }
+    String::from_utf8(out.stdout).ok()
+}

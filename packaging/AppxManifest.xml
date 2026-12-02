@@ -50,5 +50,8 @@
     <rescap:Capability Name="runFullTrust" />
     <rescap:Capability Name="unvirtualizedResources" />
     <uap3:Capability Name="userNotificationListener" />
+    <!-- Weather widget (opt-in): forecast over HTTPS and the coarse-location lookup. -->
+    <Capability Name="internetClient" />
+    <DeviceCapability Name="location" />
   </Capabilities>
 </Package>

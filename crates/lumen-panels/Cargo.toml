@@ -16,3 +16,6 @@ anyhow.workspace = true
 tracing.workspace = true
 # Software 2D rasteriser, as in the dock and menu bar (knowledge.md #24, #36).
 tiny-skia = "0.12.0"
+png.workspace = true
+# JPEG decoding for the Photos widget; it can decode at a reduced size, which keeps memory low.
+jpeg-decoder = { version = "0.3", default-features = false }

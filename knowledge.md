@@ -395,6 +395,9 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 | 33 | 2026-12-02 | Menu bar popovers are drawn inside the bar's own layered window (the window grows downward while one is open) and light-dismissed by a 60 ms timer that runs only while it is open; status items open `ms-settings:` pages until Phase 3's Control Center exists | a separate popover window needs focus handling a never-foreground surface cannot have; pointer capture does not work for such a surface (§18); a timer that exists only while a popover is open respects the no-polling-at-rest budget |
 | 34 | 2026-12-02 | Tray mirroring takes the icon list from `HKCU\Control Panel\NotifyIconSettings` plus the process list, and uses UI Automation only to click; it never enumerates Explorer's tray to build the list, and it runs on a worker thread | the registry already has each icon's PNG, executable and tooltip, so no pixel scraping and no UI Automation on the hot path; opening the hidden-icons flyout just to list it would flash UI every refresh; a hung Explorer must not hang the bar |
 | 35 | 2026-12-02 | The Lumen menu and app menu are native Win32 popup menus under the bar; every command that closes the user's programs asks first (Yes/No, No default, topmost), and Quit Lumen works by posting a message to the shell's host window | native menus need no new popover work and behave like Windows' own; a missed click on Shut Down must not lose someone's work; the menu bar must not stop the shell by any route but the shell's own clean exit |
+| 36 | 2026-12-02 | The Control Center and Notification Center are one process, `lumen-panels`, with one hidden layered window drawn by the software renderer (tiny-skia), like the dock and bar; the menu bar wakes it with `WM_APP+10` / `+11`. It reads Windows on worker threads and sends finished snapshots back over a channel, and it runs a refresh tick (250 ms) only while a panel is open. **This revises #2 for panels**: no XAML Islands / WinUI | the menu bar, dock and popovers already share one renderer, one font stack and one light-dismiss design; XAML Islands would add a second UI stack, a runtime dependency and a never-foreground focus problem for a window that must not take focus. The 250 ms tick is a deliberate deviation from "no polling faster than 1 s" (the budget is for idle): nothing runs while the panels are closed |
+| 37 | 2026-12-02 | `UserNotificationListener` needs package identity, so `lumen-panels.exe` ships in a sparse-style MSIX (`packaging/AppxManifest.xml`, family `Lumen.Shell_…`, `runFullTrust`, `userNotificationListener`), launched by the shell as `shell:AppsFolder\<family>!LumenPanels` and judged alive by its window class. Without the package the panel says so in plain words and the rest of Lumen is unaffected. Dock badges travel through `%APPDATA%\Lumen\badges.json` (written atomically by the panels process, read by the dock on its 1 s safety tick) | Windows grants the listener only to a packaged process; a packaged process does not get the harness's environment, so logging and config come from files. A file is the simplest channel between two processes that must never block each other, and the dock already has a 1 s tick. Test builds sign with a self-signed certificate the user approved in the VM (§18); a release needs a real certificate |
+| 38 | 2026-12-02 | Widgets are built in (seven kinds), laid out by pure code in `lumen-core` (2-column packing, S/M/L, Edit mode, drag-reorder) and saved to `%APPDATA%\Lumen\widgets.json`; unknown kinds from a newer file are dropped, a broken file gives the default. **Weather is off until the user turns it on**; it then sends **only** coordinates rounded to 0.1° to Open-Meteo (no key, no account), through Windows' own HTTP client, and refreshes at most every 15 minutes while the panel is open. Photos reads a local folder (Pictures by default) and decodes JPEG at reduced size so a 12-megapixel photo never sits in memory | a widget that phones home must ask first and say where; 0.1° is about a neighbourhood, not a street; the layout is in logical pixels so it cannot depend on DPI. The third-party widget SDK is a design only (`docs/widget-sdk-sketch.md`) |
 
 ---
 
@@ -939,3 +942,19 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
 - At 125 % the bar is 33 px tall and the work area is `0,26`-style physical rows scaled, the
   calendar and icons scale with it (`docs/phase2/10-…`).
 
+**Phase 3 facts (2026-12-02)**
+- `UserNotification.AppInfo()` fails with `E_NOTIMPL` for toasts posted under another app's
+  AUMID that has no registered display info; real apps are fine. Test toasts therefore use
+  registered test apps (`HKCU\Software\Classes\AppUserModelId\Lumen.Test.*`) or PowerShell's AUMID.
+- Flipping `ConsentStore\userNotificationListener` in the registry does **not** deny the listener
+  (Windows keeps the real grant elsewhere), so the denied state is host-tested only.
+- A never-foreground window gets no keyboard events, so panel keyboard navigation polls
+  `GetAsyncKeyState` on the 60 ms dismiss timer and acts only after Tab or an arrow engages it.
+  The same keys also reach the app that has focus; that is the cost of not stealing focus.
+- The opening click is still "pressed since last call" in `GetAsyncKeyState`: consume it when a
+  panel opens and ignore outside clicks for 300 ms, or the panel closes within 110 ms.
+- WinRT async calls (`RequestAccessAsync`, `GetNotificationsAsync`, media sessions, radios,
+  Bluetooth device queries) block; each runs on a short-lived MTA thread with a time limit.
+- `GlobalSystemMediaTransportControlsSessionManager`, radios, `IAudioSessionManager2`, WMI
+  brightness, DDC/CI, BLE battery and Geolocator could only be written, not run, in the VM
+  (no audio, radio, panel, battery or location hardware). See the Phase 3 report.

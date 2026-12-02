@@ -30,6 +30,42 @@ pub fn escape_down() -> bool {
     down(VK_ESCAPE)
 }
 
+/// Keys the panels can be driven with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Tab,
+    Enter,
+    Space,
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Was this key pressed since the last call (or is it down)? The panels never take keyboard
+/// focus, so keys are read the way Escape is.
+pub fn key_pressed(key: Key) -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        VK_DOWN, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+    };
+    down(match key {
+        Key::Tab => VK_TAB,
+        Key::Enter => VK_RETURN,
+        Key::Space => VK_SPACE,
+        Key::Left => VK_LEFT,
+        Key::Right => VK_RIGHT,
+        Key::Up => VK_UP,
+        Key::Down => VK_DOWN,
+    })
+}
+
+/// Is Shift held right now?
+pub fn shift_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
+    // SAFETY: plain value call; the high bit means "down now".
+    unsafe { GetAsyncKeyState(i32::from(VK_SHIFT)) < 0 }
+}
+
 /// The pointer in screen pixels.
 pub fn cursor() -> Option<(i32, i32)> {
     // SAFETY: `p` is a local out-parameter.
