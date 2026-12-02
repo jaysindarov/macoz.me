@@ -175,8 +175,10 @@ not per-app menus (`knowledge.md` §7.1, §15.1).
       out; a click opens the matching `ms-settings:` page
       (`docs/phase2/02-menubar-status-items.png`). Spotlight and Control Center do nothing
       yet (Phases 4 and 3); values refresh every 10 s, event subscriptions would be cheaper
-- [ ] **Privacy indicators**: mic / camera / location in-use dots, per app, from
-      `CapabilityAccessManager\ConsentStore\*` (`knowledge.md` §15.1)
+- [x] **Privacy indicators**: an orange (microphone), green (camera) or blue (location) dot
+      while an app uses the sensor, read from Windows' own `ConsentStore` records every 2 s;
+      hover a dot for the app names (`docs/phase2/04-menubar-privacy-dots.png`). Tested by
+      writing real consent records in the VM, since it has no camera or microphone
 - [ ] **Third-party status items — mirror mode** (the hard one, `knowledge.md` §15.1.1):
       - [ ] **Primary: 22621+ XAML tray** via UI Automation + `NotifyIconOverflowWindow`
             *(the common case — build this one first)*

@@ -388,3 +388,25 @@ Same VM, debug build, `LUMEN_FAKE_BATTERY=78c` and `LUMEN_FAKE_STATUS=wifi:4,blu
 Not yet: real Wi-Fi, Bluetooth, audio and keyboard-layout hardware; dismissal by Escape; the
 popover on a second monitor or at scales other than 100 %.
 
+---
+
+# Menu bar: privacy dots (Phase 2, 2026-12-02)
+
+Same VM. It has no camera or microphone, so consent records were written to the real registry in
+the format Windows uses (`scripts` in the session: `New-ItemProperty ... LastUsedTimeStart`).
+
+| Check | Result | Evidence |
+|---|---|---|
+| Classic app starts using the microphone → orange dot within ~5 s | **pass** | |
+| Store app starts using the camera → green dot | **pass** | [screenshot](phase2/04-menubar-privacy-dots.png) |
+| Hover a dot → tooltip names the apps | **pass** | "Microphone: Zoom / Camera: WindowsCamera" |
+| App stops (Stop later than Start) → its dot goes | **pass** | |
+| Record removed → dot goes | **pass** | |
+| No sensor in use → no dots | **pass** | |
+| Location dot | host tests only | |
+| Release, idle, all surfaces | **watch** | 0.37 % and 0.53 % in two runs; shell jitter in the VM |
+| In-use rule, names, sorting and de-duplication, item order, fakes | **pass** | host tests (143) |
+
+Not yet: a real camera or microphone (Windows writing the records itself), location, and the
+dots on a second monitor.
+

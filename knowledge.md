@@ -873,3 +873,19 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
   0.5 %). The 10 s status refresh (WinRT network read, audio endpoint, a 1.5 s-bounded Bluetooth
   read every 30 s) is the likely cost; event subscriptions are the fix if it must go lower.
 
+**Privacy indicators (2026-12-02)**
+- `HKCU\...\CapabilityAccessManager\ConsentStore\<microphone|webcam|location>` has one subkey per
+  app: package family names for Store apps, and under `NonPackaged` the executable path with
+  `\` written as `#`. Each has `LastUsedTimeStart` and `LastUsedTimeStop` (QWORD FILETIME). In use
+  means start set and later than stop (Windows zeroes stop when use begins). Names shown to people
+  drop the publisher prefix and hash (`Microsoft.WindowsCamera_8wekyb3d8bbwe` → `WindowsCamera`).
+- These records are written by Windows when an app opens the device, so they cover apps Lumen has
+  never heard of; a classic app that bypasses the capability broker (rare) would not show.
+- A 2 s registry poll (4 key walks) was chosen over `RegNotifyChangeKeyValue`: the notification
+  fires on every write under the store and needs a watcher thread per sensor. If the bar's idle
+  cost must drop, that is the first thing to change (release in the VM: menu bar 0.16 %, whole
+  product 0.37–0.53 % against the 0.5 % budget; the run-to-run spread in the VM is larger than
+  the effect of any one timer).
+- A window that grows to hold a tooltip keeps working because its extra pixels are fully
+  transparent (clicks pass through), and `PointerLeave` is relative to the window, not to the bar.
+

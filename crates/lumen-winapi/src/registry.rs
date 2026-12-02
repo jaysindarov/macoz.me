@@ -28,6 +28,11 @@ pub fn read_u32(root: Root, subkey: &str, value: &str) -> Option<u32> {
     open(root, subkey)?.get_value::<u32, _>(value).ok()
 }
 
+/// Read a QWORD value.
+pub fn read_u64(root: Root, subkey: &str, value: &str) -> Option<u64> {
+    open(root, subkey)?.get_value::<u64, _>(value).ok()
+}
+
 /// Does the key exist and can we open it for read?
 pub fn key_exists(root: Root, subkey: &str) -> bool {
     open(root, subkey).is_some()

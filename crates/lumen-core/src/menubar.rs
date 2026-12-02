@@ -450,13 +450,22 @@ pub struct Status {
     /// Two-letter code of the keyboard layout in use, when more than one is installed.
     pub input_language: Option<String>,
     pub do_not_disturb: bool,
+    /// Sensors in use right now, with the apps using each (see `sensors_in_use`).
+    pub privacy: Vec<(Sensor, Vec<String>)>,
 }
 
 /// One item of the bar's right side.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
-    Bluetooth { on: bool },
-    Volume { level: u8, muted: bool },
+    /// A dot while an app uses the microphone, camera or location.
+    Privacy(Sensor),
+    Bluetooth {
+        on: bool,
+    },
+    Volume {
+        level: u8,
+        muted: bool,
+    },
     Input(String),
     DoNotDisturb,
     Network(Network),
@@ -469,6 +478,7 @@ pub enum Item {
 /// Which item was hit; the same set without the data, for click handling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ItemKind {
+    Privacy,
     Bluetooth,
     Volume,
     Input,
@@ -484,6 +494,7 @@ pub enum ItemKind {
 impl Item {
     pub fn kind(&self) -> ItemKind {
         match self {
+            Item::Privacy(_) => ItemKind::Privacy,
             Item::Bluetooth { .. } => ItemKind::Bluetooth,
             Item::Volume { .. } => ItemKind::Volume,
             Item::Input(_) => ItemKind::Input,
@@ -502,7 +513,11 @@ impl Item {
 /// cannot have (no battery, no Bluetooth radio, one keyboard layout) are left out, and Do Not
 /// Disturb shows only while it is on.
 pub fn visible_items(s: &Status) -> Vec<Item> {
-    let mut items = Vec::new();
+    let mut items: Vec<Item> = s
+        .privacy
+        .iter()
+        .map(|(sensor, _)| Item::Privacy(*sensor))
+        .collect();
     if let Some(on) = s.bluetooth {
         items.push(Item::Bluetooth { on });
     }
@@ -560,7 +575,11 @@ pub fn settings_uri(kind: ItemKind) -> Option<&'static str> {
         ItemKind::Battery => Some("ms-settings:batterysaver"),
         ItemKind::Input => Some("ms-settings:typing"),
         ItemKind::DoNotDisturb => Some("ms-settings:notifications"),
-        ItemKind::Spotlight | ItemKind::ControlCenter | ItemKind::Clock | ItemKind::AppName => None,
+        ItemKind::Privacy
+        | ItemKind::Spotlight
+        | ItemKind::ControlCenter
+        | ItemKind::Clock
+        | ItemKind::AppName => None,
     }
 }
 
@@ -600,6 +619,7 @@ mod status_tests {
             volume: Some((50, false)),
             input_language: Some("EN".into()),
             do_not_disturb: true,
+            privacy: Vec::new(),
         });
         let kinds: Vec<_> = items.iter().map(Item::kind).collect();
         assert_eq!(
@@ -616,6 +636,29 @@ mod status_tests {
                 ItemKind::Clock
             ]
         );
+    }
+
+    #[test]
+    fn privacy_dots_come_first_and_only_while_in_use() {
+        let s = Status {
+            privacy: vec![
+                (Sensor::Microphone, vec!["Zoom".into()]),
+                (Sensor::Camera, vec!["Zoom".into()]),
+            ],
+            network: Some(Network::Wired),
+            ..Status::default()
+        };
+        let kinds: Vec<_> = visible_items(&s).iter().map(Item::kind).collect();
+        assert_eq!(
+            &kinds[..3],
+            [ItemKind::Privacy, ItemKind::Privacy, ItemKind::Network]
+        );
+        assert!(!visible_items(&Status::default())
+            .iter()
+            .any(|i| i.kind() == ItemKind::Privacy));
+        let faked = Status::default().with_fakes("mic:Zoom|Teams,camera:Teams");
+        assert_eq!(faked.privacy.len(), 2);
+        assert_eq!(faked.privacy[0].1, ["Zoom", "Teams"]);
     }
 
     #[test]
@@ -682,6 +725,18 @@ impl Status {
                 }
                 "input" if !value.is_empty() => self.input_language = Some(value.to_uppercase()),
                 "dnd" => self.do_not_disturb = true,
+                // `mic:Zoom|Teams`, `camera:Teams`, `location:Maps`: apps using the sensor.
+                "mic" | "camera" | "location" if !value.is_empty() => {
+                    let sensor = match key {
+                        "mic" => Sensor::Microphone,
+                        "camera" => Sensor::Camera,
+                        _ => Sensor::Location,
+                    };
+                    let apps = value.split('|').map(str::to_string).collect();
+                    self.privacy.retain(|(s, _)| *s != sensor);
+                    self.privacy.push((sensor, apps));
+                    self.privacy.sort_by_key(|(s, _)| *s);
+                }
                 _ => {}
             }
         }
@@ -715,5 +770,188 @@ mod fake_tests {
         assert_eq!(popover_left(1000.0, 250.0, 1024.0, 8.0), 750.0);
         assert_eq!(popover_left(1100.0, 250.0, 1024.0, 8.0), 766.0); // pushed back inside
         assert_eq!(popover_left(100.0, 250.0, 1024.0, 8.0), 8.0); // pushed right
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Privacy indicators
+// ---------------------------------------------------------------------------------------
+
+/// What an app can be using without the user seeing it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Sensor {
+    Microphone,
+    Camera,
+    Location,
+}
+
+impl Sensor {
+    pub const ALL: [Sensor; 3] = [Sensor::Microphone, Sensor::Camera, Sensor::Location];
+
+    /// The `ConsentStore` key Windows records it under.
+    pub fn consent_key(self) -> &'static str {
+        match self {
+            Sensor::Microphone => "microphone",
+            Sensor::Camera => "webcam",
+            Sensor::Location => "location",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Sensor::Microphone => "Microphone",
+            Sensor::Camera => "Camera",
+            Sensor::Location => "Location",
+        }
+    }
+}
+
+/// One app's record under a sensor's `ConsentStore` key: Windows' own bookkeeping of when it
+/// last started and stopped using the sensor (FILETIME ticks; 0 = never).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsentEntry {
+    /// The subkey name: a package family name (`Microsoft.WindowsCamera_8wekyb3d8bbwe`), or
+    /// for classic apps an executable path with `\` written as `#` (`C:#Tools#rec.exe`).
+    pub key: String,
+    pub last_start: u64,
+    pub last_stop: u64,
+}
+
+impl ConsentEntry {
+    /// Windows sets `LastUsedTimeStart` when use begins and `LastUsedTimeStop` when it ends, so
+    /// the sensor is in use from a start until a stop that comes after it.
+    pub fn in_use(&self) -> bool {
+        self.last_start != 0 && self.last_start > self.last_stop
+    }
+}
+
+/// The app a consent key names, for people: a package's name without its publisher hash, or a
+/// classic app's file name without `.exe`.
+pub fn consent_display_name(key: &str) -> String {
+    if key.contains('#') || key.contains('\\') {
+        let file = key.rsplit(['#', '\\']).next().unwrap_or(key);
+        return file
+            .strip_suffix(".exe")
+            .or_else(|| file.strip_suffix(".EXE"))
+            .unwrap_or(file)
+            .to_string();
+    }
+    let name = key.split('_').next().unwrap_or(key);
+    // `Microsoft.WindowsCamera` → `WindowsCamera`: the publisher prefix says nothing to a user.
+    name.rsplit('.')
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or(name)
+        .to_string()
+}
+
+/// Sensors in use, each with the names of the apps using it (sorted, no duplicates).
+pub fn sensors_in_use(readings: &[(Sensor, Vec<ConsentEntry>)]) -> Vec<(Sensor, Vec<String>)> {
+    let mut out: Vec<(Sensor, Vec<String>)> = Vec::new();
+    for (sensor, entries) in readings {
+        let mut apps: Vec<String> = entries
+            .iter()
+            .filter(|e| e.in_use())
+            .map(|e| consent_display_name(&e.key))
+            .collect();
+        apps.sort();
+        apps.dedup();
+        if !apps.is_empty() {
+            out.push((*sensor, apps));
+        }
+    }
+    out.sort_by_key(|(s, _)| *s);
+    out
+}
+
+/// The dot colour for a sensor, as RGB: the macOS convention (orange for the microphone, green
+/// for the camera) and blue for location.
+pub fn sensor_color(sensor: Sensor) -> (u8, u8, u8) {
+    match sensor {
+        Sensor::Microphone => (255, 159, 10),
+        Sensor::Camera => (48, 209, 88),
+        Sensor::Location => (10, 132, 255),
+    }
+}
+
+/// Tooltip text: `Microphone: Teams, Zoom`.
+pub fn privacy_summary(in_use: &[(Sensor, Vec<String>)]) -> String {
+    in_use
+        .iter()
+        .map(|(s, apps)| format!("{}: {}", s.label(), apps.join(", ")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::*;
+
+    fn entry(key: &str, start: u64, stop: u64) -> ConsentEntry {
+        ConsentEntry {
+            key: key.into(),
+            last_start: start,
+            last_stop: stop,
+        }
+    }
+
+    #[test]
+    fn in_use_means_started_and_not_yet_stopped() {
+        assert!(entry("a", 100, 0).in_use());
+        assert!(entry("a", 200, 100).in_use());
+        assert!(!entry("a", 100, 200).in_use());
+        assert!(!entry("a", 100, 100).in_use());
+        assert!(!entry("a", 0, 0).in_use(), "never used");
+    }
+
+    #[test]
+    fn names_for_people() {
+        assert_eq!(
+            consent_display_name("Microsoft.WindowsCamera_8wekyb3d8bbwe"),
+            "WindowsCamera"
+        );
+        assert_eq!(consent_display_name("MSTeams_8wekyb3d8bbwe"), "MSTeams");
+        assert_eq!(
+            consent_display_name("C:#Program Files#Zoom#bin#Zoom.exe"),
+            "Zoom"
+        );
+        assert_eq!(consent_display_name(r"C:\Tools\rec.exe"), "rec");
+        assert_eq!(consent_display_name("weird"), "weird");
+    }
+
+    #[test]
+    fn only_sensors_in_use_appear_with_sorted_unique_apps() {
+        let readings = vec![
+            (Sensor::Location, vec![entry("Maps_x", 5, 9)]),
+            (
+                Sensor::Microphone,
+                vec![
+                    entry("Zoom_x", 10, 0),
+                    entry("C:#a#Teams.exe", 10, 0),
+                    entry("Zoom_x", 10, 0),
+                ],
+            ),
+            (Sensor::Camera, vec![]),
+        ];
+        let in_use = sensors_in_use(&readings);
+        assert_eq!(
+            in_use,
+            [(
+                Sensor::Microphone,
+                vec!["Teams".to_string(), "Zoom".to_string()]
+            )]
+        );
+        assert_eq!(privacy_summary(&in_use), "Microphone: Teams, Zoom");
+        assert!(sensors_in_use(&[]).is_empty());
+    }
+
+    #[test]
+    fn keys_and_colours_are_distinct() {
+        let keys: Vec<_> = Sensor::ALL.iter().map(|s| s.consent_key()).collect();
+        assert_eq!(keys, ["microphone", "webcam", "location"]);
+        assert_ne!(
+            sensor_color(Sensor::Microphone),
+            sensor_color(Sensor::Camera)
+        );
     }
 }

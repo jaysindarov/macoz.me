@@ -5,7 +5,7 @@
 //! All of them are cheap one-shot reads, called on a slow timer by `lumen-menubar`
 //! (`knowledge.md` #32); event subscriptions can replace the timer later.
 
-use lumen_core::menubar::{Network, Status};
+use lumen_core::menubar::{ConsentEntry, Network, Sensor, Status};
 
 /// How the PC reaches the internet, or `Offline`. `None` only if Windows cannot say.
 pub fn network() -> Option<Network> {
@@ -136,5 +136,42 @@ pub fn read_all() -> Status {
         volume: volume(),
         input_language: input_language(),
         do_not_disturb: do_not_disturb(),
+        privacy: lumen_core::menubar::sensors_in_use(&privacy_readings()),
     }
+}
+
+const CONSENT_STORE: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
+
+/// Every app's `LastUsedTimeStart`/`Stop` under one sensor, packaged apps and the
+/// `NonPackaged` classic ones together. Windows keeps these records itself; they are what its
+/// own privacy indicator reads.
+pub fn consent_entries(sensor: Sensor) -> Vec<ConsentEntry> {
+    use crate::registry::{read_u64, subkey_names, Root};
+    let base = format!(r"{CONSENT_STORE}\{}", sensor.consent_key());
+    let mut entries = Vec::new();
+    let mut collect = |parent: &str| {
+        for name in subkey_names(Root::CurrentUser, parent) {
+            if name == "NonPackaged" {
+                continue;
+            }
+            let key = format!(r"{parent}\{name}");
+            entries.push(ConsentEntry {
+                key: name,
+                last_start: read_u64(Root::CurrentUser, &key, "LastUsedTimeStart").unwrap_or(0),
+                last_stop: read_u64(Root::CurrentUser, &key, "LastUsedTimeStop").unwrap_or(0),
+            });
+        }
+    };
+    collect(&base);
+    collect(&format!(r"{base}\NonPackaged"));
+    entries
+}
+
+/// All sensors' records at once.
+pub fn privacy_readings() -> Vec<(Sensor, Vec<ConsentEntry>)> {
+    Sensor::ALL
+        .iter()
+        .map(|&s| (s, consent_entries(s)))
+        .collect()
 }

@@ -41,6 +41,10 @@ const STATUS_TIMER: usize = 3;
 const STATUS_INTERVAL_MS: u32 = 10_000;
 /// Bluetooth is read every this many status ticks: it is the slowest reader.
 const BLUETOOTH_EVERY: u32 = 3;
+/// Re-reads which apps use the microphone, camera or location. These dots are a privacy
+/// feature, so they should appear within a couple of seconds, not ten.
+const PRIVACY_TIMER: usize = 5;
+const PRIVACY_INTERVAL_MS: u32 = 2_000;
 /// While the popover is open: checks for a click outside it, or Escape.
 const DISMISS_TIMER: usize = 4;
 const DISMISS_INTERVAL_MS: u32 = 60;
@@ -75,6 +79,8 @@ struct Bar {
     status_ticks: u32,
     layout: render::Layout,
     popover: Option<Popover>,
+    /// The privacy tooltip is showing for the dot at this item index.
+    tip_for: Option<ItemKind>,
     calendar_metrics: CalendarMetrics,
     first_weekday: u8,
     use_24h: bool,
@@ -127,6 +133,7 @@ impl Bar {
             status_ticks: 0,
             layout: render::Layout::default(),
             popover: None,
+            tip_for: None,
             calendar_metrics: CalendarMetrics::default(),
             first_weekday: clock_power::first_weekday(),
             use_24h: config
@@ -145,7 +152,9 @@ impl Bar {
     fn compute_geometry(&mut self) {
         self.scale = self.monitor.scale();
         self.bar_height = (self.metrics.height * self.scale).ceil() as u32;
-        let popover = if self.popover.is_some() {
+        let popover = if self.popover.is_none() && self.tip_for.is_some() {
+            (render::TIP_ROOM * self.scale).ceil() as u32
+        } else if self.popover.is_some() {
             ((render::POPOVER_GAP + self.calendar_metrics.height() + render::POPOVER_SHADOW)
                 * self.scale)
                 .ceil() as u32
@@ -197,6 +206,7 @@ impl Bar {
             volume: readers::volume(),
             input_language: readers::input_language(),
             do_not_disturb: readers::do_not_disturb(),
+            privacy: self.status.privacy.clone(),
         };
         if let Some(spec) = &self.fake_status {
             status = status.with_fakes(spec);
@@ -206,6 +216,67 @@ impl Bar {
         }
         self.status = status;
         true
+    }
+
+    /// Re-read who is using the microphone, camera and location.
+    fn refresh_privacy(&mut self) -> bool {
+        let mut privacy = lumen_core::menubar::sensors_in_use(&readers::privacy_readings());
+        if let Some(spec) = &self.fake_status {
+            privacy = Status {
+                privacy,
+                ..Status::default()
+            }
+            .with_fakes(spec)
+            .privacy;
+        }
+        if privacy == self.status.privacy {
+            return false;
+        }
+        self.status.privacy = privacy;
+        if self.status.privacy.is_empty() {
+            self.tip_for = None;
+            self.compute_geometry();
+        }
+        true
+    }
+
+    /// Show or hide the privacy tooltip as the pointer moves over the bar.
+    fn hover(&mut self, x: i32, y: i32) {
+        let over = if y >= 0 && (y as u32) < self.bar_height {
+            self.layout
+                .items
+                .iter()
+                .find(|(k, x0, x1)| {
+                    *k == ItemKind::Privacy && (x as f32) >= *x0 - 4.0 && (x as f32) < *x1 + 4.0
+                })
+                .map(|(k, _, _)| *k)
+        } else if self.tip_for.is_some() && self.popover.is_none() {
+            return; // moving down onto the tooltip keeps it
+        } else {
+            None
+        };
+        if over != self.tip_for && self.popover.is_none() {
+            self.tip_for = over;
+            self.compute_geometry();
+            self.render();
+        }
+    }
+
+    /// The tooltip: left edge and lines, for the dot under the pointer. All sensors in use are
+    /// listed, since the dots are small and close together.
+    fn tip(&self) -> Option<(f32, Vec<String>)> {
+        self.tip_for?;
+        let left = self
+            .layout
+            .items
+            .iter()
+            .find(|(k, _, _)| *k == ItemKind::Privacy)
+            .map(|(_, x0, _)| *x0)?;
+        let lines: Vec<String> = lumen_core::menubar::privacy_summary(&self.status.privacy)
+            .lines()
+            .map(str::to_string)
+            .collect();
+        (!lines.is_empty()).then_some((left, lines))
     }
 
     /// The keyboard layout belongs to the window in front, so it is re-read on focus changes.
@@ -278,6 +349,7 @@ impl Bar {
             today: (today.year, today.month, today.day),
             metrics: &self.calendar_metrics,
         });
+        let tip = self.tip();
         let frame = render::Frame {
             width: self.size.0,
             height: self.size.1,
@@ -288,6 +360,7 @@ impl Bar {
             clock: &self.clock,
             items: &items,
             calendar,
+            tip: tip.as_ref().map(|(left, lines)| (*left, lines.as_slice())),
         };
         let mut pixels = std::mem::take(&mut self.pixels);
         let layout = render::draw(&frame, &mut self.fonts, &mut pixels);
@@ -496,7 +569,9 @@ fn main() -> Result<()> {
     bar.refresh_clock();
     bar.refresh_status();
     bar.refresh_app();
+    bar.refresh_privacy();
     bar.window.set_timer(STATUS_TIMER, STATUS_INTERVAL_MS);
+    bar.window.set_timer(PRIVACY_TIMER, PRIVACY_INTERVAL_MS);
     bar.render(); // places the window; the edge is reserved on the monitor it is on
     bar.reserve_space()?;
     bar.render();
@@ -542,6 +617,18 @@ fn main() -> Result<()> {
                 } => bar.clicked(x, y),
                 // Another window took the pointer, or Alt+Tab: nothing to hold the popover for.
                 SurfaceEvent::Timer(DISMISS_TIMER) => bar.check_dismiss(),
+                SurfaceEvent::Timer(PRIVACY_TIMER) => {
+                    if bar.refresh_privacy() {
+                        bar.render();
+                    }
+                }
+                SurfaceEvent::PointerMove { x, y } => bar.hover(x, y),
+                SurfaceEvent::PointerLeave => {
+                    if bar.tip_for.take().is_some() {
+                        bar.compute_geometry();
+                        bar.render();
+                    }
+                }
                 SurfaceEvent::TaskbarCreated => bar.on_explorer_restart(),
                 SurfaceEvent::AppBarPositionChanged => {
                     if let Err(err) = bar.reserve_space() {

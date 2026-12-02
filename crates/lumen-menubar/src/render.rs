@@ -1,7 +1,7 @@
 //! Drawing the menu bar with `tiny-skia`: a flat translucent strip, text, and the battery.
 
 use lumen_core::menubar::{
-    battery_text, month_grid, month_title, volume_waves, weekday_headings, wifi_arcs,
+    battery_text, month_grid, month_title, sensor_color, volume_waves, weekday_headings, wifi_arcs,
     CalendarMetrics, Item, ItemKind, Metrics, Network,
 };
 use lumen_core::text::{Fonts, TextMask};
@@ -51,6 +51,8 @@ pub struct Frame<'a> {
     pub clock: &'a str,
     pub items: &'a [Item],
     pub calendar: Option<CalendarView<'a>>,
+    /// A tooltip under an item: its left edge (physical px) and its lines.
+    pub tip: Option<(f32, &'a [String])>,
 }
 
 /// Where each item was drawn, for hit-testing clicks.
@@ -118,6 +120,7 @@ fn stroke_path(pm: &mut Pixmap, path: Option<Path>, ink: (u8, u8, u8, u8), width
 /// An icon's size in logical pixels (width, height).
 fn icon_size(item: &Item) -> (f32, f32) {
     match item {
+        Item::Privacy(_) => (9.0, 9.0),
         Item::Bluetooth { .. } => (11.0, 15.0),
         Item::Volume { .. } => (18.0, 13.0),
         Item::DoNotDisturb => (12.0, 12.0),
@@ -581,6 +584,18 @@ pub fn draw(frame: &Frame, fonts: &mut Fonts, out: &mut Vec<u8>) -> Option<Layou
                     blit(&mut pm, t, x + (iw - t.width() as f32) / 2.0, cy);
                 }
             }
+            Item::Privacy(sensor) => {
+                let (r, g, b) = sensor_color(*sensor);
+                if let Some(dot) = PathBuilder::from_circle(x + iw / 2.0, cy, iw / 2.0) {
+                    pm.fill_path(
+                        &dot,
+                        &paint((r, g, b, 255)),
+                        FillRule::Winding,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+            }
             Item::Network(n) => draw_network(&mut pm, x, y, iw, ih, *n, s),
             Item::Bluetooth { on } => draw_bluetooth(&mut pm, x, y, iw, ih, *on, s),
             Item::Volume { level, muted } => draw_volume(&mut pm, x, y, ih, *level, *muted, s),
@@ -591,6 +606,9 @@ pub fn draw(frame: &Frame, fonts: &mut Fonts, out: &mut Vec<u8>) -> Option<Layou
         layout.items.push((item.kind(), x, x + iw));
     }
 
+    if let Some((left, lines)) = frame.tip {
+        draw_tip(&mut pm, fonts, left, bar_h + 4.0 * s, lines, s, size_px);
+    }
     if let Some(cal) = &frame.calendar {
         draw_calendar(&mut pm, fonts, cal, bar_h + POPOVER_GAP * s, s, size_px);
     }
@@ -601,6 +619,64 @@ pub fn draw(frame: &Frame, fonts: &mut Fonts, out: &mut Vec<u8>) -> Option<Layou
         px.swap(0, 2);
     }
     Some(layout)
+}
+
+/// Room a tooltip needs under the bar, in logical pixels: three lines, padding and shadow.
+pub const TIP_ROOM: f32 = 4.0 + 3.0 * 18.0 + 16.0 + POPOVER_SHADOW;
+
+/// A small dark label under the bar, one line of text per entry.
+fn draw_tip(
+    pm: &mut Pixmap,
+    fonts: &mut Fonts,
+    left: f32,
+    top: f32,
+    lines: &[String],
+    s: f32,
+    size_px: f32,
+) {
+    let rendered: Vec<Pixmap> = lines
+        .iter()
+        .take(3)
+        .filter_map(|l| text_pixmap(fonts, l, size_px))
+        .collect();
+    if rendered.is_empty() {
+        return;
+    }
+    let pad = 8.0 * s;
+    let line_h = 18.0 * s;
+    let w = rendered
+        .iter()
+        .map(|t| t.width() as f32)
+        .fold(0.0, f32::max)
+        + 2.0 * pad;
+    let h = rendered.len() as f32 * line_h + 2.0 * pad - 2.0 * s;
+    let x = left.round();
+    if let Some(body) = rounded(x, top, w, h, 7.0 * s) {
+        pm.fill_path(
+            &body,
+            &paint(POPOVER),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+        pm.stroke_path(
+            &body,
+            &paint(BAR_EDGE),
+            &stroke(s.max(1.0)),
+            Transform::identity(),
+            None,
+        );
+    }
+    for (i, t) in rendered.iter().enumerate() {
+        pm.draw_pixmap(
+            (x + pad).round() as i32,
+            (top + pad - s + i as f32 * line_h + (line_h - t.height() as f32) / 2.0).round() as i32,
+            t.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    }
 }
 
 /// The month popover, top-left at (`cal.left`, `top`).
