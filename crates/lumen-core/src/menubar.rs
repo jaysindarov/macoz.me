@@ -452,11 +452,15 @@ pub struct Status {
     pub do_not_disturb: bool,
     /// Sensors in use right now, with the apps using each (see `sensors_in_use`).
     pub privacy: Vec<(Sensor, Vec<String>)>,
+    /// Keys of the mirrored tray icons (`tray_items::TrayIcon::key`), in display order.
+    pub tray: Vec<String>,
 }
 
 /// One item of the bar's right side.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
+    /// Another app's notification-area icon, by its registry key.
+    Tray(String),
     /// A dot while an app uses the microphone, camera or location.
     Privacy(Sensor),
     Bluetooth {
@@ -478,6 +482,7 @@ pub enum Item {
 /// Which item was hit; the same set without the data, for click handling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ItemKind {
+    Tray,
     Privacy,
     Bluetooth,
     Volume,
@@ -494,6 +499,7 @@ pub enum ItemKind {
 impl Item {
     pub fn kind(&self) -> ItemKind {
         match self {
+            Item::Tray(_) => ItemKind::Tray,
             Item::Privacy(_) => ItemKind::Privacy,
             Item::Bluetooth { .. } => ItemKind::Bluetooth,
             Item::Volume { .. } => ItemKind::Volume,
@@ -513,11 +519,8 @@ impl Item {
 /// cannot have (no battery, no Bluetooth radio, one keyboard layout) are left out, and Do Not
 /// Disturb shows only while it is on.
 pub fn visible_items(s: &Status) -> Vec<Item> {
-    let mut items: Vec<Item> = s
-        .privacy
-        .iter()
-        .map(|(sensor, _)| Item::Privacy(*sensor))
-        .collect();
+    let mut items: Vec<Item> = s.tray.iter().map(|k| Item::Tray(k.clone())).collect();
+    items.extend(s.privacy.iter().map(|(sensor, _)| Item::Privacy(*sensor)));
     if let Some(on) = s.bluetooth {
         items.push(Item::Bluetooth { on });
     }
@@ -575,7 +578,8 @@ pub fn settings_uri(kind: ItemKind) -> Option<&'static str> {
         ItemKind::Battery => Some("ms-settings:batterysaver"),
         ItemKind::Input => Some("ms-settings:typing"),
         ItemKind::DoNotDisturb => Some("ms-settings:notifications"),
-        ItemKind::Privacy
+        ItemKind::Tray
+        | ItemKind::Privacy
         | ItemKind::Spotlight
         | ItemKind::ControlCenter
         | ItemKind::Clock
@@ -620,6 +624,7 @@ mod status_tests {
             input_language: Some("EN".into()),
             do_not_disturb: true,
             privacy: Vec::new(),
+            tray: Vec::new(),
         });
         let kinds: Vec<_> = items.iter().map(Item::kind).collect();
         assert_eq!(
@@ -659,6 +664,21 @@ mod status_tests {
         let faked = Status::default().with_fakes("mic:Zoom|Teams,camera:Teams");
         assert_eq!(faked.privacy.len(), 2);
         assert_eq!(faked.privacy[0].1, ["Zoom", "Teams"]);
+    }
+
+    #[test]
+    fn mirrored_tray_icons_lead_the_row() {
+        let s = Status {
+            tray: vec!["a".into(), "b".into()],
+            network: Some(Network::Wired),
+            ..Status::default()
+        };
+        let kinds: Vec<_> = visible_items(&s).iter().map(Item::kind).collect();
+        assert_eq!(
+            &kinds[..3],
+            [ItemKind::Tray, ItemKind::Tray, ItemKind::Network]
+        );
+        assert_eq!(settings_uri(ItemKind::Tray), None);
     }
 
     #[test]

@@ -410,3 +410,32 @@ the format Windows uses (`scripts` in the session: `New-ItemProperty ... LastUse
 Not yet: a real camera or microphone (Windows writing the records itself), location, and the
 dots on a second monitor.
 
+---
+
+# Menu bar: tray mirroring (Phase 2, 2026-12-02)
+
+Same VM (24H2). The only third-party tray app that runs in it is OneDrive.
+
+| Check | Result | Evidence |
+|---|---|---|
+| OneDrive's icon appears in the bar from its registry snapshot | **pass** | |
+| Left click on it opens OneDrive's real flyout | **pass** | [screenshot](phase2/05-menubar-tray-mirror-click.png); log `outcome=Done` |
+| Right click opens OneDrive's real context menu | **pass** (after fix 25) | [screenshot](phase2/06-menubar-tray-mirror-rightclick.png) |
+| Windows' own icons and Lumen's own icon are not mirrored | **pass** | host tests on the VM's real keys |
+| Explorer killed, then the icon clicked | **pass** | `outcome=NotFound`; calendar still opens, all three processes alive |
+| Explorer restarted | **pass** | icon back, bar and dock recovered |
+| `menubar.tray_mirror = false` | **pass** | no icon |
+| Hidden-icons flyout path (an icon in the overflow) | **not tested** | no third-party overflow icon in the VM |
+| Idle, release, all surfaces | **watch** | 0.53 % and 0.36 % in two runs (0.93 % before fix 26) |
+| Filtering, naming, name matching, ordering, real PNG signature | **pass** | host tests (150) |
+
+## Bugs found and fixed
+
+25. **Right-click sent the Menu key to whichever window was in front** (a console), not to the
+    tray. The taskbar is now made the foreground window first.
+26. **Listing running programs with their full paths tripled the menu bar's idle cost**
+    (0.16 % → 0.52 %). It now compares file names from the process snapshot.
+
+Not yet: Windows 11 21H2, icons that change at run time, an icon in the overflow, another
+third-party tray app, a second monitor.
+

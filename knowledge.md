@@ -393,6 +393,7 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 | 31 | 2026-12-02 | The running dock re-reads `config.toml` once a second (a file-time check, nothing else) and **never** moves or rewrites it on a parse error; `load_or_create` (which does) is for start-up only. Auto-hide reveals the dock when the Windows taskbar slides up. Left/right dock placement is deferred | a person editing the file mid-typo must not lose it; the Windows taskbar sits on the screen rows an auto-hide dock would watch for the pointer, so its own reveal is the reliable signal. A vertical dock is a layout and renderer change that menus, drag and labels all depend on, and no later phase needs it |
 | 32 | 2026-12-02 | The menu bar is its own process (`lumen-menubar`), started and supervised by the shell like the dock (one generic `Supervisor`), a top-edge appbar drawn with the same software renderer and system fonts. It wakes for the clock once a minute (a timer aimed at the minute change), for the battery every 30 s, and for shell-hook events | same reasons as #3/#24/#25; a timer aimed at the next minute is the cheapest correct clock, and nothing in the bar needs to run faster |
 | 33 | 2026-12-02 | Menu bar popovers are drawn inside the bar's own layered window (the window grows downward while one is open) and light-dismissed by a 60 ms timer that runs only while it is open; status items open `ms-settings:` pages until Phase 3's Control Center exists | a separate popover window needs focus handling a never-foreground surface cannot have; pointer capture does not work for such a surface (§18); a timer that exists only while a popover is open respects the no-polling-at-rest budget |
+| 34 | 2026-12-02 | Tray mirroring takes the icon list from `HKCU\Control Panel\NotifyIconSettings` plus the process list, and uses UI Automation only to click; it never enumerates Explorer's tray to build the list, and it runs on a worker thread | the registry already has each icon's PNG, executable and tooltip, so no pixel scraping and no UI Automation on the hot path; opening the hidden-icons flyout just to list it would flash UI every refresh; a hung Explorer must not hang the bar |
 
 ---
 
@@ -888,4 +889,24 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
   the effect of any one timer).
 - A window that grows to hold a tooltip keeps working because its extra pixels are fully
   transparent (clicks pass through), and `PointerLeave` is relative to the window, not to the bar.
+
+**Tray mirroring on Windows 11 24H2 (2026-12-02)**
+- Explorer's XAML tray is visible to UI Automation under `Shell_TrayWnd`: other apps' icons are
+  buttons with `AutomationId = NotifyItemIcon` and the tooltip as `Name` (`OneDrive\nNot signed in`);
+  Windows' own (network, volume, clock) are `SystemTrayIcon`. Icons in the overflow are not in
+  that tree: the `Show Hidden Icons` button (Invoke) opens a `TopLevelWindowForOverflowXamlIsland`
+  window holding them.
+- UI Automation gives no icon image and no executable. `NotifyIconSettings` (22H2+) does: per
+  icon `ExecutablePath`, `InitialTooltip`, `UID` and `IconSnapshot` (a PNG). It is never cleaned
+  up, so an old build or a quit app leaves a key: filter by "a process with that file name is
+  running". Windows' own keys use `{KnownFolderGuid}\file.exe` paths.
+- A tray button answers `InvokePattern.Invoke` as a left click. There is no right-click pattern:
+  focus the button (`SetFocus`) after making the taskbar the foreground window (keys go to the
+  foreground window; a console in front received the first attempt), then send the Menu key
+  (`VK_APPS`). The app's context menu appears; OneDrive also opened its flyout as a side effect.
+- Cost: asking each running process for its path (`OpenProcess` + `QueryFullProcessImageName`,
+  ~100 processes every 10 s) raised the menu bar from 0.16 % to 0.52 % of a core. The process
+  snapshot already carries file names; comparing by file name costs nothing measurable.
+- Not handled: an icon whose app changes it at run time (the snapshot is Windows' last saved
+  copy); two apps with the same file name; Windows' own icons are deliberately left out.
 

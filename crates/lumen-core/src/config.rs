@@ -23,6 +23,9 @@ pub struct MenuBar {
     pub enabled: bool,
     /// Clock style. `None` follows Windows' own setting.
     pub clock_24h: Option<bool>,
+    /// Show other apps' notification-area icons in the bar. It follows Explorer's internals and
+    /// can break on a Windows update; off leaves the bar as it was.
+    pub tray_mirror: bool,
 }
 
 impl Default for MenuBar {
@@ -30,6 +33,7 @@ impl Default for MenuBar {
         Self {
             enabled: true,
             clock_24h: None,
+            tray_mirror: true,
         }
     }
 }

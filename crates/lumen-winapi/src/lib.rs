@@ -25,6 +25,7 @@ pub mod status;
 pub mod taskbar;
 pub mod taskbar_watch;
 pub mod tray;
+pub mod tray_mirror;
 pub mod wide;
 pub mod window_list;
 

@@ -137,6 +137,7 @@ pub fn read_all() -> Status {
         input_language: input_language(),
         do_not_disturb: do_not_disturb(),
         privacy: lumen_core::menubar::sensors_in_use(&privacy_readings()),
+        tray: Vec::new(),
     }
 }
 

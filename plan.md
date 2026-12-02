@@ -179,13 +179,22 @@ not per-app menus (`knowledge.md` §7.1, §15.1).
       while an app uses the sensor, read from Windows' own `ConsentStore` records every 2 s;
       hover a dot for the app names (`docs/phase2/04-menubar-privacy-dots.png`). Tested by
       writing real consent records in the VM, since it has no camera or microphone
-- [ ] **Third-party status items — mirror mode** (the hard one, `knowledge.md` §15.1.1):
-      - [ ] **Primary: 22621+ XAML tray** via UI Automation + `NotifyIconOverflowWindow`
-            *(the common case — build this one first)*
-      - [ ] Fallback: 21H2 classic `ToolbarWindow32` + `TB_GETBUTTON` + cross-process read
-      - [ ] Icon extraction fallback: `PrintWindow` crop of the tray rect
-      - [ ] Click / right-click proxying to the owning window
-      - [ ] Feature flag + clean "status items unavailable on this build" degradation
+- [~] **Third-party status items — mirror mode** (built for the Windows 11 XAML tray; the
+      21H2 classic-toolbar path is not built):
+      - [x] **Icons, names and the running check** from `HKCU\Control Panel\NotifyIconSettings`
+            (Windows keeps a PNG snapshot, the executable and the tooltip per icon), kept to
+            programs that are running; Windows' own and Lumen's icons are left out
+            (`docs/phase2/05-…`)
+      - [x] **Left click** → UI Automation `Invoke` on the real tray button (opens the app's own
+            flyout); an icon in the hidden-icons flyout is reached by opening that first
+      - [x] **Right click** → the real button is focused and sent the Menu key: its own context
+            menu appears (`docs/phase2/06-…`)
+      - [x] Fails safe: the work runs on a worker thread, Explorer being dead gave "not found"
+            and the bar stayed responsive; `menubar.tray_mirror = false` turns it off
+      - [ ] 21H2 (build 22000) path: classic `ToolbarWindow32` — not built, no 21H2 machine yet
+      - [ ] Live icon changes (a tray icon that animates or changes); the snapshot is taken
+            when Windows last saved it
+      - [ ] Order as in the tray, a way to hide an icon, Windows' own icons (Security, update)
 - [~] **App name done** (the app in front, named as the dock names it); the Lumen commands
       menu behind it to do
 - [~] Shared popover framework: **v1 inside the bar's own window** (light-dismiss on an outside

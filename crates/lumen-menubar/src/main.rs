@@ -31,7 +31,9 @@ use lumen_winapi::clock_power;
 use lumen_winapi::layered::{self, Button, LayeredWindow, SurfaceEvent};
 use lumen_winapi::monitor::{self, Monitor};
 use lumen_winapi::status as readers;
+use lumen_winapi::tray_mirror::{self, ClickButton};
 use lumen_winapi::{dpi, pointer, taskbar, tray, window_list};
+use std::collections::HashMap;
 use tracing::{debug, info, warn};
 
 /// Fires at the next minute boundary (re-armed each time).
@@ -81,6 +83,10 @@ struct Bar {
     popover: Option<Popover>,
     /// The privacy tooltip is showing for the dot at this item index.
     tip_for: Option<ItemKind>,
+    /// Mirror other apps' tray icons (config `menubar.tray_mirror`).
+    tray_mirror: bool,
+    tray_icons: Vec<lumen_core::tray_items::TrayIcon>,
+    tray_pixmaps: HashMap<String, tiny_skia::Pixmap>,
     calendar_metrics: CalendarMetrics,
     first_weekday: u8,
     use_24h: bool,
@@ -134,6 +140,9 @@ impl Bar {
             layout: render::Layout::default(),
             popover: None,
             tip_for: None,
+            tray_mirror: config.menubar.tray_mirror,
+            tray_icons: Vec::new(),
+            tray_pixmaps: HashMap::new(),
             calendar_metrics: CalendarMetrics::default(),
             first_weekday: clock_power::first_weekday(),
             use_24h: config
@@ -207,6 +216,7 @@ impl Bar {
             input_language: readers::input_language(),
             do_not_disturb: readers::do_not_disturb(),
             privacy: self.status.privacy.clone(),
+            tray: self.status.tray.clone(),
         };
         if let Some(spec) = &self.fake_status {
             status = status.with_fakes(spec);
@@ -215,6 +225,48 @@ impl Bar {
             return false;
         }
         self.status = status;
+        true
+    }
+
+    /// Re-read which other apps have notification-area icons. The icons are decoded once per
+    /// registry key. Returns true if the set changed.
+    fn refresh_tray(&mut self) -> bool {
+        if !self.tray_mirror {
+            return false;
+        }
+        let icons = tray_mirror::current_icons(&["lumen-shell", "lumen-dock", "lumen-menubar"]);
+        if icons == self.tray_icons {
+            return false;
+        }
+        for icon in &icons {
+            if !self.tray_pixmaps.contains_key(&icon.key) {
+                if let Ok(pixmap) = tiny_skia::Pixmap::decode_png(&icon.icon_png) {
+                    self.tray_pixmaps.insert(icon.key.clone(), pixmap);
+                } else {
+                    debug!(name = %icon.name, "tray icon has no usable image; using a placeholder");
+                }
+            }
+        }
+        self.status.tray = icons.iter().map(|i| i.key.clone()).collect();
+        self.tray_icons = icons;
+        true
+    }
+
+    /// A click on a mirrored icon goes to the real one. The worker thread does the waiting.
+    fn tray_click(&mut self, x: f32, button: ClickButton) -> bool {
+        let slack = self.metrics.item_gap * self.scale / 2.0;
+        let key = self
+            .layout
+            .tray
+            .iter()
+            .find(|(_, x0, x1)| x >= x0 - slack && x < x1 + slack)
+            .map(|(k, _, _)| k.clone());
+        let Some(icon) = key.and_then(|k| self.tray_icons.iter().find(|i| i.key == k).cloned())
+        else {
+            return false;
+        };
+        info!(name = %icon.name, ?button, "proxying a click to a tray icon");
+        tray_mirror::proxy_click_detached(icon, button);
         true
     }
 
@@ -361,6 +413,7 @@ impl Bar {
             items: &items,
             calendar,
             tip: tip.as_ref().map(|(left, lines)| (*left, lines.as_slice())),
+            tray_icons: &self.tray_pixmaps,
         };
         let mut pixels = std::mem::take(&mut self.pixels);
         let layout = render::draw(&frame, &mut self.fonts, &mut pixels);
@@ -447,6 +500,10 @@ impl Bar {
             return;
         }
 
+        if self.tray_click(xf, ClickButton::Left) {
+            self.close_popover();
+            return;
+        }
         let slack = self.metrics.item_gap * s / 2.0;
         let kind = self
             .layout
@@ -570,6 +627,7 @@ fn main() -> Result<()> {
     bar.refresh_status();
     bar.refresh_app();
     bar.refresh_privacy();
+    bar.refresh_tray();
     bar.window.set_timer(STATUS_TIMER, STATUS_INTERVAL_MS);
     bar.window.set_timer(PRIVACY_TIMER, PRIVACY_INTERVAL_MS);
     bar.render(); // places the window; the edge is reserved on the monitor it is on
@@ -591,7 +649,9 @@ fn main() -> Result<()> {
                     }
                 }
                 SurfaceEvent::Timer(STATUS_TIMER) => {
-                    if bar.refresh_status() {
+                    let status = bar.refresh_status();
+                    let tray = bar.refresh_tray();
+                    if status || tray {
                         bar.render();
                     }
                 }
@@ -615,6 +675,15 @@ fn main() -> Result<()> {
                     y,
                     button: Button::Left,
                 } => bar.clicked(x, y),
+                SurfaceEvent::Click {
+                    x,
+                    y,
+                    button: Button::Right,
+                } => {
+                    if y >= 0 && (y as u32) < bar.bar_height {
+                        bar.tray_click(x as f32, ClickButton::Right);
+                    }
+                }
                 // Another window took the pointer, or Alt+Tab: nothing to hold the popover for.
                 SurfaceEvent::Timer(DISMISS_TIMER) => bar.check_dismiss(),
                 SurfaceEvent::Timer(PRIVACY_TIMER) => {

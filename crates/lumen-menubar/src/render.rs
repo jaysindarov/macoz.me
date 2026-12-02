@@ -53,6 +53,8 @@ pub struct Frame<'a> {
     pub calendar: Option<CalendarView<'a>>,
     /// A tooltip under an item: its left edge (physical px) and its lines.
     pub tip: Option<(f32, &'a [String])>,
+    /// Decoded icons of the mirrored tray items, by key. A missing one gets a placeholder.
+    pub tray_icons: &'a std::collections::HashMap<String, Pixmap>,
 }
 
 /// Where each item was drawn, for hit-testing clicks.
@@ -62,6 +64,8 @@ pub struct Layout {
     pub items: Vec<(ItemKind, f32, f32)>,
     /// The app name's extent.
     pub app_name: Option<(f32, f32)>,
+    /// `(registry key, left, right)` of each mirrored tray icon.
+    pub tray: Vec<(String, f32, f32)>,
 }
 
 /// Gap between the bar and a popover under it, in logical pixels.
@@ -120,6 +124,7 @@ fn stroke_path(pm: &mut Pixmap, path: Option<Path>, ink: (u8, u8, u8, u8), width
 /// An icon's size in logical pixels (width, height).
 fn icon_size(item: &Item) -> (f32, f32) {
     match item {
+        Item::Tray(_) => (16.0, 16.0),
         Item::Privacy(_) => (9.0, 9.0),
         Item::Bluetooth { .. } => (11.0, 15.0),
         Item::Volume { .. } => (18.0, 13.0),
@@ -583,6 +588,38 @@ pub fn draw(frame: &Frame, fonts: &mut Fonts, out: &mut Vec<u8>) -> Option<Layou
                 if let Some(t) = &l.text {
                     blit(&mut pm, t, x + (iw - t.width() as f32) / 2.0, cy);
                 }
+            }
+            Item::Tray(key) => {
+                match frame.tray_icons.get(key) {
+                    Some(icon) => {
+                        let sx = iw / icon.width() as f32;
+                        let sy = ih / icon.height() as f32;
+                        let quality = PixmapPaint {
+                            quality: tiny_skia::FilterQuality::Bicubic,
+                            ..PixmapPaint::default()
+                        };
+                        pm.draw_pixmap(
+                            0,
+                            0,
+                            icon.as_ref(),
+                            &quality,
+                            Transform::from_row(sx, 0.0, 0.0, sy, x, y),
+                            None,
+                        );
+                    }
+                    None => {
+                        if let Some(sq) = rounded(x, y, iw, ih, 4.0 * s) {
+                            pm.fill_path(
+                                &sq,
+                                &paint(INK_DIM),
+                                FillRule::Winding,
+                                Transform::identity(),
+                                None,
+                            );
+                        }
+                    }
+                }
+                layout.tray.push((key.clone(), x, x + iw));
             }
             Item::Privacy(sensor) => {
                 let (r, g, b) = sensor_color(*sensor);
