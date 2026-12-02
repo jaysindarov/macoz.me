@@ -1,9 +1,13 @@
 //! Drawing the menu bar with `tiny-skia`: a flat translucent strip, text, and the battery.
 
-use lumen_core::menubar::Metrics;
+use lumen_core::menubar::{
+    battery_text, month_grid, month_title, volume_waves, weekday_headings, wifi_arcs,
+    CalendarMetrics, Item, ItemKind, Metrics, Network,
+};
 use lumen_core::text::{Fonts, TextMask};
 use tiny_skia::{
-    Color, FillRule, IntSize, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform,
+    BlendMode, Color, FillRule, IntSize, LineCap, Paint, Path, PathBuilder, Pixmap, PixmapPaint,
+    Rect, Stroke, Transform,
 };
 
 const BAR: (u8, u8, u8, u8) = (22, 22, 26, 190);
@@ -11,6 +15,8 @@ const BAR_EDGE: (u8, u8, u8, u8) = (255, 255, 255, 36);
 const INK: (u8, u8, u8, u8) = (255, 255, 255, 255);
 const INK_DIM: (u8, u8, u8, u8) = (255, 255, 255, 150);
 const BOLT: (u8, u8, u8, u8) = (22, 22, 26, 255);
+const ACCENT: (u8, u8, u8, u8) = (10, 132, 255, 255);
+const POPOVER: (u8, u8, u8, u8) = (30, 30, 34, 240);
 const LOW: (u8, u8, u8, u8) = (255, 69, 58, 255);
 
 fn paint(c: (u8, u8, u8, u8)) -> Paint<'static> {
@@ -20,16 +26,323 @@ fn paint(c: (u8, u8, u8, u8)) -> Paint<'static> {
     p
 }
 
+/// The calendar popover to draw under the bar.
+pub struct CalendarView<'a> {
+    /// Left edge, physical pixels.
+    pub left: f32,
+    pub year: u16,
+    pub month: u8,
+    /// 0 = Sunday, 1 = Monday.
+    pub first_weekday: u8,
+    /// Today as (year, month, day), highlighted when that month is showing.
+    pub today: (u16, u8, u8),
+    pub metrics: &'a CalendarMetrics,
+}
+
 /// What one frame shows.
 pub struct Frame<'a> {
+    /// The window: the bar, plus room below it while a popover is open.
     pub width: u32,
     pub height: u32,
+    pub bar_height: u32,
     pub scale: f32,
     pub metrics: &'a Metrics,
     pub app_name: &'a str,
     pub clock: &'a str,
-    /// `(percent text, level 0–100, charging)`.
-    pub battery: Option<(Option<String>, Option<u8>, bool)>,
+    pub items: &'a [Item],
+    pub calendar: Option<CalendarView<'a>>,
+}
+
+/// Where each item was drawn, for hit-testing clicks.
+#[derive(Default)]
+pub struct Layout {
+    /// `(kind, left, right)` in physical pixels along the bar.
+    pub items: Vec<(ItemKind, f32, f32)>,
+    /// The app name's extent.
+    pub app_name: Option<(f32, f32)>,
+}
+
+/// Gap between the bar and a popover under it, in logical pixels.
+pub const POPOVER_GAP: f32 = 6.0;
+/// Room for the popover's shadow below and beside it, in logical pixels.
+pub const POPOVER_SHADOW: f32 = 14.0;
+
+fn stroke(width: f32) -> Stroke {
+    Stroke {
+        width,
+        line_cap: LineCap::Round,
+        ..Stroke::default()
+    }
+}
+
+/// A polyline arc of the circle at (`cx`, `cy`): angles in degrees, 0 = right, 90 = up.
+fn arc(cx: f32, cy: f32, r: f32, from: f32, to: f32) -> Option<Path> {
+    let steps = 18;
+    let mut pb = PathBuilder::new();
+    for i in 0..=steps {
+        let a = (from + (to - from) * i as f32 / steps as f32).to_radians();
+        let (x, y) = (cx + r * a.cos(), cy - r * a.sin());
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+    pb.finish()
+}
+
+fn polyline(points: &[(f32, f32)]) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    for (i, &(x, y)) in points.iter().enumerate() {
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+    pb.finish()
+}
+
+fn stroke_path(pm: &mut Pixmap, path: Option<Path>, ink: (u8, u8, u8, u8), width: f32) {
+    if let Some(path) = path {
+        pm.stroke_path(
+            &path,
+            &paint(ink),
+            &stroke(width),
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
+/// An icon's size in logical pixels (width, height).
+fn icon_size(item: &Item) -> (f32, f32) {
+    match item {
+        Item::Bluetooth { .. } => (11.0, 15.0),
+        Item::Volume { .. } => (18.0, 13.0),
+        Item::DoNotDisturb => (12.0, 12.0),
+        Item::Network(_) => (18.0, 13.0),
+        Item::Spotlight => (15.0, 15.0),
+        Item::ControlCenter => (16.0, 14.0),
+        // Sized from their text.
+        Item::Input(_) | Item::Battery(_) | Item::Clock => (0.0, 0.0),
+    }
+}
+
+fn draw_network(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, n: Network, s: f32) {
+    let line = 1.5 * s;
+    match n {
+        Network::Wired => {
+            // A small monitor: it is not Wi-Fi, and says "connected".
+            if let Some(body) = rounded(x + 2.0 * s, y + 1.0 * s, w - 4.0 * s, h - 5.0 * s, 1.5 * s)
+            {
+                pm.stroke_path(
+                    &body,
+                    &paint(INK),
+                    &stroke(1.3 * s),
+                    Transform::identity(),
+                    None,
+                );
+            }
+            stroke_path(
+                pm,
+                polyline(&[
+                    (x + w / 2.0, y + h - 4.0 * s),
+                    (x + w / 2.0, y + h - 1.0 * s),
+                ]),
+                INK,
+                1.3 * s,
+            );
+            stroke_path(
+                pm,
+                polyline(&[
+                    (x + 5.0 * s, y + h - 1.0 * s),
+                    (x + w - 5.0 * s, y + h - 1.0 * s),
+                ]),
+                INK,
+                1.3 * s,
+            );
+        }
+        Network::Offline | Network::Wifi { .. } => {
+            let lit = match n {
+                Network::Wifi { bars } => wifi_arcs(bars),
+                _ => 0,
+            };
+            let (cx, cy) = (x + w / 2.0, y + h - 1.5 * s);
+            if let Some(dot) = PathBuilder::from_circle(cx, cy, 1.5 * s) {
+                let ink = if matches!(n, Network::Offline) {
+                    INK_DIM
+                } else {
+                    INK
+                };
+                pm.fill_path(
+                    &dot,
+                    &paint(ink),
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+            }
+            for (i, r) in [4.5_f32, 8.0, 11.5].iter().enumerate() {
+                let ink = if (i as u8) < lit { INK } else { INK_DIM };
+                stroke_path(pm, arc(cx, cy, r * s, 42.0, 138.0), ink, line);
+            }
+            if matches!(n, Network::Offline) {
+                stroke_path(
+                    pm,
+                    polyline(&[(x + 2.0 * s, y + h), (x + w - 2.0 * s, y)]),
+                    INK,
+                    line,
+                );
+            }
+        }
+    }
+}
+
+fn draw_bluetooth(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, on: bool, s: f32) {
+    let p = |px: f32, py: f32| (x + px * w, y + py * h);
+    let rune = polyline(&[
+        p(0.12, 0.3),
+        p(0.88, 0.72),
+        p(0.5, 0.97),
+        p(0.5, 0.03),
+        p(0.88, 0.28),
+        p(0.12, 0.7),
+    ]);
+    stroke_path(pm, rune, if on { INK } else { INK_DIM }, 1.4 * s);
+}
+
+fn draw_volume(pm: &mut Pixmap, x: f32, y: f32, h: f32, level: u8, muted: bool, s: f32) {
+    let cy = y + h / 2.0;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x, cy - 2.6 * s);
+    pb.line_to(x + 3.2 * s, cy - 2.6 * s);
+    pb.line_to(x + 6.8 * s, y + 0.6 * s);
+    pb.line_to(x + 6.8 * s, y + h - 0.6 * s);
+    pb.line_to(x + 3.2 * s, cy + 2.6 * s);
+    pb.line_to(x, cy + 2.6 * s);
+    pb.close();
+    if let Some(speaker) = pb.finish() {
+        pm.fill_path(
+            &speaker,
+            &paint(INK),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+    if muted {
+        let o = x + 10.0 * s;
+        stroke_path(
+            pm,
+            polyline(&[(o, cy - 3.0 * s), (o + 6.0 * s, cy + 3.0 * s)]),
+            INK,
+            1.4 * s,
+        );
+        stroke_path(
+            pm,
+            polyline(&[(o, cy + 3.0 * s), (o + 6.0 * s, cy - 3.0 * s)]),
+            INK,
+            1.4 * s,
+        );
+    } else {
+        for (i, r) in [3.0_f32, 5.5, 8.0].iter().enumerate() {
+            if (i as u8) < volume_waves(level, false) {
+                stroke_path(pm, arc(x + 6.8 * s, cy, r * s, -42.0, 42.0), INK, 1.3 * s);
+            }
+        }
+    }
+}
+
+fn draw_moon(pm: &mut Pixmap, x: f32, y: f32, size: f32, s: f32) {
+    // A crescent: a disc with a smaller disc cut out of it, built on a scratch layer.
+    let px = size.ceil() as u32;
+    let Some(mut layer) = Pixmap::new(px, px) else {
+        return;
+    };
+    let r = size / 2.0 - 0.5 * s;
+    if let Some(disc) = PathBuilder::from_circle(size / 2.0, size / 2.0, r) {
+        layer.fill_path(
+            &disc,
+            &paint(INK),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+    if let Some(cut) =
+        PathBuilder::from_circle(size / 2.0 + 0.32 * size, size / 2.0 - 0.26 * size, r * 0.86)
+    {
+        let mut clear = paint(INK);
+        clear.blend_mode = BlendMode::Clear;
+        layer.fill_path(&cut, &clear, FillRule::Winding, Transform::identity(), None);
+    }
+    pm.draw_pixmap(
+        x.round() as i32,
+        y.round() as i32,
+        layer.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+}
+
+fn draw_spotlight(pm: &mut Pixmap, x: f32, y: f32, size: f32, s: f32) {
+    let r = size * 0.32;
+    if let Some(lens) = PathBuilder::from_circle(x + r + 0.8 * s, y + r + 0.8 * s, r) {
+        pm.stroke_path(
+            &lens,
+            &paint(INK),
+            &stroke(1.5 * s),
+            Transform::identity(),
+            None,
+        );
+    }
+    let from = x + r * 1.0 + 0.8 * s + r * 0.72;
+    stroke_path(
+        pm,
+        polyline(&[
+            (from, from - x + y),
+            (x + size - 0.8 * s, y + size - 0.8 * s),
+        ]),
+        INK,
+        1.8 * s,
+    );
+}
+
+fn draw_control_center(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, s: f32) {
+    let pill_h = 6.0 * s;
+    for (row, knob_right) in [(0.0_f32, true), (h - pill_h, false)] {
+        if let Some(pill) = rounded(
+            x + 0.6 * s,
+            y + row + 0.6 * s,
+            w - 1.2 * s,
+            pill_h - 1.2 * s,
+            pill_h / 2.0,
+        ) {
+            pm.stroke_path(
+                &pill,
+                &paint(INK),
+                &stroke(1.2 * s),
+                Transform::identity(),
+                None,
+            );
+        }
+        let kx = if knob_right {
+            x + w - 3.6 * s
+        } else {
+            x + 3.6 * s
+        };
+        if let Some(knob) = PathBuilder::from_circle(kx, y + row + pill_h / 2.0, 1.7 * s) {
+            pm.fill_path(
+                &knob,
+                &paint(INK),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
 }
 
 /// Rendered text, white, premultiplied: coverage becomes alpha.
@@ -144,85 +457,142 @@ fn draw_battery(pm: &mut Pixmap, g: &BatteryGlyph) {
     }
 }
 
-/// Draw a frame; returns **premultiplied BGRA** for the layered window.
-pub fn draw(frame: &Frame, fonts: &mut Fonts, out: &mut Vec<u8>) -> Option<()> {
+/// Draw a frame; returns **premultiplied BGRA** for the layered window and where items went.
+pub fn draw(frame: &Frame, fonts: &mut Fonts, out: &mut Vec<u8>) -> Option<Layout> {
     let mut pm = Pixmap::new(frame.width, frame.height)?;
     let s = frame.scale;
     let m = frame.metrics;
-    let (w, h) = (frame.width as f32, frame.height as f32);
+    let bar_w = frame.width as f32;
+    let bar_h = frame.bar_height as f32;
+    let mut layout = Layout::default();
 
-    if let Some(bar) = Rect::from_xywh(0.0, 0.0, w, h) {
+    if let Some(bar) = Rect::from_xywh(0.0, 0.0, bar_w, bar_h) {
         pm.fill_rect(bar, &paint(BAR), Transform::identity(), None);
     }
-    if let Some(edge) = Rect::from_xywh(0.0, h - s.max(1.0), w, s.max(1.0)) {
+    if let Some(edge) = Rect::from_xywh(0.0, bar_h - s.max(1.0), bar_w, s.max(1.0)) {
         pm.fill_rect(edge, &paint(BAR_EDGE), Transform::identity(), None);
     }
 
     let size_px = m.font_size * s;
-    let center_y = |th: f32| ((h - th) / 2.0).round();
-    let blit = |pm: &mut Pixmap, text: &Pixmap, x: f32| {
+    let blit = |pm: &mut Pixmap, text: &Pixmap, x: f32, cy: f32| {
         pm.draw_pixmap(
             x.round() as i32,
-            center_y(text.height() as f32) as i32,
+            (cy - text.height() as f32 / 2.0).round() as i32,
             text.as_ref(),
             &PixmapPaint::default(),
             Transform::identity(),
             None,
         );
     };
+    let cy = bar_h / 2.0;
 
     // Left: the app in front.
     if let Some(name) = text_pixmap(fonts, frame.app_name, size_px) {
-        blit(&mut pm, &name, m.padding_x * s);
+        let x = m.padding_x * s;
+        blit(&mut pm, &name, x, cy);
+        layout.app_name = Some((x, x + name.width() as f32));
     }
 
-    // Right: battery (when there is one), then the clock, packed against the edge.
-    let clock = text_pixmap(fonts, frame.clock, size_px);
-    let battery_text = frame
-        .battery
-        .as_ref()
-        .and_then(|(t, _, _)| t.as_deref())
-        .and_then(|t| text_pixmap(fonts, t, size_px));
-    let icon_w = m.battery_width * s;
-    let gap_inner = 5.0 * s;
-    let mut widths = Vec::new();
-    if frame.battery.is_some() {
-        widths.push(
-            battery_text
-                .as_ref()
-                .map_or(0.0, |t| t.width() as f32 + gap_inner)
-                + icon_w,
-        );
+    // Right: the items, packed against the edge.
+    struct Laid {
+        item: usize,
+        text: Option<Pixmap>,
+        width: f32,
     }
-    widths.push(clock.as_ref().map_or(0.0, |t| t.width() as f32));
+    let gap_inner = 5.0 * s;
+    let mut laid: Vec<Laid> = Vec::new();
+    for (i, item) in frame.items.iter().enumerate() {
+        let (text, width) = match item {
+            Item::Clock => {
+                let t = text_pixmap(fonts, frame.clock, size_px);
+                let w = t.as_ref().map_or(0.0, |t| t.width() as f32);
+                (t, w)
+            }
+            Item::Battery(b) => {
+                let t = battery_text(b).and_then(|t| text_pixmap(fonts, &t, size_px));
+                let w =
+                    t.as_ref().map_or(0.0, |t| t.width() as f32 + gap_inner) + m.battery_width * s;
+                (t, w)
+            }
+            Item::Input(code) => {
+                let t = text_pixmap(fonts, code, size_px * 0.85);
+                let w = t.as_ref().map_or(0.0, |t| t.width() as f32) + 9.0 * s;
+                (t, w)
+            }
+            other => (None, icon_size(other).0 * s),
+        };
+        laid.push(Laid {
+            item: i,
+            text,
+            width,
+        });
+    }
+    let widths: Vec<f32> = laid.iter().map(|l| l.width).collect();
     let scaled = Metrics {
         padding_x: m.padding_x * s,
         item_gap: m.item_gap * s,
         ..*m
     };
-    let xs = lumen_core::menubar::right_aligned_x(&widths, w, &scaled);
-    let mut next = 0;
-    if let Some((_, level, charging)) = &frame.battery {
-        let mut x = xs[next];
-        if let Some(t) = &battery_text {
-            blit(&mut pm, t, x);
-            x += t.width() as f32 + gap_inner;
+    let xs = lumen_core::menubar::right_aligned_x(&widths, bar_w, &scaled);
+
+    for (l, &x) in laid.iter().zip(&xs) {
+        let item = &frame.items[l.item];
+        let (_, ih) = icon_size(item);
+        let (iw, ih) = (l.width, ih * s);
+        let y = (cy - ih / 2.0).round();
+        match item {
+            Item::Clock => {
+                if let Some(t) = &l.text {
+                    blit(&mut pm, t, x, cy);
+                }
+            }
+            Item::Battery(b) => {
+                let mut bx = x;
+                if let Some(t) = &l.text {
+                    blit(&mut pm, t, bx, cy);
+                    bx += t.width() as f32 + gap_inner;
+                }
+                let bh = m.battery_height * s;
+                let glyph = BatteryGlyph {
+                    x: bx.round(),
+                    y: (cy - bh / 2.0).round(),
+                    w: m.battery_width * s,
+                    h: bh,
+                    level: b.percent,
+                    charging: b.charging,
+                    scale: s,
+                };
+                draw_battery(&mut pm, &glyph);
+            }
+            Item::Input(_) => {
+                let bh = 14.0 * s;
+                if let Some(frame_path) =
+                    rounded(x + 0.6 * s, cy - bh / 2.0, iw - 1.2 * s, bh, 3.5 * s)
+                {
+                    pm.stroke_path(
+                        &frame_path,
+                        &paint(INK),
+                        &stroke(1.2 * s),
+                        Transform::identity(),
+                        None,
+                    );
+                }
+                if let Some(t) = &l.text {
+                    blit(&mut pm, t, x + (iw - t.width() as f32) / 2.0, cy);
+                }
+            }
+            Item::Network(n) => draw_network(&mut pm, x, y, iw, ih, *n, s),
+            Item::Bluetooth { on } => draw_bluetooth(&mut pm, x, y, iw, ih, *on, s),
+            Item::Volume { level, muted } => draw_volume(&mut pm, x, y, ih, *level, *muted, s),
+            Item::DoNotDisturb => draw_moon(&mut pm, x, y, iw, s),
+            Item::Spotlight => draw_spotlight(&mut pm, x, y, iw, s),
+            Item::ControlCenter => draw_control_center(&mut pm, x, y, iw, ih, s),
         }
-        let bh = m.battery_height * s;
-        let glyph = BatteryGlyph {
-            x: x.round(),
-            y: ((h - bh) / 2.0).round(),
-            w: icon_w,
-            h: bh,
-            level: *level,
-            charging: *charging,
-            scale: s,
-        };
-        draw_battery(&mut pm, &glyph);
-        next += 1;
+        layout.items.push((item.kind(), x, x + iw));
     }
-    if let Some(t) = &clock {
-        blit(&mut pm, t, xs[next]);
+
+    if let Some(cal) = &frame.calendar {
+        draw_calendar(&mut pm, fonts, cal, bar_h + POPOVER_GAP * s, s, size_px);
     }
 
     out.clear();
@@ -230,5 +600,138 @@ pub fn draw(frame: &Frame, fonts: &mut Fonts, out: &mut Vec<u8>) -> Option<()> {
     for px in out.chunks_exact_mut(4) {
         px.swap(0, 2);
     }
-    Some(())
+    Some(layout)
+}
+
+/// The month popover, top-left at (`cal.left`, `top`).
+fn draw_calendar(
+    pm: &mut Pixmap,
+    fonts: &mut Fonts,
+    cal: &CalendarView,
+    top: f32,
+    s: f32,
+    size_px: f32,
+) {
+    let cm = cal.metrics;
+    let (w, h) = (cm.width * s, cm.height() * s);
+
+    for i in 1..=4 {
+        let grow = i as f32 * 2.0 * s;
+        if let Some(shadow) = rounded(
+            cal.left - grow,
+            top - grow + 3.0 * s,
+            w + 2.0 * grow,
+            h + 2.0 * grow,
+            cm.radius * s + grow,
+        ) {
+            pm.fill_path(
+                &shadow,
+                &paint((0, 0, 0, 16)),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+    if let Some(body) = rounded(cal.left, top, w, h, cm.radius * s) {
+        pm.fill_path(
+            &body,
+            &paint(POPOVER),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+        pm.stroke_path(
+            &body,
+            &paint(BAR_EDGE),
+            &stroke(s.max(1.0)),
+            Transform::identity(),
+            None,
+        );
+    }
+
+    let centered = |pm: &mut Pixmap, text: &Pixmap, cx: f32, cy: f32| {
+        pm.draw_pixmap(
+            (cx - text.width() as f32 / 2.0).round() as i32,
+            (cy - text.height() as f32 / 2.0).round() as i32,
+            text.as_ref(),
+            &PixmapPaint::default(),
+            Transform::identity(),
+            None,
+        );
+    };
+
+    // Header: previous, title, next.
+    let header_cy = top + (cm.padding + cm.header_height / 2.0) * s;
+    if let Some(title) = text_pixmap(fonts, &month_title(cal.year, cal.month), size_px * 1.08) {
+        centered(pm, &title, cal.left + w / 2.0, header_cy);
+    }
+    let chev = 4.0 * s;
+    let left_x = cal.left + (cm.padding + cm.header_height / 2.0) * s;
+    let right_x = cal.left + w - (cm.padding + cm.header_height / 2.0) * s;
+    stroke_path(
+        pm,
+        polyline(&[
+            (left_x + chev / 2.0, header_cy - chev),
+            (left_x - chev / 2.0, header_cy),
+            (left_x + chev / 2.0, header_cy + chev),
+        ]),
+        INK,
+        1.6 * s,
+    );
+    stroke_path(
+        pm,
+        polyline(&[
+            (right_x - chev / 2.0, header_cy - chev),
+            (right_x + chev / 2.0, header_cy),
+            (right_x - chev / 2.0, header_cy + chev),
+        ]),
+        INK,
+        1.6 * s,
+    );
+
+    // Weekday headings.
+    let heading_cy = top + (cm.padding + cm.header_height + cm.weekday_height / 2.0) * s;
+    for (col, label) in weekday_headings(cal.first_weekday).iter().enumerate() {
+        if let Some(t) = text_pixmap(fonts, label, size_px * 0.85) {
+            let cx = cal.left + (cm.padding + (col as f32 + 0.5) * cm.cell) * s;
+            let mut dim = t;
+            for px in dim.data_mut().chunks_exact_mut(4) {
+                for c in px.iter_mut() {
+                    *c = (*c as u32 * 150 / 255) as u8;
+                }
+            }
+            centered(pm, &dim, cx, heading_cy);
+        }
+    }
+
+    // Days.
+    let showing_today = (cal.year, cal.month) == (cal.today.0, cal.today.1);
+    for (row, week) in month_grid(cal.year, cal.month, cal.first_weekday)
+        .iter()
+        .enumerate()
+    {
+        for (col, day) in week.iter().enumerate() {
+            let Some(day) = day else { continue };
+            let (ox, oy) = cm.cell_origin(row, col);
+            let (cx, cy) = (
+                cal.left + (ox + cm.cell / 2.0) * s,
+                top + (oy + cm.cell / 2.0) * s,
+            );
+            if showing_today && *day == cal.today.2 {
+                if let Some(disc) = PathBuilder::from_circle(cx, cy, cm.cell * 0.42 * s) {
+                    pm.fill_path(
+                        &disc,
+                        &paint(ACCENT),
+                        FillRule::Winding,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+            }
+            if let Some(t) = text_pixmap(fonts, &day.to_string(), size_px) {
+                centered(pm, &t, cx, cy);
+            }
+        }
+    }
 }

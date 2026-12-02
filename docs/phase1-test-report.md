@@ -358,3 +358,33 @@ Same VM, debug build. Shell starts dock and menu bar; `LUMEN_FAKE_BATTERY=78c` s
 Not yet: clicks (popover calendar), one bar per monitor, auto-hide, scaling other than 100 % for
 the bar, localised names, the other status items.
 
+---
+
+# Menu bar: calendar popover and status items (Phase 2, 2026-12-02)
+
+Same VM, debug build, `LUMEN_FAKE_BATTERY=78c` and `LUMEN_FAKE_STATUS=wifi:4,bluetooth:on,volume:50,input:EN,dnd`
+(the VM has none of that hardware).
+
+| Check | Result | Evidence |
+|---|---|---|
+| Status icons in the reference's order, laid out against the right edge | **pass** | [screenshot](phase2/02-menubar-status-items.png) |
+| Real readings with no fakes | **pass** | `--dump`: wired, no battery/Bluetooth/audio, one layout, DND off |
+| Click the clock → month popover with today highlighted | **pass** | [screenshot](phase2/03-menubar-calendar.png) |
+| Next / previous month; title returns to today | **pass** | Jan, Feb 2027 → Dec 2026 |
+| Click outside → popover closes and the click still reaches the app | **pass** (after fix 24) | |
+| Another window to the front → popover closes | **pass** | |
+| Click the network item → `ms-settings:network` opens | **pass** | Settings on "Network & internet" |
+| Escape closes the popover | **not verified** | the test harness's own console takes focus first |
+| Release build, idle, all surfaces | **pass** | menu bar 0.21 %, dock 0.16 %, shell 0 % |
+| Calendar maths, hit-testing, item order and visibility, signal/volume glyph levels, fakes | **pass** | host tests (138) |
+
+## Bugs found and fixed
+
+23. **Popover clicks passed through to the app underneath** (and the popover closed): pointer
+    capture is not granted to a window that is not the foreground window.
+24. **Popover closed by its own window re-announcing itself** (an `Activated` event for the same
+    window). It now closes only when a different window comes to the front.
+
+Not yet: real Wi-Fi, Bluetooth, audio and keyboard-layout hardware; dismissal by Escape; the
+popover on a second monitor or at scales other than 100 %.
+

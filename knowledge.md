@@ -392,6 +392,7 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 | 30 | 2026-12-02 | The dock's first run copies the Windows taskbar's pins instead of using a fixed list; programs dropped on the dock are pinned, and programs without a Start-menu entry are stored as `path:<exe>` pins. A config file that predates the `taskbar_imported` setting counts as already imported | people should not rebuild their dock by hand; a user's saved pins must never be overwritten by an import. `WM_DROPFILES` (not `IDropTarget`) for v1: it is enough to receive files, at the cost of no live gap while dragging |
 | 31 | 2026-12-02 | The running dock re-reads `config.toml` once a second (a file-time check, nothing else) and **never** moves or rewrites it on a parse error; `load_or_create` (which does) is for start-up only. Auto-hide reveals the dock when the Windows taskbar slides up. Left/right dock placement is deferred | a person editing the file mid-typo must not lose it; the Windows taskbar sits on the screen rows an auto-hide dock would watch for the pointer, so its own reveal is the reliable signal. A vertical dock is a layout and renderer change that menus, drag and labels all depend on, and no later phase needs it |
 | 32 | 2026-12-02 | The menu bar is its own process (`lumen-menubar`), started and supervised by the shell like the dock (one generic `Supervisor`), a top-edge appbar drawn with the same software renderer and system fonts. It wakes for the clock once a minute (a timer aimed at the minute change), for the battery every 30 s, and for shell-hook events | same reasons as #3/#24/#25; a timer aimed at the next minute is the cheapest correct clock, and nothing in the bar needs to run faster |
+| 33 | 2026-12-02 | Menu bar popovers are drawn inside the bar's own layered window (the window grows downward while one is open) and light-dismissed by a 60 ms timer that runs only while it is open; status items open `ms-settings:` pages until Phase 3's Control Center exists | a separate popover window needs focus handling a never-foreground surface cannot have; pointer capture does not work for such a surface (§18); a timer that exists only while a popover is open respects the no-polling-at-rest budget |
 
 ---
 
@@ -849,4 +850,26 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
   `c` = charging) shows one for screenshots.
 - 12/24-hour comes from `HKCU\Control Panel\International\iTime`, not the locale name.
 - Day and month names are English only until the settings window brings localisation.
+
+**Menu bar popovers and status items (2026-12-02)**
+- **Pointer capture does not work for a surface that is never foreground.** `SetCapture` while no
+  button is down is honoured only for the foreground window. It worked intermittently (when a
+  click was still in flight) and failed otherwise, so a popover could not rely on it to see
+  outside clicks. Fix: while the popover is open, a 60 ms timer asks `GetAsyncKeyState` whether a
+  button went down outside the bar and popover, or Escape was pressed. The low "pressed since
+  last call" bit catches clicks shorter than the interval.
+- An `ABM`-style activation event (`Activated`) also fires when the *same* window re-announces
+  itself; dismissing a popover on every activation closed it spuriously. Compare with the window
+  that was in front when it opened.
+- `WM_CAPTURECHANGED` is sent for our own `ReleaseCapture` too (button-up); do not read it as loss.
+- Readers: `NetworkInformation::GetInternetConnectionProfile` gives wired / Wi-Fi + `GetSignalBars`
+  (0–5); Bluetooth via `Radio::GetRadiosAsync` on a short-lived MTA thread (blocking `.get()` on
+  the STA bar thread risks a deadlock); volume via `IAudioEndpointVolume`; layout via
+  `GetKeyboardLayout` of the foreground thread (the item shows only with 2+ layouts); Do Not
+  Disturb from `Notifications\Settings\NOC_GLOBAL_SETTING_TOASTS_ENABLED` = 0 (the value is
+  absent until it has been toggled once, so absent means off). VM readings: wired, no battery, no
+  Bluetooth, no audio, one layout, DND off. `LUMEN_FAKE_STATUS` fills in hardware for screenshots.
+- Release in the VM: menu bar 0.21 % of one core, dock 0.16 %, shell 0.00 % (total 0.37 %, budget
+  0.5 %). The 10 s status refresh (WinRT network read, audio endpoint, a 1.5 s-bounded Bluetooth
+  read every 30 s) is the likely cost; event subscriptions are the fix if it must go lower.
 

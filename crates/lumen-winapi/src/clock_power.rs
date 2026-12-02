@@ -51,3 +51,17 @@ pub fn battery() -> Option<Battery> {
         status.ACLineStatus == 1,
     )
 }
+
+/// The day the user's week starts on: 0 = Sunday, 1 = Monday. From
+/// `Control Panel\International\iFirstDayOfWeek`, where Windows counts 0 = Monday … 6 = Sunday.
+/// Unreadable means Monday.
+pub fn first_weekday() -> u8 {
+    let windows_day = crate::registry::read_string(
+        crate::registry::Root::CurrentUser,
+        r"Control Panel\International",
+        "iFirstDayOfWeek",
+    )
+    .and_then(|v| v.trim().parse::<u8>().ok())
+    .unwrap_or(0);
+    (windows_day % 7 + 1) % 7
+}

@@ -1,12 +1,14 @@
 //! `lumen-menubar` — the menu bar surface. **Phase 2** (`plan.md`).
 //!
-//! Status bar, not per-app menus (`knowledge.md` #7.1). This first slice is the bar itself: a
-//! top appbar that reserves its strip, the name of the app in front on the left, and the
-//! battery and clock on the right. The popover calendar, more status items, privacy dots and
-//! mirrored tray items come next.
+//! Status bar, not per-app menus (`knowledge.md` #7.1): a top appbar that reserves its strip,
+//! the name of the app in front on the left, and status items on the right (Bluetooth, volume,
+//! keyboard layout, Do Not Disturb, network, battery, Spotlight, Control Center, clock).
+//! Clicking an item opens the matching Windows settings page; clicking the clock opens a month
+//! calendar popover. The popover lives in the bar's own window (transparent pixels let the
+//! pointer through) and is light-dismissed by holding the pointer while it is open.
 //!
 //! Event-driven like the dock: shell hooks for the focused app, one timer aimed at the next
-//! minute for the clock, and a slow timer for the battery. Nothing polls faster than that.
+//! minute for the clock, and a 10 s timer for the status items. Nothing polls faster.
 
 #![forbid(unsafe_code)]
 // A GUI program: no console window.
@@ -17,22 +19,42 @@ mod render;
 use anyhow::{Context, Result};
 use lumen_core::dock::{match_window, AppRecord, WindowRecord};
 use lumen_core::ipc::MENUBAR_WINDOW_CLASS;
-use lumen_core::menubar::{battery_text, clock_text, ms_until_next_minute, Battery, Metrics};
+use lumen_core::menubar::{
+    calendar_hit, clock_text, ms_until_next_minute, popover_left, settings_uri, shift_month,
+    visible_items, Battery, CalendarHit, CalendarMetrics, ItemKind, Metrics, Status,
+};
 use lumen_core::text::Fonts;
-use lumen_core::{logging, Config, Edge};
+use lumen_core::{logging, Config, Edge, ShellEvent};
 use lumen_winapi::appbar::AppBar;
 use lumen_winapi::apps::{self, ComApartment};
 use lumen_winapi::clock_power;
-use lumen_winapi::layered::{self, LayeredWindow, SurfaceEvent};
+use lumen_winapi::layered::{self, Button, LayeredWindow, SurfaceEvent};
 use lumen_winapi::monitor::{self, Monitor};
-use lumen_winapi::{dpi, taskbar, tray, window_list};
+use lumen_winapi::status as readers;
+use lumen_winapi::{dpi, pointer, taskbar, tray, window_list};
 use tracing::{debug, info, warn};
 
 /// Fires at the next minute boundary (re-armed each time).
 const CLOCK_TIMER: usize = 2;
-/// Re-reads the battery.
-const BATTERY_TIMER: usize = 3;
-const BATTERY_INTERVAL_MS: u32 = 30_000;
+/// Re-reads the status items (battery, network, volume, ...).
+const STATUS_TIMER: usize = 3;
+const STATUS_INTERVAL_MS: u32 = 10_000;
+/// Bluetooth is read every this many status ticks: it is the slowest reader.
+const BLUETOOTH_EVERY: u32 = 3;
+/// While the popover is open: checks for a click outside it, or Escape.
+const DISMISS_TIMER: usize = 4;
+const DISMISS_INTERVAL_MS: u32 = 60;
+/// Popover margin from the bar's edges, in logical pixels.
+const POPOVER_MARGIN: f32 = 8.0;
+
+/// The calendar popover: which month it is showing.
+#[derive(Clone, Copy)]
+struct Popover {
+    year: u16,
+    month: u8,
+    /// The window in front when it opened: it re-announcing itself must not dismiss the popover.
+    opened_over: Option<lumen_core::WindowId>,
+}
 
 struct Bar {
     window: LayeredWindow,
@@ -40,17 +62,26 @@ struct Bar {
     metrics: Metrics,
     monitor: Monitor,
     scale: f32,
+    /// The window: the bar, taller while the popover is open.
     size: (u32, u32),
+    bar_height: u32,
     fonts: Fonts,
     apps: Vec<AppRecord>,
     pixels: Vec<u8>,
     // What is shown.
     app_name: String,
     clock: String,
-    battery: Option<Battery>,
+    status: Status,
+    status_ticks: u32,
+    layout: render::Layout,
+    popover: Option<Popover>,
+    calendar_metrics: CalendarMetrics,
+    first_weekday: u8,
     use_24h: bool,
-    /// For screenshots and tests on a PC without a battery: `LUMEN_FAKE_BATTERY=78` or `78c`.
+    /// For screenshots and tests on a PC without the hardware: `LUMEN_FAKE_BATTERY=78c` and
+    /// `LUMEN_FAKE_STATUS=wifi:4,bluetooth:on,volume:50,input:EN,dnd`.
     fake_battery: Option<Battery>,
+    fake_status: Option<String>,
 }
 
 fn fake_battery_from_env() -> Option<Battery> {
@@ -86,27 +117,45 @@ impl Bar {
             monitor,
             scale: 1.0,
             size: (1, 1),
+            bar_height: 1,
             fonts,
             apps,
             pixels: Vec::new(),
             app_name: String::new(),
             clock: String::new(),
-            battery: None,
+            status: Status::default(),
+            status_ticks: 0,
+            layout: render::Layout::default(),
+            popover: None,
+            calendar_metrics: CalendarMetrics::default(),
+            first_weekday: clock_power::first_weekday(),
             use_24h: config
                 .menubar
                 .clock_24h
                 .unwrap_or_else(clock_power::uses_24h),
             fake_battery: fake_battery_from_env(),
+            fake_status: std::env::var("LUMEN_FAKE_STATUS").ok(),
         };
         bar.compute_geometry();
         Ok(bar)
     }
 
-    /// Full width of the monitor, `height` tall, on its top edge.
+    /// Full width of the monitor, one bar tall on its top edge; taller while the popover is
+    /// open, to hold it and its shadow.
     fn compute_geometry(&mut self) {
         self.scale = self.monitor.scale();
-        let height = (self.metrics.height * self.scale).ceil() as u32;
-        self.size = (self.monitor.rect.width().max(1) as u32, height);
+        self.bar_height = (self.metrics.height * self.scale).ceil() as u32;
+        let popover = if self.popover.is_some() {
+            ((render::POPOVER_GAP + self.calendar_metrics.height() + render::POPOVER_SHADOW)
+                * self.scale)
+                .ceil() as u32
+        } else {
+            0
+        };
+        self.size = (
+            self.monitor.rect.width().max(1) as u32,
+            self.bar_height + popover,
+        );
     }
 
     fn reserve_space(&mut self) -> Result<()> {
@@ -114,7 +163,7 @@ impl Bar {
             self.appbar = Some(AppBar::register(&self.window, Edge::Top)?);
         }
         if let Some(appbar) = &self.appbar {
-            let granted = appbar.reserve(self.size.1 as i32)?;
+            let granted = appbar.reserve(self.bar_height as i32)?;
             debug!(?granted, "menu bar space reserved");
         }
         Ok(())
@@ -133,12 +182,43 @@ impl Bar {
         true
     }
 
-    fn refresh_battery(&mut self) -> bool {
-        let now = self.fake_battery.or_else(clock_power::battery);
-        if now == self.battery {
+    /// Re-read the status items. Returns true if anything changed.
+    fn refresh_status(&mut self) -> bool {
+        let tick = self.status_ticks;
+        self.status_ticks = self.status_ticks.wrapping_add(1);
+        let mut status = Status {
+            battery: self.fake_battery.or_else(clock_power::battery),
+            network: readers::network(),
+            bluetooth: if tick % BLUETOOTH_EVERY == 0 {
+                readers::bluetooth()
+            } else {
+                self.status.bluetooth
+            },
+            volume: readers::volume(),
+            input_language: readers::input_language(),
+            do_not_disturb: readers::do_not_disturb(),
+        };
+        if let Some(spec) = &self.fake_status {
+            status = status.with_fakes(spec);
+        }
+        if status == self.status {
             return false;
         }
-        self.battery = now;
+        self.status = status;
+        true
+    }
+
+    /// The keyboard layout belongs to the window in front, so it is re-read on focus changes.
+    fn refresh_input(&mut self) -> bool {
+        let code = readers::input_language();
+        let code = match (&self.fake_status, code) {
+            (Some(_), _) if self.status.input_language.is_some() => return false,
+            (_, code) => code,
+        };
+        if code == self.status.input_language {
+            return false;
+        }
+        self.status.input_language = code;
         true
     }
 
@@ -172,22 +252,51 @@ impl Bar {
         true
     }
 
+    /// Where the popover's left edge is, in window pixels. The clock is the rightmost item, so
+    /// the popover hangs from the bar's right padding.
+    fn popover_left_px(&self) -> f32 {
+        let s = self.scale;
+        let anchor = self.size.0 as f32 - self.metrics.padding_x * s;
+        popover_left(
+            anchor,
+            self.calendar_metrics.width * s,
+            self.size.0 as f32,
+            POPOVER_MARGIN * s,
+        )
+    }
+
     fn render(&mut self) {
+        let items = visible_items(&self.status);
+        let today = clock_power::local_now();
+        let left = self.popover_left_px();
+        let first_weekday = self.first_weekday;
+        let calendar = self.popover.map(|p| render::CalendarView {
+            left,
+            year: p.year,
+            month: p.month,
+            first_weekday,
+            today: (today.year, today.month, today.day),
+            metrics: &self.calendar_metrics,
+        });
         let frame = render::Frame {
             width: self.size.0,
             height: self.size.1,
+            bar_height: self.bar_height,
             scale: self.scale,
             metrics: &self.metrics,
             app_name: &self.app_name,
             clock: &self.clock,
-            battery: self
-                .battery
-                .map(|b| (battery_text(&b), b.percent, b.charging)),
+            items: &items,
+            calendar,
         };
-        if render::draw(&frame, &mut self.fonts, &mut self.pixels).is_none() {
+        let mut pixels = std::mem::take(&mut self.pixels);
+        let layout = render::draw(&frame, &mut self.fonts, &mut pixels);
+        self.pixels = pixels;
+        let Some(layout) = layout else {
             warn!("could not draw the menu bar");
             return;
-        }
+        };
+        self.layout = layout;
         if let Err(err) = self.window.present(
             self.monitor.rect.left,
             self.monitor.rect.top,
@@ -196,6 +305,137 @@ impl Bar {
             &self.pixels,
         ) {
             warn!(error = %err, "could not present the menu bar");
+        }
+    }
+
+    fn open_popover(&mut self) {
+        let now = clock_power::local_now();
+        self.popover = Some(Popover {
+            year: now.year,
+            month: now.month,
+            opened_over: window_list::foreground(),
+        });
+        self.window.set_timer(DISMISS_TIMER, DISMISS_INTERVAL_MS);
+        self.compute_geometry();
+        self.render();
+    }
+
+    fn close_popover(&mut self) {
+        if self.popover.take().is_none() {
+            return;
+        }
+        debug!("popover closed");
+        self.window.kill_timer(DISMISS_TIMER);
+        self.compute_geometry();
+        self.render();
+    }
+
+    /// A left click at window pixel (`x`, `y`).
+    fn clicked(&mut self, x: i32, y: i32) {
+        debug!(x, y, popover = self.popover.is_some(), "click");
+        let (xf, yf) = (x as f32, y as f32);
+        let s = self.scale;
+        let below_bar = yf >= self.bar_height as f32;
+
+        if let (Some(popover), true) = (
+            self.popover,
+            below_bar || xf < 0.0 || xf >= self.size.0 as f32,
+        ) {
+            // A click below the bar, while the popover holds the pointer, belongs to it.
+            let view_left = self.popover_left_px();
+            let top = self.bar_height as f32 + render::POPOVER_GAP * s;
+            let hit = calendar_hit(
+                (xf - view_left) / s,
+                (yf - top) / s,
+                popover.year,
+                popover.month,
+                self.first_weekday,
+                &self.calendar_metrics,
+            );
+            match hit {
+                None => self.close_popover(),
+                Some(CalendarHit::PreviousMonth) => self.shift_popover(-1),
+                Some(CalendarHit::NextMonth) => self.shift_popover(1),
+                Some(CalendarHit::Title) => {
+                    let now = clock_power::local_now();
+                    self.popover = Some(Popover {
+                        year: now.year,
+                        month: now.month,
+                        ..popover
+                    });
+                    self.render();
+                }
+                Some(CalendarHit::Day(_) | CalendarHit::Background) => {}
+            }
+            return;
+        }
+        if yf < 0.0 {
+            self.close_popover();
+            return;
+        }
+
+        let slack = self.metrics.item_gap * s / 2.0;
+        let kind = self
+            .layout
+            .items
+            .iter()
+            .find(|(_, x0, x1)| xf >= x0 - slack && xf < x1 + slack)
+            .map(|(k, _, _)| *k);
+        match kind {
+            Some(ItemKind::Clock) => {
+                if self.popover.is_some() {
+                    self.close_popover();
+                } else {
+                    self.open_popover();
+                }
+            }
+            Some(kind) => {
+                self.close_popover();
+                if let Some(uri) = settings_uri(kind) {
+                    info!(?kind, uri, "opening settings");
+                    apps::shell_open_detached(uri.to_string());
+                }
+            }
+            None => self.close_popover(),
+        }
+    }
+
+    /// Close the popover on Escape, or on a mouse button pressed outside the window's drawn
+    /// parts (the bar and the popover). Runs on `DISMISS_TIMER`, which exists only while the
+    /// popover is open.
+    fn check_dismiss(&mut self) {
+        if self.popover.is_none() {
+            self.window.kill_timer(DISMISS_TIMER);
+            return;
+        }
+        let escape = pointer::escape_down();
+        let outside = pointer::any_button_down()
+            && pointer::cursor().is_some_and(|(x, y)| {
+                let (lx, ty) = (x - self.monitor.rect.left, y - self.monitor.rect.top);
+                let s = self.scale;
+                let (px, py) = (
+                    self.popover_left_px(),
+                    self.bar_height as f32 + render::POPOVER_GAP * s,
+                );
+                let in_bar =
+                    ty >= 0 && ty < self.bar_height as i32 && lx >= 0 && lx < self.size.0 as i32;
+                let in_popover = (lx as f32) >= px
+                    && (lx as f32) < px + self.calendar_metrics.width * s
+                    && (ty as f32) >= py
+                    && (ty as f32) < py + self.calendar_metrics.height() * s;
+                !in_bar && !in_popover
+            });
+        if escape || outside {
+            debug!(escape, outside, "dismissing the popover");
+            self.close_popover();
+        }
+    }
+
+    fn shift_popover(&mut self, delta: i32) {
+        if let Some(p) = self.popover {
+            let (year, month) = shift_month(p.year, p.month, delta);
+            self.popover = Some(Popover { year, month, ..p });
+            self.render();
         }
     }
 
@@ -254,9 +494,9 @@ fn main() -> Result<()> {
 
     let mut bar = Bar::new(window, &config)?;
     bar.refresh_clock();
-    bar.refresh_battery();
+    bar.refresh_status();
     bar.refresh_app();
-    bar.window.set_timer(BATTERY_TIMER, BATTERY_INTERVAL_MS);
+    bar.window.set_timer(STATUS_TIMER, STATUS_INTERVAL_MS);
     bar.render(); // places the window; the edge is reserved on the monitor it is on
     bar.reserve_space()?;
     bar.render();
@@ -275,16 +515,33 @@ fn main() -> Result<()> {
                         bar.render();
                     }
                 }
-                SurfaceEvent::Timer(BATTERY_TIMER) => {
-                    if bar.refresh_battery() {
+                SurfaceEvent::Timer(STATUS_TIMER) => {
+                    if bar.refresh_status() {
                         bar.render();
                     }
                 }
-                SurfaceEvent::ShellHook { .. } => {
-                    if bar.refresh_app() {
+                SurfaceEvent::ShellHook { code, handle } => {
+                    // Another window came to the front: dismiss the popover, and re-read what
+                    // depends on the window in front.
+                    if let ShellEvent::Activated(front) = ShellEvent::decode(code, handle) {
+                        if bar.popover.is_some_and(|p| p.opened_over != front) {
+                            debug!("another window came to the front");
+                            bar.close_popover();
+                        }
+                    }
+                    let app = bar.refresh_app();
+                    let input = bar.refresh_input();
+                    if app || input {
                         bar.render();
                     }
                 }
+                SurfaceEvent::Click {
+                    x,
+                    y,
+                    button: Button::Left,
+                } => bar.clicked(x, y),
+                // Another window took the pointer, or Alt+Tab: nothing to hold the popover for.
+                SurfaceEvent::Timer(DISMISS_TIMER) => bar.check_dismiss(),
                 SurfaceEvent::TaskbarCreated => bar.on_explorer_restart(),
                 SurfaceEvent::AppBarPositionChanged => {
                     if let Err(err) = bar.reserve_space() {

@@ -165,11 +165,16 @@ not per-app menus (`knowledge.md` §7.1, §15.1).
 - [~] **Top appbar done** (reserves 26 px, follows display size/DPI, hides for full-screen apps,
       re-registers after an Explorer restart; `docs/phase2/01-menubar-v1.png`). Per-monitor
       (one bar per screen) and auto-hide still to do
-- [~] **Clock + date done** (`Wed 2 Dec  10:50 AM`, follows Windows' 12/24-hour setting, woken
-      once a minute); popover calendar (month grid, today) to do
-- [~] Built-in status items: **battery % + charging bolt done** (hidden on PCs without a
-      battery); Wi-Fi, Bluetooth, volume,
-      input language, Do Not Disturb moon, Spotlight glyph, Control Center glyph
+- [x] **Clock + date + popover calendar**: `Wed 2 Dec  10:50 AM` (follows Windows' 12/24-hour
+      setting); click it for a month grid with today highlighted, previous/next month, the
+      title returns to today, week starts on Windows' first day of the week
+      (`docs/phase2/03-menubar-calendar.png`). Day and month names are English only for now
+- [~] **Built-in status items done**: Bluetooth, volume, input language, Do Not Disturb (shown
+      while on), network (Wi-Fi bars / wired / offline), battery % + charging bolt, Spotlight
+      and Control Center glyphs, in the reference's order; items a PC cannot have are left
+      out; a click opens the matching `ms-settings:` page
+      (`docs/phase2/02-menubar-status-items.png`). Spotlight and Control Center do nothing
+      yet (Phases 4 and 3); values refresh every 10 s, event subscriptions would be cheaper
 - [ ] **Privacy indicators**: mic / camera / location in-use dots, per app, from
       `CapabilityAccessManager\ConsentStore\*` (`knowledge.md` §15.1)
 - [ ] **Third-party status items — mirror mode** (the hard one, `knowledge.md` §15.1.1):
@@ -181,7 +186,9 @@ not per-app menus (`knowledge.md` §7.1, §15.1).
       - [ ] Feature flag + clean "status items unavailable on this build" degradation
 - [~] **App name done** (the app in front, named as the dock names it); the Lumen commands
       menu behind it to do
-- [ ] Shared popover framework (light-dismiss, blur backdrop, spring) — reused by Phase 3
+- [~] Shared popover framework: **v1 inside the bar's own window** (light-dismiss on an outside
+      click or Escape, shadow, hangs from its item); backdrop blur and springs still to do — to
+      be reused by Phase 3
 - [ ] Experimental: UIA menu extraction for apps that expose a real MenuBar; off by
       default, labelled as experimental in the UI itself
 - [ ] Status-item plugin API sketch (don't paint ourselves into a corner; ship later)

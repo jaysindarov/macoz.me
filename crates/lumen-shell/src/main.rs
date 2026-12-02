@@ -359,6 +359,8 @@ fn dump(caps: &Caps) -> Result<()> {
         .map(|blob| lumen_core::pins::pins_from_taskband(&blob, &records))
         .unwrap_or_default();
     println!("\nwindows taskbar pins that would be imported: {taskbar_pins:?}");
+    let status = lumen_winapi::status::read_all();
+    println!("menu bar status readings: {status:?}");
     let model = lumen_core::dock::build_model(&pins, &records, &windows).with_trash();
     println!("\ndock model ({} items):", model.items.len());
     for (i, item) in model.items.iter().enumerate() {

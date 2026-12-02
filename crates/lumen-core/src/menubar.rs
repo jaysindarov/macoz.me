@@ -174,3 +174,546 @@ mod tests {
         assert!(right_aligned_x(&[], 100.0, &m).is_empty());
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// Calendar popover
+// ---------------------------------------------------------------------------------------
+
+/// Days in `month` (1–12) of `year`.
+pub fn days_in_month(year: u16, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ => {
+            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+    }
+}
+
+/// Day of the week of a date, 0 = Sunday (Sakamoto's method).
+pub fn weekday_of(year: u16, month: u8, day: u8) -> u8 {
+    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let mut y = i32::from(year);
+    let m = i32::from(month.clamp(1, 12));
+    if m < 3 {
+        y -= 1;
+    }
+    ((y + y / 4 - y / 100 + y / 400 + T[(m - 1) as usize] + i32::from(day)) % 7) as u8
+}
+
+/// `delta` months from (`year`, `month`), clamped to the years Windows can show.
+pub fn shift_month(year: u16, month: u8, delta: i32) -> (u16, u8) {
+    let index = i32::from(year) * 12 + i32::from(month) - 1 + delta;
+    let index = index.clamp(1601 * 12, 9998 * 12 + 11);
+    ((index / 12) as u16, (index % 12) as u8 + 1)
+}
+
+/// A month as six weeks of seven days (`None` outside the month). `first_weekday` is the
+/// column the week starts on: 0 = Sunday, 1 = Monday. Always six rows, so the popover does
+/// not change height from month to month.
+pub fn month_grid(year: u16, month: u8, first_weekday: u8) -> [[Option<u8>; 7]; 6] {
+    let mut grid = [[None; 7]; 6];
+    let lead = (weekday_of(year, month, 1) + 7 - first_weekday % 7) % 7;
+    for day in 1..=days_in_month(year, month) {
+        let slot = lead as usize + usize::from(day) - 1;
+        grid[slot / 7][slot % 7] = Some(day);
+    }
+    grid
+}
+
+/// `December 2026`.
+pub fn month_title(year: u16, month: u8) -> String {
+    const FULL: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    format!("{} {year}", FULL[(month.clamp(1, 12) - 1) as usize])
+}
+
+/// Column headings for a week starting on `first_weekday`.
+pub fn weekday_headings(first_weekday: u8) -> [&'static str; 7] {
+    const H: [&str; 7] = ["S", "M", "T", "W", "T", "F", "S"];
+    std::array::from_fn(|i| H[(first_weekday as usize + i) % 7])
+}
+
+/// Popover geometry in logical pixels, relative to the popover's top-left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CalendarMetrics {
+    pub width: f32,
+    pub padding: f32,
+    pub header_height: f32,
+    pub weekday_height: f32,
+    pub cell: f32,
+    pub radius: f32,
+}
+
+impl Default for CalendarMetrics {
+    fn default() -> Self {
+        Self {
+            width: 252.0,
+            padding: 12.0,
+            header_height: 34.0,
+            weekday_height: 22.0,
+            cell: 32.0,
+            radius: 12.0,
+        }
+    }
+}
+
+impl CalendarMetrics {
+    pub fn height(&self) -> f32 {
+        self.padding * 2.0 + self.header_height + self.weekday_height + 6.0 * self.cell
+    }
+
+    /// Top-left of the day cell at (`row`, `col`).
+    pub fn cell_origin(&self, row: usize, col: usize) -> (f32, f32) {
+        (
+            self.padding + col as f32 * self.cell,
+            self.padding + self.header_height + self.weekday_height + row as f32 * self.cell,
+        )
+    }
+}
+
+/// What a click in the popover hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalendarHit {
+    PreviousMonth,
+    NextMonth,
+    /// The month title: back to the current month.
+    Title,
+    Day(u8),
+    /// Inside the popover, on nothing in particular.
+    Background,
+}
+
+/// Where a point (relative to the popover) lands. `None` outside the popover.
+pub fn calendar_hit(
+    x: f32,
+    y: f32,
+    year: u16,
+    month: u8,
+    first_weekday: u8,
+    m: &CalendarMetrics,
+) -> Option<CalendarHit> {
+    if x < 0.0 || y < 0.0 || x >= m.width || y >= m.height() {
+        return None;
+    }
+    let header_bottom = m.padding + m.header_height;
+    if y < header_bottom {
+        let arrow = m.header_height;
+        return Some(if x < m.padding + arrow {
+            CalendarHit::PreviousMonth
+        } else if x >= m.width - m.padding - arrow {
+            CalendarHit::NextMonth
+        } else {
+            CalendarHit::Title
+        });
+    }
+    let grid_top = header_bottom + m.weekday_height;
+    if y >= grid_top && x >= m.padding && x < m.padding + 7.0 * m.cell {
+        let row = ((y - grid_top) / m.cell) as usize;
+        let col = ((x - m.padding) / m.cell) as usize;
+        if let Some(Some(day)) = month_grid(year, month, first_weekday)
+            .get(row)
+            .map(|r| r[col.min(6)])
+        {
+            return Some(CalendarHit::Day(day));
+        }
+    }
+    Some(CalendarHit::Background)
+}
+
+#[cfg(test)]
+mod calendar_tests {
+    use super::*;
+
+    #[test]
+    fn known_dates() {
+        assert_eq!(weekday_of(2026, 12, 1), 2); // Tuesday
+        assert_eq!(weekday_of(2026, 12, 2), 3); // Wednesday, as the VM says
+        assert_eq!(weekday_of(2000, 1, 1), 6); // Saturday
+        assert_eq!(weekday_of(2024, 2, 29), 4); // Thursday
+    }
+
+    #[test]
+    fn month_lengths_and_leap_years() {
+        assert_eq!(days_in_month(2026, 2), 28);
+        assert_eq!(days_in_month(2024, 2), 29);
+        assert_eq!(days_in_month(1900, 2), 28);
+        assert_eq!(days_in_month(2000, 2), 29);
+        assert_eq!(days_in_month(2026, 11), 30);
+        assert_eq!(days_in_month(2026, 12), 31);
+    }
+
+    #[test]
+    fn december_2026_grid_starts_on_tuesday() {
+        // Monday-first: Dec 1 sits in the second column.
+        let g = month_grid(2026, 12, 1);
+        assert_eq!(
+            g[0],
+            [None, Some(1), Some(2), Some(3), Some(4), Some(5), Some(6)]
+        );
+        assert_eq!(g[4][3], Some(31)); // Thursday
+                                       // Sunday-first: Dec 1 in the third column.
+        let g = month_grid(2026, 12, 0);
+        assert_eq!(g[0][2], Some(1));
+        let total: usize = g.iter().flatten().filter(|d| d.is_some()).count();
+        assert_eq!(total, 31);
+    }
+
+    #[test]
+    fn every_month_fits_in_six_rows() {
+        for year in [2023u16, 2024, 2026] {
+            for month in 1..=12u8 {
+                for first in [0u8, 1] {
+                    let g = month_grid(year, month, first);
+                    let n: usize = g.iter().flatten().filter(|d| d.is_some()).count();
+                    assert_eq!(n, usize::from(days_in_month(year, month)), "{year}-{month}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shifting_months_wraps_years() {
+        assert_eq!(shift_month(2026, 12, 1), (2027, 1));
+        assert_eq!(shift_month(2026, 1, -1), (2025, 12));
+        assert_eq!(shift_month(2026, 6, 0), (2026, 6));
+        assert_eq!(shift_month(2026, 3, 25), (2028, 4));
+    }
+
+    #[test]
+    fn titles_and_headings() {
+        assert_eq!(month_title(2026, 12), "December 2026");
+        assert_eq!(weekday_headings(1), ["M", "T", "W", "T", "F", "S", "S"]);
+        assert_eq!(weekday_headings(0)[0], "S");
+    }
+
+    #[test]
+    fn clicks_land_on_the_right_things() {
+        let m = CalendarMetrics::default();
+        let hit = |x, y| calendar_hit(x, y, 2026, 12, 1, &m);
+        assert_eq!(hit(-1.0, 10.0), None);
+        assert_eq!(hit(20.0, 20.0), Some(CalendarHit::PreviousMonth));
+        assert_eq!(hit(m.width - 20.0, 20.0), Some(CalendarHit::NextMonth));
+        assert_eq!(hit(m.width / 2.0, 20.0), Some(CalendarHit::Title));
+        // The cell holding Dec 2 (Monday-first: row 0, column 2).
+        let (cx, cy) = m.cell_origin(0, 2);
+        assert_eq!(hit(cx + 5.0, cy + 5.0), Some(CalendarHit::Day(2)));
+        // The empty cell before Dec 1.
+        let (ex, ey) = m.cell_origin(0, 0);
+        assert_eq!(hit(ex + 5.0, ey + 5.0), Some(CalendarHit::Background));
+        assert_eq!(hit(5.0, m.height() + 1.0), None);
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Status items
+// ---------------------------------------------------------------------------------------
+
+/// How the PC is connected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Network {
+    Offline,
+    /// Wired (or anything that is not Wi-Fi).
+    Wired,
+    /// Wi-Fi with 0–5 bars, as Windows reports them.
+    Wifi {
+        bars: u8,
+    },
+}
+
+/// Everything the status items need, gathered by `lumen-winapi`.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Status {
+    pub battery: Option<Battery>,
+    pub network: Option<Network>,
+    /// `Some(on)` when the PC has a Bluetooth radio.
+    pub bluetooth: Option<bool>,
+    /// `(level 0–100, muted)` when there is an audio output.
+    pub volume: Option<(u8, bool)>,
+    /// Two-letter code of the keyboard layout in use, when more than one is installed.
+    pub input_language: Option<String>,
+    pub do_not_disturb: bool,
+}
+
+/// One item of the bar's right side.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    Bluetooth { on: bool },
+    Volume { level: u8, muted: bool },
+    Input(String),
+    DoNotDisturb,
+    Network(Network),
+    Battery(Battery),
+    Spotlight,
+    ControlCenter,
+    Clock,
+}
+
+/// Which item was hit; the same set without the data, for click handling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemKind {
+    Bluetooth,
+    Volume,
+    Input,
+    DoNotDisturb,
+    Network,
+    Battery,
+    Spotlight,
+    ControlCenter,
+    Clock,
+    AppName,
+}
+
+impl Item {
+    pub fn kind(&self) -> ItemKind {
+        match self {
+            Item::Bluetooth { .. } => ItemKind::Bluetooth,
+            Item::Volume { .. } => ItemKind::Volume,
+            Item::Input(_) => ItemKind::Input,
+            Item::DoNotDisturb => ItemKind::DoNotDisturb,
+            Item::Network(_) => ItemKind::Network,
+            Item::Battery(_) => ItemKind::Battery,
+            Item::Spotlight => ItemKind::Spotlight,
+            Item::ControlCenter => ItemKind::ControlCenter,
+            Item::Clock => ItemKind::Clock,
+        }
+    }
+}
+
+/// The items to show, left to right, in the reference's order: Bluetooth, volume, input
+/// language, Do Not Disturb, Wi-Fi, battery, Spotlight, Control Center, clock. Items the PC
+/// cannot have (no battery, no Bluetooth radio, one keyboard layout) are left out, and Do Not
+/// Disturb shows only while it is on.
+pub fn visible_items(s: &Status) -> Vec<Item> {
+    let mut items = Vec::new();
+    if let Some(on) = s.bluetooth {
+        items.push(Item::Bluetooth { on });
+    }
+    if let Some((level, muted)) = s.volume {
+        items.push(Item::Volume { level, muted });
+    }
+    if let Some(code) = &s.input_language {
+        items.push(Item::Input(code.clone()));
+    }
+    if s.do_not_disturb {
+        items.push(Item::DoNotDisturb);
+    }
+    if let Some(n) = s.network {
+        items.push(Item::Network(n));
+    }
+    if let Some(b) = s.battery {
+        items.push(Item::Battery(b));
+    }
+    items.push(Item::Spotlight);
+    items.push(Item::ControlCenter);
+    items.push(Item::Clock);
+    items
+}
+
+/// Number of Wi-Fi arcs to draw lit (0–3) for Windows' 0–5 bars.
+pub fn wifi_arcs(bars: u8) -> u8 {
+    match bars {
+        0 => 0,
+        1 | 2 => 1,
+        3 | 4 => 2,
+        _ => 3,
+    }
+}
+
+/// Speaker waves to draw (0–3) for a 0–100 level; none when muted.
+pub fn volume_waves(level: u8, muted: bool) -> u8 {
+    if muted || level == 0 {
+        0
+    } else if level < 34 {
+        1
+    } else if level < 67 {
+        2
+    } else {
+        3
+    }
+}
+
+/// The `ms-settings:` page a click on an item opens, until the Control Center and popovers
+/// of Phase 3 replace them. `None` for items with no action yet.
+pub fn settings_uri(kind: ItemKind) -> Option<&'static str> {
+    match kind {
+        ItemKind::Network => Some("ms-settings:network"),
+        ItemKind::Bluetooth => Some("ms-settings:bluetooth"),
+        ItemKind::Volume => Some("ms-settings:sound"),
+        ItemKind::Battery => Some("ms-settings:batterysaver"),
+        ItemKind::Input => Some("ms-settings:typing"),
+        ItemKind::DoNotDisturb => Some("ms-settings:notifications"),
+        ItemKind::Spotlight | ItemKind::ControlCenter | ItemKind::Clock | ItemKind::AppName => None,
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn a_desktop_pc_shows_only_what_it_has() {
+        let items = visible_items(&Status {
+            network: Some(Network::Wired),
+            volume: Some((40, false)),
+            ..Status::default()
+        });
+        let kinds: Vec<_> = items.iter().map(Item::kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                ItemKind::Volume,
+                ItemKind::Network,
+                ItemKind::Spotlight,
+                ItemKind::ControlCenter,
+                ItemKind::Clock
+            ]
+        );
+    }
+
+    #[test]
+    fn a_laptop_shows_everything_in_the_reference_order() {
+        let items = visible_items(&Status {
+            battery: Some(Battery {
+                percent: Some(78),
+                charging: true,
+            }),
+            network: Some(Network::Wifi { bars: 4 }),
+            bluetooth: Some(true),
+            volume: Some((50, false)),
+            input_language: Some("EN".into()),
+            do_not_disturb: true,
+        });
+        let kinds: Vec<_> = items.iter().map(Item::kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                ItemKind::Bluetooth,
+                ItemKind::Volume,
+                ItemKind::Input,
+                ItemKind::DoNotDisturb,
+                ItemKind::Network,
+                ItemKind::Battery,
+                ItemKind::Spotlight,
+                ItemKind::ControlCenter,
+                ItemKind::Clock
+            ]
+        );
+    }
+
+    #[test]
+    fn the_bar_is_never_empty() {
+        let kinds: Vec<_> = visible_items(&Status::default())
+            .iter()
+            .map(Item::kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ItemKind::Spotlight,
+                ItemKind::ControlCenter,
+                ItemKind::Clock
+            ]
+        );
+    }
+
+    #[test]
+    fn signal_and_volume_glyph_levels() {
+        assert_eq!([0, 1, 2, 3, 4, 5].map(wifi_arcs), [0, 1, 1, 2, 2, 3]);
+        assert_eq!(volume_waves(0, false), 0);
+        assert_eq!(volume_waves(80, true), 0);
+        assert_eq!([10, 50, 90].map(|l| volume_waves(l, false)), [1, 2, 3]);
+    }
+
+    #[test]
+    fn clicks_open_the_matching_settings_page() {
+        assert_eq!(settings_uri(ItemKind::Network), Some("ms-settings:network"));
+        assert_eq!(settings_uri(ItemKind::Clock), None);
+        assert_eq!(settings_uri(ItemKind::Spotlight), None);
+    }
+}
+
+/// Left edge of a popover whose right edge lines up with the item it opened from, kept
+/// `margin` inside the bar's edges.
+pub fn popover_left(anchor_right: f32, width: f32, bar_width: f32, margin: f32) -> f32 {
+    (anchor_right - width)
+        .min(bar_width - width - margin)
+        .max(margin)
+}
+
+impl Status {
+    /// Overlay test values onto real readings, for screenshots on a machine without the
+    /// hardware: `wifi:4,bluetooth:on,volume:50,input:EN,dnd`. Unknown words are ignored.
+    pub fn with_fakes(mut self, spec: &str) -> Self {
+        for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            let (key, value) = part.split_once(':').unwrap_or((part, ""));
+            match key {
+                "wifi" => {
+                    self.network = Some(match value.parse::<u8>() {
+                        Ok(bars) => Network::Wifi { bars: bars.min(5) },
+                        Err(_) => Network::Offline,
+                    })
+                }
+                "wired" => self.network = Some(Network::Wired),
+                "offline" => self.network = Some(Network::Offline),
+                "bluetooth" => self.bluetooth = Some(value != "off"),
+                "volume" => {
+                    self.volume = Some(match value {
+                        "muted" => (50, true),
+                        v => (v.parse::<u8>().unwrap_or(50).min(100), false),
+                    })
+                }
+                "input" if !value.is_empty() => self.input_language = Some(value.to_uppercase()),
+                "dnd" => self.do_not_disturb = true,
+                _ => {}
+            }
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+mod fake_tests {
+    use super::*;
+
+    #[test]
+    fn fakes_fill_in_the_missing_hardware() {
+        let s = Status::default()
+            .with_fakes("wifi:4, bluetooth:on, volume:50, input:en, dnd, nonsense");
+        assert_eq!(s.network, Some(Network::Wifi { bars: 4 }));
+        assert_eq!(s.bluetooth, Some(true));
+        assert_eq!(s.volume, Some((50, false)));
+        assert_eq!(s.input_language.as_deref(), Some("EN"));
+        assert!(s.do_not_disturb);
+        let s = Status::default().with_fakes("bluetooth:off,volume:muted,offline");
+        assert_eq!(
+            (s.bluetooth, s.volume, s.network),
+            (Some(false), Some((50, true)), Some(Network::Offline))
+        );
+        assert_eq!(Status::default().with_fakes(""), Status::default());
+    }
+
+    #[test]
+    fn popover_hangs_from_the_item_and_stays_on_the_bar() {
+        assert_eq!(popover_left(1000.0, 250.0, 1024.0, 8.0), 750.0);
+        assert_eq!(popover_left(1100.0, 250.0, 1024.0, 8.0), 766.0); // pushed back inside
+        assert_eq!(popover_left(100.0, 250.0, 1024.0, 8.0), 8.0); // pushed right
+    }
+}
