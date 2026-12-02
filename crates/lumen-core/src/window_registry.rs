@@ -100,6 +100,13 @@ impl WindowRegistry {
                         }
                     }
                 }
+                // Closed UWP apps hide or cloak their frame window instead of destroying it,
+                // so no Destroyed event ever comes. Focus moves when anything closes: drop
+                // whatever no longer counts as open.
+                if let Some(gone) = self.prune(source) {
+                    self.focused = id;
+                    return Change::Removed(gone);
+                }
                 if self.focused == id {
                     Change::Ignored
                 } else {
@@ -117,10 +124,42 @@ impl WindowRegistry {
                         Change::Ignored
                     }
                 }
-                None => Change::Ignored,
+                // A tracked window that stopped counting as open (hidden, cloaked, untitled).
+                None => match self.windows.remove(&id) {
+                    Some(_) => {
+                        if self.focused == Some(id) {
+                            self.focused = None;
+                        }
+                        Change::Removed(id)
+                    }
+                    None => Change::Ignored,
+                },
             },
             ShellEvent::Other(_) => Change::Ignored,
         }
+    }
+
+    /// Forget windows the source no longer reports as open; returns one of them, if any.
+    fn prune(&mut self, source: &dyn WindowSource) -> Option<WindowId> {
+        let gone: Vec<WindowId> = self
+            .windows
+            .keys()
+            .copied()
+            .filter(|id| source.info(*id).is_none())
+            .collect();
+        for id in &gone {
+            self.windows.remove(id);
+            if self.focused == Some(*id) {
+                self.focused = None;
+            }
+        }
+        if !gone.is_empty() {
+            debug!(
+                count = gone.len(),
+                "dropped windows that are no longer open"
+            );
+        }
+        gone.first().copied()
     }
 
     pub fn windows(&self) -> impl Iterator<Item = &WindowInfo> {
@@ -198,6 +237,35 @@ mod tests {
             executable: Some(format!(r"C:\apps\app{id}.exe")),
             minimized: false,
         }
+    }
+
+    #[test]
+    fn a_window_hidden_without_being_destroyed_goes_on_the_next_focus_change() {
+        // Closing Settings on Windows 11 hides its frame window; no Destroyed event.
+        let source = FakeWindows::with(&[window(1, "Settings"), window(2, "Notepad")]);
+        let mut registry = WindowRegistry::seed(&source);
+        source.remove(WindowId(1));
+        assert_eq!(
+            registry.apply(&source, ShellEvent::Activated(Some(WindowId(2)))),
+            Change::Removed(WindowId(1))
+        );
+        assert_eq!(registry.len(), 1);
+        assert_eq!(registry.focused().map(|w| w.id), Some(WindowId(2)));
+    }
+
+    #[test]
+    fn a_redraw_of_a_window_that_stopped_counting_removes_it() {
+        let source = FakeWindows::with(&[window(1, "One")]);
+        let mut registry = WindowRegistry::seed(&source);
+        source.remove(WindowId(1));
+        assert_eq!(
+            registry.apply(&source, ShellEvent::Redraw(WindowId(1))),
+            Change::Removed(WindowId(1))
+        );
+        assert_eq!(
+            registry.apply(&source, ShellEvent::Redraw(WindowId(1))),
+            Change::Ignored
+        );
     }
 
     #[test]

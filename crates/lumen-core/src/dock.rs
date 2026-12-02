@@ -315,6 +315,103 @@ pub struct Layout {
     pub slab_width: f32,
 }
 
+/// What a dock item's right-click menu line does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuCommand {
+    /// Bring this window forward.
+    Activate(crate::window::WindowId),
+    /// Launch the app (it is not running).
+    Open,
+    /// Add to or remove from the pinned items.
+    TogglePin,
+    /// Ask every window of the app to close.
+    Quit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuLine {
+    Command {
+        command: MenuCommand,
+        text: String,
+        checked: bool,
+        enabled: bool,
+    },
+    Separator,
+}
+
+/// Longest window title shown in the menu before it is shortened.
+const MENU_TITLE_CHARS: usize = 60;
+
+fn shorten(title: &str) -> String {
+    if title.chars().count() <= MENU_TITLE_CHARS {
+        return title.to_string();
+    }
+    let mut s: String = title.chars().take(MENU_TITLE_CHARS - 1).collect();
+    s.push('\u{2026}');
+    s
+}
+
+/// The right-click menu for `item`: its windows (the one in front checked), Keep in Dock,
+/// then Open or Quit. `titles` gives each of the item's windows a title, in item order.
+/// Only apps with an app ID can be pinned; a bare executable has nothing to launch it by.
+pub fn context_menu(
+    item: &DockItem,
+    titles: &[(crate::window::WindowId, String)],
+    foreground: Option<crate::window::WindowId>,
+) -> Vec<MenuLine> {
+    let mut lines = Vec::new();
+    for (id, title) in titles {
+        let text = if title.trim().is_empty() {
+            item.label.clone()
+        } else {
+            shorten(title)
+        };
+        lines.push(MenuLine::Command {
+            command: MenuCommand::Activate(*id),
+            text,
+            checked: foreground == Some(*id),
+            enabled: true,
+        });
+    }
+    if !lines.is_empty() {
+        lines.push(MenuLine::Separator);
+    }
+    lines.push(MenuLine::Command {
+        command: MenuCommand::TogglePin,
+        text: "Keep in Dock".into(),
+        checked: item.pinned,
+        enabled: matches!(item.key, ItemKey::App(_)),
+    });
+    lines.push(MenuLine::Separator);
+    let (command, text) = if item.is_running() {
+        (MenuCommand::Quit, "Quit")
+    } else {
+        (MenuCommand::Open, "Open")
+    };
+    lines.push(MenuLine::Command {
+        command,
+        text: text.into(),
+        checked: false,
+        enabled: matches!(item.key, ItemKey::App(_)) || item.is_running(),
+    });
+    lines
+}
+
+/// The pinned list after toggling `app_id`: removed if present, appended if not.
+pub fn toggle_pin(pinned: &[String], app_id: &str) -> Vec<String> {
+    if pinned.iter().any(|p| p.eq_ignore_ascii_case(app_id)) {
+        pinned
+            .iter()
+            .filter(|p| !p.eq_ignore_ascii_case(app_id))
+            .cloned()
+            .collect()
+    } else {
+        let mut out = pinned.to_vec();
+        out.push(app_id.to_string());
+        out
+    }
+}
+
 /// A hover label's pill, in logical pixels: x relative to the dock's centre line, y in the
 /// same space as the `icon_top` it was placed from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -457,6 +554,107 @@ impl Spring {
 
     pub fn is_settled(&self, target: f32) -> bool {
         (self.value - target).abs() < 0.05 && self.velocity.abs() < 0.5
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+    use crate::window::WindowId;
+
+    fn item(key: ItemKey, pinned: bool, windows: &[isize]) -> DockItem {
+        DockItem {
+            key,
+            label: "Notepad".into(),
+            pinned,
+            windows: windows.iter().map(|&w| WindowId(w)).collect(),
+        }
+    }
+
+    fn texts(lines: &[MenuLine]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| match l {
+                MenuLine::Command {
+                    text,
+                    checked,
+                    enabled,
+                    ..
+                } => format!(
+                    "{}{}{}",
+                    if *checked { "*" } else { "" },
+                    text,
+                    if *enabled { "" } else { " (off)" }
+                ),
+                MenuLine::Separator => "-".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn running_app_lists_windows_then_pin_then_quit() {
+        let it = item(ItemKey::App("Notepad".into()), true, &[1, 2]);
+        let titles = vec![
+            (WindowId(1), "a.txt - Notepad".to_string()),
+            (WindowId(2), "".to_string()),
+        ];
+        let lines = context_menu(&it, &titles, Some(WindowId(2)));
+        assert_eq!(
+            texts(&lines),
+            [
+                "a.txt - Notepad",
+                "*Notepad",
+                "-",
+                "*Keep in Dock",
+                "-",
+                "Quit"
+            ]
+        );
+        assert!(matches!(
+            &lines[0],
+            MenuLine::Command {
+                command: MenuCommand::Activate(WindowId(1)),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn pinned_app_not_running_offers_open() {
+        let it = item(ItemKey::App("Notepad".into()), true, &[]);
+        assert_eq!(
+            texts(&context_menu(&it, &[], None)),
+            ["*Keep in Dock", "-", "Open"]
+        );
+    }
+
+    #[test]
+    fn bare_executables_cannot_be_pinned() {
+        let it = item(ItemKey::Executable("c:\\x\\tool.exe".into()), false, &[7]);
+        let lines = context_menu(&it, &[(WindowId(7), "Tool".into())], None);
+        assert_eq!(
+            texts(&lines),
+            ["Tool", "-", "Keep in Dock (off)", "-", "Quit"]
+        );
+    }
+
+    #[test]
+    fn long_titles_are_shortened() {
+        let it = item(ItemKey::App("Notepad".into()), false, &[1]);
+        let long = "x".repeat(200);
+        let lines = context_menu(&it, &[(WindowId(1), long)], None);
+        let MenuLine::Command { text, .. } = &lines[0] else {
+            panic!()
+        };
+        assert_eq!(text.chars().count(), MENU_TITLE_CHARS);
+        assert!(text.ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn toggle_pin_adds_and_removes() {
+        let pins = vec!["A".to_string(), "B".to_string()];
+        assert_eq!(toggle_pin(&pins, "C"), ["A", "B", "C"]);
+        assert_eq!(toggle_pin(&pins, "a"), ["B"]);
     }
 }
 

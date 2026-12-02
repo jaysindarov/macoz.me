@@ -31,6 +31,7 @@ use lumen_winapi::appbar::AppBar;
 use lumen_winapi::apps::{self, ComApartment};
 use lumen_winapi::icons::IconService;
 use lumen_winapi::layered::{self, Button, LayeredWindow, SurfaceEvent};
+use lumen_winapi::menu::{self, MenuEntry};
 use lumen_winapi::monitor::{self, Monitor};
 use lumen_winapi::taskbar_watch::TaskbarWatch;
 use lumen_winapi::{dpi, taskbar, tray, window_list};
@@ -428,7 +429,14 @@ impl Dock {
     }
 
     fn pointer_moved(&mut self, x: i32, _y: i32) {
-        self.pointer = Some(self.logical_x(x));
+        // Windows sends a synthetic WM_MOUSEMOVE whenever the window under a resting pointer
+        // is repainted. Answering it with another frame kept the dock rendering forever
+        // (39 % CPU with the pointer parked on the dock), so only a real move retargets.
+        let x = Some(self.logical_x(x));
+        if self.pointer == x {
+            return;
+        }
+        self.pointer = x;
         self.retarget();
     }
 
@@ -510,7 +518,8 @@ impl Dock {
         }
     }
 
-    fn clicked(&mut self, x: i32, _y: i32, button: Button) {
+    fn clicked(&mut self, x: i32, y: i32, button: Button) {
+        debug!(x, y, ?button, "click");
         let layout = self.layout();
         let Some(index) = hit_test(&layout, self.logical_x(x), &self.metrics) else {
             return;
@@ -519,7 +528,7 @@ impl Dock {
             return;
         };
         if button == Button::Right {
-            debug!(label = %item.label, "right click (menu not implemented yet)");
+            self.show_menu(index, &item, &layout);
             return;
         }
 
@@ -537,9 +546,105 @@ impl Dock {
             }
         } else if let ItemKey::App(id) = &item.key {
             info!(label = %item.label, "launching");
-            if let Err(err) = apps::launch(id) {
-                warn!(label = %item.label, error = %err, "launch failed");
+            apps::launch_detached(id);
+        }
+    }
+
+    /// The item's right-click menu, opened above its icon like the hover label.
+    fn show_menu(&mut self, index: usize, item: &dock::DockItem, layout: &dock::Layout) {
+        let Some(slot) = layout.slots.get(index) else {
+            return;
+        };
+        let titles: Vec<_> = item
+            .windows
+            .iter()
+            .map(|id| {
+                let title = self
+                    .registry
+                    .windows()
+                    .find(|w| w.id == *id)
+                    .map(|w| w.title.clone())
+                    .unwrap_or_default();
+                (*id, title)
+            })
+            .collect();
+        let lines = dock::context_menu(item, &titles, window_list::foreground());
+        let entries: Vec<MenuEntry> = lines
+            .iter()
+            .map(|line| match line {
+                dock::MenuLine::Command {
+                    text,
+                    checked,
+                    enabled,
+                    ..
+                } => MenuEntry::Item {
+                    text: text.clone(),
+                    checked: *checked,
+                    enabled: *enabled,
+                },
+                dock::MenuLine::Separator => MenuEntry::Separator,
+            })
+            .collect();
+
+        // Same geometry as the renderer: icons grow up from a baseline inside the slab.
+        let (s, m) = (self.scale, &self.metrics);
+        let slab_top = self.size.1 as f32 - (m.edge_margin + m.slab_height()) * s;
+        let icon_top = slab_top + (m.padding + m.icon_size) * s - slot.size * s;
+        let window_top = self.origin.1 - self.lift.value.round() as i32;
+        let x = self.origin.0 + (self.size.0 as f32 / 2.0 + slot.center_x * s).round() as i32;
+        let y = window_top + (icon_top - m.label_gap * s).round() as i32;
+
+        // The menu runs a modal loop and the dock does not repaint meanwhile: settle the
+        // magnification and drop the label first, as the pointer is about to leave.
+        self.pointer = None;
+        self.retarget();
+        self.render();
+
+        debug!(label = %item.label, x, y, "context menu open");
+        let chosen = menu::popup(&self.window, &entries, x, y);
+        debug!(label = %item.label, ?chosen, "context menu closed");
+        let Some(chosen) = chosen else {
+            return;
+        };
+        let Some(dock::MenuLine::Command { command, .. }) = lines.get(chosen) else {
+            return;
+        };
+        match command {
+            dock::MenuCommand::Activate(id) => {
+                if !window_list::activate(*id) {
+                    warn!(label = %item.label, "Windows refused to bring the window forward");
+                }
+            }
+            dock::MenuCommand::Open => {
+                if let ItemKey::App(id) = &item.key {
+                    info!(label = %item.label, "launching");
+                    apps::launch_detached(id);
+                }
+            }
+            dock::MenuCommand::TogglePin => {
+                if let ItemKey::App(id) = &item.key {
+                    self.pinned = dock::toggle_pin(&self.pinned, id);
+                    info!(label = %item.label, pinned = !item.pinned, "keep in dock changed");
+                    if let Err(err) = save_pins(&self.pinned) {
+                        warn!(error = %err, "could not save the pinned items");
+                    }
+                    self.rebuild_model();
+                }
+            }
+            dock::MenuCommand::Quit => {
+                info!(label = %item.label, windows = item.windows.len(), "quitting");
+                for id in &item.windows {
+                    window_list::close(*id);
+                }
             }
         }
     }
+}
+
+/// Write the pinned items to `config.toml`, re-reading it first so settings another Lumen
+/// process changed meanwhile are kept.
+fn save_pins(pinned: &[String]) -> Result<()> {
+    let mut config = Config::load_or_create()?;
+    config.dock.pinned = pinned.to_vec();
+    config.save()
 }

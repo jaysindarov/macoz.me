@@ -15,6 +15,7 @@ pub mod handle;
 pub mod hotkey;
 pub mod icons;
 pub mod layered;
+pub mod menu;
 pub mod monitor;
 pub mod registry;
 pub mod taskbar;

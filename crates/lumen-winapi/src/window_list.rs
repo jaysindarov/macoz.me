@@ -239,6 +239,12 @@ pub fn minimize(id: WindowId) {
     }
 }
 
+/// Ask a window to close, as its title-bar close button does. The app may still ask to save.
+pub fn close(id: WindowId) -> bool {
+    // SAFETY: a stale HWND makes this fail harmlessly.
+    unsafe { PostMessageW(hwnd_of(id), WM_CLOSE, 0, 0) != 0 }
+}
+
 /// Post `WM_CLOSE` to the first top-level window of `class_name`. Returns false if there is
 /// none. Used by the shell to stop the dock politely, so the dock can release its appbar
 /// reservation; a hard kill would leave the screen edge reserved.

@@ -385,6 +385,7 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 | 25 | 2026-12-02 | Dock v1 reads the window registry and app inventory itself; the shell spawns and restarts the dock process. Named-pipe IPC waits until a second surface needs shared state | one consumer does not justify a protocol; process isolation (#3) is kept |
 | 26 | 2026-12-02 | The taskbar stays auto-hidden; when it slides up the dock rises above it ("steps aside"). Followed by a WinEvent move hook, a 1 s safety read at rest and a 200 ms read while the taskbar is up | the user's choice over hiding the taskbar or letting it cover the dock. The hook alone proved unreliable on Windows 11 (§18), and one window-rect read a second costs nothing measurable (dock idle 0.05 %) |
 | 27 | 2026-12-02 | **Revises #2 for dock v1 text:** hover labels rasterise with `ab_glyph` from fonts Windows already has (Segoe UI Variable, then Segoe UI; CJK/Korean/Indic/symbol fonts loaded only when a name needs them), not `cosmic-text` + bundled Inter | a label is one short line; `ab_glyph` is pure Rust and small, and needs no font shipped before packaging exists. Cost: no shaping, so joined/reordered scripts (Arabic, Indic) render wrongly; a CJK fallback costs ~20 MB once loaded. `cosmic-text` + Inter return with the menu bar, which needs real text layout |
+| 28 | 2026-12-02 | Dock right-click menu v1 is a native Win32 popup (`TrackPopupMenu`), opened above the icon | Windows 11 themes it and it handles keyboard, accessibility and screen edges for free; a custom-drawn macOS-style menu needs the text stack the menu bar will bring (#27). Cost: looks like Windows, not macOS |
 
 ---
 
@@ -742,4 +743,20 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
   `ABM_SETPOS` only when the pinned rect differs from what was last granted.
 - Calling `ShowWindow` on every presented frame of a layered appbar window also generates
   position notifications for nothing; show it once.
+
+**Dock input and app lifecycle (2026-12-02)**
+- Windows sends a synthetic `WM_MOUSEMOVE` whenever the window under a resting pointer is
+  repainted. A surface that repaints in answer to every move renders forever (the dock hit
+  39 % CPU with the pointer parked on it). Ignore moves that do not change the position.
+- Closing a UWP app (Settings) hides or cloaks its `ApplicationFrameWindow`; no
+  `HSHELL_WINDOWDESTROYED` arrives. The registry re-checks tracked windows on every focus
+  change and drops those that no longer count as open.
+- Explorer destroys a closed folder window a few seconds late; its dock dot lingers that long.
+- `ShellExecuteW` on a `shell:AppsFolder\<AUMID>` item blocks until the app has started
+  (5–10 s for File Explorer and Settings in the VM). Launch from a short-lived thread with its
+  own COM apartment (`apps::launch_detached`).
+- `TrackPopupMenu` needs its owner in the foreground to dismiss on an outside click; the dock
+  takes the foreground for the menu and hands it back to the previous window afterwards.
+- VM harness: UTM input arrives with up to a few seconds of lag and can land after a later
+  screenshot; wait 2–3 s after each click before judging, and read the dock log for timing.
 

@@ -162,7 +162,34 @@ fn display_name_raw(item: &IShellItem, kind: windows::Win32::UI::Shell::SIGDN) -
     }
 }
 
-/// Launch an app by its AppUserModelID. Works for Win32 and packaged apps alike.
+/// Launch an app without waiting for it. `ShellExecuteW` on an AppsFolder item returns only
+/// once the app has started, which took 5–10 s for File Explorer and Settings in the test VM;
+/// on the dock's thread that froze magnification, clicks and window tracking meanwhile. The
+/// launch runs on a short-lived thread with its own COM apartment instead; failures are
+/// logged there.
+pub fn launch_detached(aumid: &str) {
+    let aumid = aumid.to_string();
+    let spawned = std::thread::Builder::new()
+        .name("lumen-launch".into())
+        .spawn(move || {
+            let _com = match ComApartment::enter() {
+                Ok(com) => com,
+                Err(err) => {
+                    tracing::warn!(%aumid, error = %err, "launch failed");
+                    return;
+                }
+            };
+            if let Err(err) = launch(&aumid) {
+                tracing::warn!(%aumid, error = %err, "launch failed");
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!(error = %err, "could not start a launch thread");
+    }
+}
+
+/// Launch an app by its AppUserModelID and wait until Windows has started it. Works for
+/// Win32 and packaged apps alike. The caller must be in a COM apartment.
 pub fn launch(aumid: &str) -> Result<()> {
     let target = HSTRING::from(format!("{APPS_FOLDER}\\{aumid}"));
     // SAFETY: both strings outlive the call; a failure is reported via the return value.

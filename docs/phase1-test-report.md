@@ -176,3 +176,36 @@ Also learned: launching an app through the shell from the dock loads shell DLLs 
 process; its working set rose to 45 MB while private memory stayed at 11.6 MB. Judge the dock's
 memory budget by private bytes.
 
+---
+
+# Dock right-click menu (2026-12-02)
+
+Right-clicking an item opens a native menu above its icon (`knowledge.md` #28): the app's
+windows (the one in front checked), **Keep in Dock**, then **Open** or **Quit**. Same VM.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Menu for a pinned app that is not running: Keep in Dock (checked), Open | **pass** | |
+| Open launches the app | **pass** | Settings and File Explorer |
+| Menu for a running app lists its windows, front one checked | **pass** | [screenshot](phase1/11-dock-context-menu.png) |
+| Keep in Dock off → item moves past the separator, `config.toml` updated; on → back | **pass** | |
+| Quit closes the app's windows and the running dot goes | **pass** (after fix 16) | Settings at once; Explorer after a few seconds |
+| Clicking outside / Escape dismisses without changing focus | **pass** | |
+| Dock keeps responding while an app launches | **pass** (after fix 17) | next click handled at once |
+| Idle CPU over 30 s, pointer parked on the dock | **pass** (after fix 15) | dock 0.05–0.26 %, shell 0.05 % |
+| Memory after launches | watch | private 11.4 MB; working set 49 MB (shell DLLs) |
+
+## Bugs found and fixed
+
+15. **The dock rendered forever with the pointer resting on it** (39 % CPU). Every repaint
+    made Windows send a synthetic `WM_MOUSEMOVE`, which retargeted and repainted. Moves that do
+    not change the position are now ignored. This was in dock v1 from the start; earlier idle
+    measurements had the pointer elsewhere.
+16. **Closed Settings kept its running dot.** UWP frames are hidden, not destroyed, on close.
+    The registry now drops tracked windows that stopped counting as open on each focus change
+    or redraw.
+17. **The dock froze for 5–10 s on every launch.** `ShellExecuteW` waited for the app to
+    start. Launches now run on a short-lived thread.
+
+Not yet: Open at Login, Show in File Explorer, a macOS-style menu look.
+

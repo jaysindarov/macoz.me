@@ -113,8 +113,9 @@ Interaction
 - [x] Hover labels: name pill above the hovered icon, rides magnification, shortened with an
       ellipsis past 320 px (`docs/phase1/10-dock-hover-label.png`). Text via `ab_glyph` and
       system fonts for now (#27); shaping for Arabic/Indic names still to do
-- [~] **Click to launch/focus/minimize done**; middle-click new instance, right-click menu
-      (window list, Options → Keep in Dock / Open at Login, Quit), drag to reorder
+- [~] **Click to launch/focus/minimize done; right-click menu done** (window list, Keep in Dock,
+      Open/Quit; `docs/phase1/11-dock-context-menu.png`). Still to do: Open at Login,
+      middle-click new instance, drag to reorder
 - [ ] Drag-and-drop files onto dock items (`IDropTarget` + `ShellExecuteEx`)
 - [ ] Hover previews via `DwmRegisterThumbnail`
 - [ ] Autohide + reveal on edge proximity; position left/bottom/right; size +
