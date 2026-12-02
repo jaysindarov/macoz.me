@@ -255,3 +255,30 @@ Both "watch" items from this test were settled by the release check below.
   to the display. Vsync pacing is a later polish item.
 - Not measured: a real PC, 120 Hz displays, time from login to dock.
 
+---
+
+# Dock Trash and drag to reorder (2026-12-02)
+
+Same VM, debug build.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Trash at the right end after its own separator, empty icon | **pass** | |
+| A file recycled from another process → icon turns full within a second | **pass** | [screenshot](phase1/13-dock-trash-full.png) |
+| Trash menu: Open, Empty Recycle Bin (greyed when empty) | **pass** | |
+| Empty → Windows' confirmation lists the file → Yes → icon empty | **pass** | bin held only the test file |
+| Click Trash → Recycle Bin opens in File Explorer | **pass** | |
+| Drag a pinned app past another → order changes live, others slide, saved | **pass** | [mid-drag](phase1/14-dock-drag-reorder.png); `config.toml` order updated |
+| Drag a pinned app well above the dock → "Remove" label; drop removes it | **pass** | [mid-drag](phase1/15-dock-drag-remove.png); still-running app moves past the separator |
+| Keep in Dock re-adds it; dragging back restores the order | **pass** | |
+| Idle CPU afterwards | **pass** | dock 0.00 %, shell 0.00 % |
+| Layout with two separators, trash menu, drop index, reordering | **pass** | host tests (106) |
+
+## Bugs found and fixed
+
+19. **The dock listed itself** while Windows' Empty Recycle Bin confirmation was open (the
+    dialog belongs to the dock process). The dock's own windows are now left out.
+
+Not yet: dropping files on the Trash, dragging a running app in to pin it, a real mouse (drags
+were injected inside the guest).
+

@@ -168,19 +168,23 @@ fn display_name_raw(item: &IShellItem, kind: windows::Win32::UI::Shell::SIGDN) -
 /// launch runs on a short-lived thread with its own COM apartment instead; failures are
 /// logged there.
 pub fn launch_detached(aumid: &str) {
-    let aumid = aumid.to_string();
+    shell_open_detached(format!("{APPS_FOLDER}\\{aumid}"));
+}
+
+/// Open any shell target (`shell:` folder, file, AppsFolder item) on a short-lived thread.
+pub fn shell_open_detached(target: String) {
     let spawned = std::thread::Builder::new()
         .name("lumen-launch".into())
         .spawn(move || {
             let _com = match ComApartment::enter() {
                 Ok(com) => com,
                 Err(err) => {
-                    tracing::warn!(%aumid, error = %err, "launch failed");
+                    tracing::warn!(%target, error = %err, "open failed");
                     return;
                 }
             };
-            if let Err(err) = launch(&aumid) {
-                tracing::warn!(%aumid, error = %err, "launch failed");
+            if let Err(err) = shell_open(&target) {
+                tracing::warn!(%target, error = %err, "open failed");
             }
         });
     if let Err(err) = spawned {
@@ -191,13 +195,18 @@ pub fn launch_detached(aumid: &str) {
 /// Launch an app by its AppUserModelID and wait until Windows has started it. Works for
 /// Win32 and packaged apps alike. The caller must be in a COM apartment.
 pub fn launch(aumid: &str) -> Result<()> {
-    let target = HSTRING::from(format!("{APPS_FOLDER}\\{aumid}"));
+    shell_open(&format!("{APPS_FOLDER}\\{aumid}"))
+}
+
+/// `ShellExecuteW` a shell target and wait for it. The caller must be in a COM apartment.
+fn shell_open(target: &str) -> Result<()> {
+    let wide = HSTRING::from(target);
     // SAFETY: both strings outlive the call; a failure is reported via the return value.
     let result = unsafe {
         ShellExecuteW(
             None,
             PCWSTR::null(),
-            PCWSTR(target.as_ptr()),
+            PCWSTR(wide.as_ptr()),
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
@@ -205,7 +214,7 @@ pub fn launch(aumid: &str) -> Result<()> {
     };
     // ShellExecuteW returns a fake HINSTANCE; <= 32 means failure.
     if result.0 as isize <= 32 {
-        anyhow::bail!("ShellExecuteW refused to launch {aumid}");
+        anyhow::bail!("ShellExecuteW refused to open {target}");
     }
     Ok(())
 }

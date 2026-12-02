@@ -33,6 +33,7 @@ use lumen_winapi::icons::IconService;
 use lumen_winapi::layered::{self, Button, LayeredWindow, SurfaceEvent};
 use lumen_winapi::menu::{self, MenuEntry};
 use lumen_winapi::monitor::{self, Monitor};
+use lumen_winapi::recycle_bin::{self, RecycleBinState, RecycleBinWatch};
 use lumen_winapi::taskbar_watch::TaskbarWatch;
 use lumen_winapi::{dpi, taskbar, tray, window_list};
 use tiny_skia::Pixmap;
@@ -89,6 +90,7 @@ fn main() -> Result<()> {
 
     let mut dock = Dock::new(window, metrics, config.dock.pinned.clone())?;
     dock.watch_taskbar();
+    dock.watch_recycle_bin();
     dock.reserve_space()?;
     dock.rebuild_model();
     dock.render();
@@ -107,6 +109,8 @@ fn main() -> Result<()> {
             load.count(&event);
             match event {
                 SurfaceEvent::PointerMove { x, y } => dock.pointer_moved(x, y),
+                SurfaceEvent::PointerDown { x, y } => dock.pointer_down(x, y),
+                SurfaceEvent::CaptureLost => dock.capture_lost(),
                 SurfaceEvent::PointerLeave => dock.pointer_left(),
                 SurfaceEvent::Click { x, y, button } => dock.clicked(x, y, button),
                 SurfaceEvent::Frame => {
@@ -117,6 +121,7 @@ fn main() -> Result<()> {
                 SurfaceEvent::ShellHook { code, handle } => dock.shell_event(code, handle),
                 SurfaceEvent::TaskbarCreated => dock.on_explorer_restart(),
                 SurfaceEvent::TaskbarMoved => dock.taskbar_moved(),
+                SurfaceEvent::RecycleBinChanged => dock.recycle_bin_changed(),
                 SurfaceEvent::Timer(SAFETY_TIMER) => dock.taskbar_moved(),
                 SurfaceEvent::Timer(FOLLOW_TIMER) => dock.taskbar_moved(),
                 SurfaceEvent::Timer(_) => {}
@@ -149,6 +154,14 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// A left-button press on a dock item, until release.
+struct Press {
+    key: ItemKey,
+    /// Where the press happened, in logical pixels (x from the centre line, y from the top).
+    start: (f32, f32),
+    dragging: bool,
+}
+
 /// Busy-loop detector: counts events and our own handling time per 10 s window, and logs
 /// only a window that was busy (debug) or looks like a runaway loop (warning). Three runaway loops so far (repaint feedback,
 /// replayed frame backlog, launch freeze) were found by counting events, so it stays.
@@ -172,6 +185,7 @@ impl LoadWatch {
             SurfaceEvent::PointerMove { .. } => "pointer-move",
             SurfaceEvent::PointerLeave => "pointer-leave",
             SurfaceEvent::Click { .. } => "click",
+            SurfaceEvent::PointerDown { .. } => "pointer-down",
             SurfaceEvent::Frame => "frame",
             SurfaceEvent::ShellHook { .. } => "shell-hook",
             SurfaceEvent::Timer(_) => "timer",
@@ -246,6 +260,12 @@ struct Dock {
     springs: Vec<Spring>,
     targets: Vec<f32>,
     pointer: Option<f32>,
+    /// Pointer height in logical pixels from the window's top, for drags.
+    pointer_y: Option<f32>,
+    /// Left button held on an item: maybe a click, maybe the start of a drag.
+    press: Option<Press>,
+    /// Items sliding to new places after a reorder: horizontal offset springing to 0.
+    shifts: HashMap<ItemKey, Spring>,
     simulated_pointer: Option<f32>,
 
     icon_service: IconService,
@@ -266,6 +286,9 @@ struct Dock {
     /// Last edge Windows granted, so renegotiations that change nothing stay quiet.
     reserved: Option<lumen_core::geometry::Rect>,
     taskbar_watch: Option<TaskbarWatch>,
+    recycle_watch: Option<RecycleBinWatch>,
+    /// What the Trash item shows: empty or full, and its menu's Empty entry.
+    trash: RecycleBinState,
 }
 
 impl Dock {
@@ -305,6 +328,9 @@ impl Dock {
             springs: Vec::new(),
             targets: Vec::new(),
             pointer: simulated_pointer,
+            pointer_y: None,
+            press: None,
+            shifts: HashMap::new(),
             simulated_pointer,
             icon_service: IconService::open()?,
             icons: HashMap::new(),
@@ -317,6 +343,8 @@ impl Dock {
             lift_target: 0.0,
             reserved: None,
             taskbar_watch: None,
+            recycle_watch: None,
+            trash: recycle_bin::query().unwrap_or_default(),
         };
         dock.compute_geometry();
         Ok(dock)
@@ -402,6 +430,7 @@ impl Dock {
         }
         self.registry.resync(&Win32Windows);
         self.watch_taskbar();
+        self.watch_recycle_bin();
         self.rebuild_model();
         self.render();
     }
@@ -433,6 +462,8 @@ impl Dock {
         let windows: Vec<WindowRecord> = self
             .registry
             .windows()
+            // The dock's own windows (a Windows confirmation dialog it opened, say) are not apps.
+            .filter(|w| w.pid != std::process::id())
             .map(|w| WindowRecord {
                 id: w.id,
                 aumid: window_list::app_user_model_id(w.id),
@@ -441,7 +472,7 @@ impl Dock {
                 minimized: w.minimized,
             })
             .collect();
-        let model = build_model(&self.pinned, &self.apps, &windows);
+        let model = build_model(&self.pinned, &self.apps, &windows).with_trash();
 
         let old: HashMap<ItemKey, Spring> = self
             .keys
@@ -473,6 +504,7 @@ impl Dock {
             let icon = match &item.key {
                 ItemKey::App(id) => self.icon_service.app(id, px, true),
                 ItemKey::Executable(path) => self.icon_service.file(path, px, true),
+                ItemKey::Trash => self.icon_service.recycle_bin(!self.trash.is_empty(), px),
             };
             match icon {
                 Ok(icon) => {
@@ -499,11 +531,7 @@ impl Dock {
     }
 
     fn layout(&self) -> dock::Layout {
-        layout_with(
-            &self.current_sizes(),
-            self.model.separator_before,
-            &self.metrics,
-        )
+        layout_with(&self.current_sizes(), &self.model.separators, &self.metrics)
     }
 
     /// Client pixel x → logical x relative to the dock's centre line.
@@ -511,21 +539,146 @@ impl Dock {
         (x as f32 - self.size.0 as f32 / 2.0) / self.scale
     }
 
-    fn pointer_moved(&mut self, x: i32, _y: i32) {
+    fn pointer_moved(&mut self, x: i32, y: i32) {
         // Windows sends a synthetic WM_MOUSEMOVE whenever the window under a resting pointer
         // is repainted. Answering it with another frame kept the dock rendering forever
         // (39 % CPU with the pointer parked on the dock), so only a real move retargets.
-        let x = Some(self.logical_x(x));
-        if self.pointer == x {
+        let (x, y) = (Some(self.logical_x(x)), Some(y as f32 / self.scale));
+        if self.pointer == x && self.pointer_y == y {
             return;
         }
         self.pointer = x;
+        self.pointer_y = y;
+        self.drag_moved();
         self.retarget();
     }
 
     fn pointer_left(&mut self) {
+        if self.press.as_ref().is_some_and(|p| p.dragging) {
+            return; // captured: the drag continues outside the window
+        }
         self.pointer = None;
+        self.pointer_y = None;
         self.retarget();
+    }
+
+    fn pointer_down(&mut self, x: i32, y: i32) {
+        let lx = self.logical_x(x);
+        let ly = y as f32 / self.scale;
+        let layout = self.layout();
+        self.press = hit_test(&layout, lx, &self.metrics)
+            .and_then(|i| self.model.items.get(i))
+            .map(|item| Press {
+                key: item.key.clone(),
+                start: (lx, ly),
+                dragging: false,
+            });
+    }
+
+    /// Top of the slab in logical pixels from the window's top.
+    fn slab_top(&self) -> f32 {
+        let m = &self.metrics;
+        self.size.1 as f32 / self.scale - m.edge_margin - m.slab_height()
+    }
+
+    /// Dropping here would take the dragged item out of the dock.
+    fn in_remove_zone(&self) -> bool {
+        self.pointer_y
+            .is_some_and(|y| y < self.slab_top() - dock::REMOVE_DISTANCE)
+    }
+
+    /// Start a drag once the pointer has travelled far enough, then keep the dragged pinned
+    /// item's place in the row under the pointer.
+    fn drag_moved(&mut self) {
+        let (Some(x), Some(y)) = (self.pointer, self.pointer_y) else {
+            return;
+        };
+        let pinned = self.model.pinned_count();
+        let Some(press) = self.press.as_mut() else {
+            return;
+        };
+        if !press.dragging {
+            let (sx, sy) = press.start;
+            let far = (x - sx).hypot(y - sy) >= dock::DRAG_THRESHOLD;
+            let index = self.model.items.iter().position(|i| i.key == press.key);
+            let draggable =
+                matches!(press.key, ItemKey::App(_)) && index.is_some_and(|i| i < pinned);
+            if !(far && draggable) {
+                return;
+            }
+            press.dragging = true;
+            debug!(key = ?press.key, "drag started");
+        }
+        let key = press.key.clone();
+        let layout = self.layout();
+        let Some(target) = dock::drop_index(&layout, pinned, x) else {
+            return;
+        };
+        let Some(current) = self.model.items.iter().position(|i| i.key == key) else {
+            return;
+        };
+        if target == current {
+            return;
+        }
+        let (ItemKey::App(from_id), ItemKey::App(to_id)) = (&key, &self.model.items[target].key)
+        else {
+            return;
+        };
+        let pos = |id: &str| self.pinned.iter().position(|p| p.eq_ignore_ascii_case(id));
+        let (Some(from), Some(to)) = (pos(from_id), pos(to_id)) else {
+            return;
+        };
+        // Everything that moves slides from where it was drawn to its new place.
+        let before: HashMap<ItemKey, f32> = self
+            .keys
+            .iter()
+            .cloned()
+            .zip(layout.slots.iter().map(|s| s.center_x))
+            .collect();
+        self.pinned = dock::move_item(&self.pinned, from, to);
+        self.rebuild_model();
+        let after = self.layout();
+        for (k, slot) in self.keys.iter().zip(&after.slots) {
+            let Some(old) = before.get(k) else { continue };
+            let carried = self.shifts.get(k).map_or(0.0, |s| s.value);
+            let shift = old + carried - slot.center_x;
+            if shift.abs() >= 0.5 {
+                self.shifts.insert(k.clone(), Spring::at(shift));
+            }
+        }
+    }
+
+    /// Drop: keep the new order, or take the item out of the dock if it was dragged well
+    /// above it. Either way the pinned list is saved.
+    fn finish_drag(&mut self, press: Press, allow_remove: bool) {
+        if allow_remove && self.in_remove_zone() {
+            if let ItemKey::App(id) = &press.key {
+                self.pinned = dock::toggle_pin(&self.pinned, id);
+                info!(app = %id, "removed from the dock by dragging it out");
+            }
+        } else {
+            info!("dock items reordered");
+        }
+        if let Err(err) = save_pins(&self.pinned) {
+            warn!(error = %err, "could not save the pinned items");
+        }
+        self.rebuild_model();
+        // Slide the dropped icon from under the pointer into its slot instead of snapping.
+        if let (Some(x), Some(i)) = (self.pointer, self.keys.iter().position(|k| *k == press.key)) {
+            if let Some(slot) = self.layout().slots.get(i) {
+                self.shifts
+                    .insert(press.key.clone(), Spring::at(x - slot.center_x));
+            }
+        }
+        self.retarget();
+    }
+
+    fn capture_lost(&mut self) {
+        if let Some(press) = self.press.take() {
+            if press.dragging {
+                self.finish_drag(press, false);
+            }
+        }
     }
 
     fn frame(&mut self) {
@@ -549,6 +702,13 @@ impl Dock {
         } else {
             settled = false;
         }
+        self.shifts.retain(|_, spring| {
+            spring.step(0.0, SpringParams::DOCK_MAGNIFY, dt);
+            !spring.is_settled(0.0)
+        });
+        if !self.shifts.is_empty() || self.press.as_ref().is_some_and(|p| p.dragging) {
+            settled = false;
+        }
         self.render();
         if !self.step_bounces() {
             settled = false;
@@ -559,19 +719,41 @@ impl Dock {
     }
 
     fn render(&mut self) {
-        let layout = self.layout();
+        let mut layout = self.layout();
         let running: Vec<bool> = self.model.items.iter().map(|i| i.is_running()).collect();
         let pointer = self.simulated_pointer.or(self.pointer);
-        let offsets = self.bounce_offsets();
-        let label = dock::hovered(&layout, pointer, &self.metrics)
-            .filter(|&i| offsets.get(i).copied().unwrap_or(0.0) == 0.0)
-            .and_then(|i| {
-                let item = self.model.items.get(i)?;
-                let text = self
-                    .labels
-                    .get(&item.key, &item.label, &self.metrics, self.scale)?;
-                Some((i, text))
-            });
+        let mut offsets = self.bounce_offsets();
+        let dragged = self
+            .press
+            .as_ref()
+            .filter(|p| p.dragging)
+            .and_then(|p| self.keys.iter().position(|k| *k == p.key));
+        let hovered = dock::hovered(&layout, pointer, &self.metrics);
+
+        // Sliding items, and the dragged one under the pointer (lifted as far as the window
+        // has room for; it cannot be drawn outside the dock's window).
+        for (i, slot) in layout.slots.iter_mut().enumerate() {
+            if let Some(spring) = self.keys.get(i).and_then(|k| self.shifts.get(k)) {
+                slot.center_x += spring.value;
+            }
+        }
+        let mut label_text = None;
+        if let (Some(i), Some(x), Some(y)) = (dragged, pointer, self.pointer_y) {
+            layout.slots[i].center_x = x;
+            let m = &self.metrics;
+            let lift = (self.slab_top() + m.padding - y).clamp(0.0, m.label_gap + m.label_height);
+            offsets[i] = offsets[i].max(lift);
+            if self.in_remove_zone() {
+                label_text = Some((i, "Remove".to_string()));
+            }
+        } else if let Some(i) = hovered.filter(|&i| offsets.get(i).copied().unwrap_or(0.0) == 0.0) {
+            label_text = self.model.items.get(i).map(|item| (i, item.label.clone()));
+        }
+        let label = label_text.and_then(|(i, text)| {
+            let key = self.keys.get(i)?;
+            let pixmap = self.labels.get(key, &text, &self.metrics, self.scale)?;
+            Some((i, pixmap))
+        });
         let frame = render::Frame {
             width: self.size.0,
             height: self.size.1,
@@ -610,6 +792,14 @@ impl Dock {
 
     fn clicked(&mut self, x: i32, y: i32, button: Button) {
         debug!(x, y, ?button, "click");
+        if button == Button::Left {
+            if let Some(press) = self.press.take() {
+                if press.dragging {
+                    self.finish_drag(press, true);
+                    return;
+                }
+            }
+        }
         let layout = self.layout();
         let Some(index) = hit_test(&layout, self.logical_x(x), &self.metrics) else {
             return;
@@ -638,6 +828,8 @@ impl Dock {
             info!(label = %item.label, "launching");
             apps::launch_detached(id);
             self.start_bounce(&item.key);
+        } else if item.key == ItemKey::Trash {
+            recycle_bin::open_detached();
         }
     }
 
@@ -659,7 +851,11 @@ impl Dock {
                 (*id, title)
             })
             .collect();
-        let lines = dock::context_menu(item, &titles, window_list::foreground());
+        let lines = if item.key == ItemKey::Trash {
+            dock::trash_menu(self.trash.is_empty())
+        } else {
+            dock::context_menu(item, &titles, window_list::foreground())
+        };
         let entries: Vec<MenuEntry> = lines
             .iter()
             .map(|line| match line {
@@ -708,12 +904,21 @@ impl Dock {
                     warn!(label = %item.label, "Windows refused to bring the window forward");
                 }
             }
-            dock::MenuCommand::Open => {
-                if let ItemKey::App(id) = &item.key {
+            dock::MenuCommand::Open => match &item.key {
+                ItemKey::App(id) => {
                     info!(label = %item.label, "launching");
                     apps::launch_detached(id);
                     self.start_bounce(&item.key);
                 }
+                ItemKey::Trash => recycle_bin::open_detached(),
+                ItemKey::Executable(_) => {}
+            },
+            dock::MenuCommand::EmptyTrash => {
+                info!(
+                    items = self.trash.items,
+                    "emptying the recycle bin (Windows will confirm)"
+                );
+                recycle_bin::empty_detached();
             }
             dock::MenuCommand::TogglePin => {
                 if let ItemKey::App(id) = &item.key {
@@ -731,6 +936,37 @@ impl Dock {
                     window_list::close(*id);
                 }
             }
+        }
+    }
+
+    /// Follow the Recycle Bin so the Trash icon shows full or empty. Re-registered after an
+    /// Explorer restart, which drops shell change notifications.
+    fn watch_recycle_bin(&mut self) {
+        self.recycle_watch = None;
+        match RecycleBinWatch::start(&self.window) {
+            Ok(watch) => self.recycle_watch = Some(watch),
+            Err(err) => {
+                warn!(error = %err, "cannot follow the recycle bin; the trash icon may be stale")
+            }
+        }
+        self.recycle_bin_changed();
+    }
+
+    fn recycle_bin_changed(&mut self) {
+        let state = match recycle_bin::query() {
+            Ok(state) => state,
+            Err(err) => {
+                debug!(error = %err, "could not read the recycle bin");
+                return;
+            }
+        };
+        let flipped = state.is_empty() != self.trash.is_empty();
+        self.trash = state;
+        if flipped {
+            debug!(items = state.items, "trash changed between empty and full");
+            self.icons.remove(&ItemKey::Trash);
+            self.load_icons();
+            self.render();
         }
     }
 

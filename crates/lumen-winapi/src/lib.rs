@@ -17,6 +17,7 @@ pub mod icons;
 pub mod layered;
 pub mod menu;
 pub mod monitor;
+pub mod recycle_bin;
 pub mod registry;
 pub mod taskbar;
 pub mod taskbar_watch;

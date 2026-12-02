@@ -24,14 +24,15 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, LoadCursorW, PostQuitMessage,
     RegisterClassW, SetTimer, ShowWindow, UpdateLayeredWindow, IDC_ARROW, MA_NOACTIVATE, SW_HIDE,
-    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SW_SHOWNOACTIVATE, ULW_ALPHA, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP,
+    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 use crate::handle::{OwnedWindow, RawHwnd, Sealed};
@@ -51,6 +52,15 @@ pub enum SurfaceEvent {
         y: i32,
     },
     PointerLeave,
+    /// The left button went down over the surface. The surface captures the pointer until
+    /// the button comes up, so moves keep arriving (with coordinates that may lie outside
+    /// the window) for a drag.
+    PointerDown {
+        x: i32,
+        y: i32,
+    },
+    /// Pointer capture ended without our button-up (another window took it, Alt+Tab).
+    CaptureLost,
     Click {
         x: i32,
         y: i32,
@@ -58,6 +68,8 @@ pub enum SurfaceEvent {
     },
     /// The frame timer fired: advance animations.
     Frame,
+    /// The shell reported a change in the Recycle Bin (`recycle_bin::RecycleBinWatch`).
+    RecycleBinChanged,
     /// The window moved to a monitor with a different DPI, or the DPI changed.
     DpiChanged(u32),
     /// Resolution or monitor layout changed.
@@ -103,6 +115,8 @@ pub(crate) fn push(event: SurfaceEvent) {
         // a menu after a minute replayed ~3,400 queued frames back to back at full CPU.
         match event {
             SurfaceEvent::Frame if queue.contains(&SurfaceEvent::Frame) => {}
+            SurfaceEvent::RecycleBinChanged if queue.contains(&SurfaceEvent::RecycleBinChanged) => {
+            }
             SurfaceEvent::PointerMove { .. }
                 if matches!(queue.last(), Some(SurfaceEvent::PointerMove { .. })) =>
             {
@@ -417,6 +431,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             push(SurfaceEvent::PointerLeave);
             0
         }
+        WM_LBUTTONDOWN => {
+            SetCapture(hwnd);
+            push(SurfaceEvent::PointerDown {
+                x: low_word_signed(lparam),
+                y: high_word_signed(lparam),
+            });
+            0
+        }
         WM_LBUTTONUP | WM_RBUTTONUP => {
             push(SurfaceEvent::Click {
                 x: low_word_signed(lparam),
@@ -427,6 +449,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     Button::Right
                 },
             });
+            if msg == WM_LBUTTONUP {
+                // Pushed after the click, so a drag ends with its drop, not a cancel.
+                ReleaseCapture();
+            }
+            0
+        }
+        WM_CAPTURECHANGED => {
+            push(SurfaceEvent::CaptureLost);
             0
         }
         // Clicking the dock must never take focus away from the user's app.
@@ -445,6 +475,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_DISPLAYCHANGE => {
             push(SurfaceEvent::DisplayChanged);
+            0
+        }
+        crate::recycle_bin::WM_RECYCLE_BIN_CHANGED => {
+            push(SurfaceEvent::RecycleBinChanged);
             0
         }
         crate::appbar::WM_APPBAR_CALLBACK => {

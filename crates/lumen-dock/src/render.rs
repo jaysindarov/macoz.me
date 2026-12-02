@@ -133,7 +133,7 @@ pub fn draw(frame: &Frame, out: &mut Vec<u8>) -> Option<()> {
     let icon_baseline = slab_y + (m.padding + m.icon_size) * s;
     let indicator_y = icon_baseline + (m.indicator_gap + m.indicator_size / 2.0) * s;
 
-    if let Some(sep) = frame.layout.separator_x {
+    for &sep in &frame.layout.separators_x {
         let x = center + sep * s;
         if let Some(rect) = tiny_skia::Rect::from_xywh(
             x - m.separator_width * s / 2.0,

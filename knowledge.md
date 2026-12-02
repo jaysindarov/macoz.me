@@ -388,6 +388,7 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 | 26 | 2026-12-02 | The taskbar stays auto-hidden; when it slides up the dock rises above it ("steps aside"). Followed by a WinEvent move hook, a 1 s safety read at rest and a 200 ms read while the taskbar is up | the user's choice over hiding the taskbar or letting it cover the dock. The hook alone proved unreliable on Windows 11 (§18), and one window-rect read a second costs nothing measurable (dock idle 0.05 %) |
 | 27 | 2026-12-02 | **Revises #2 for dock v1 text:** hover labels rasterise with `ab_glyph` from fonts Windows already has (Segoe UI Variable, then Segoe UI; CJK/Korean/Indic/symbol fonts loaded only when a name needs them), not `cosmic-text` + bundled Inter | a label is one short line; `ab_glyph` is pure Rust and small, and needs no font shipped before packaging exists. Cost: no shaping, so joined/reordered scripts (Arabic, Indic) render wrongly; a CJK fallback costs ~20 MB once loaded. `cosmic-text` + Inter return with the menu bar, which needs real text layout |
 | 28 | 2026-12-02 | Dock right-click menu v1 is a native Win32 popup (`TrackPopupMenu`), opened above the icon | Windows 11 themes it and it handles keyboard, accessibility and screen edges for free; a custom-drawn macOS-style menu needs the text stack the menu bar will bring (#27). Cost: looks like Windows, not macOS |
+| 29 | 2026-12-02 | The dock's Trash is the Windows Recycle Bin, named "Recycle Bin"; emptying goes through `SHEmptyRecycleBinW` with Windows' own confirmation | Windows users know it by that name and its confirmation dialog; Lumen never deletes anything permanently on its own |
 
 ---
 
@@ -780,4 +781,21 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
   often also opens Start or Task View in the guest, and a console started by `vmrun.sh` can
   flash its taskbar button, keeping the auto-hidden taskbar up. Reset the desktop and check a
   screenshot before measuring anything that depends on the taskbar or the pointer.
+
+**Trash and drag to reorder (2026-12-02)**
+- `SHChangeNotifyRegister` on the Recycle Bin's PIDL (`FOLDERID_RecycleBinFolder`, recursive,
+  shell + interrupt level) reports a recycled file within a second; `SHQueryRecycleBinW` then
+  gives the count. No polling. Re-register after an Explorer restart.
+- The Recycle Bin shell item (`::{645FF040-5081-101B-9F08-00AA002F954E}`) draws whichever icon
+  is current, so the dock caches it per state (`recycle-bin:full` / `recycle-bin:empty`).
+- `SHEmptyRecycleBinW`'s confirmation dialog belongs to the calling process; the dock showed
+  itself as a running app until its own windows were filtered out of the model.
+- A layered window gets pointer moves outside itself during a drag only with `SetCapture`;
+  `WM_CAPTURECHANGED` arrives for our own `ReleaseCapture` too, so the drop is handled first.
+- Drags cannot be drawn outside the dock's window (136 px tall); the dragged icon lifts as far
+  as the window allows and a "Remove" label shows when a drop would take it out.
+- VM harness: UTM scripting only clicks. Drags are injected in the guest with queued absolute
+  `mouse_event` moves (`SetCursorPos` moves can overtake the button events); mid-drag frames are
+  captured in the guest (`CopyFromScreen`) because a concurrent UTM screenshot breaks the
+  running `vmrun.sh`. The `vmrun.sh` console window also shows up in the dock while it runs.
 

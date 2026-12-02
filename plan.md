@@ -101,8 +101,10 @@ Visual parity with the reference
 - [ ] **Minimized window thumbnails** in their own section — capture the last frame with
       `PrintWindow` *before* minimize (a minimized window's live DWM thumbnail is blank)
 - [ ] **Stacks**: pin a folder (Downloads, Documents); fan / grid / list views, recents sort
-- [ ] **Trash**: `SHQueryRecycleBin` for full/empty art + count, `SHEmptyRecycleBin`,
-      drop-to-delete via `IDropTarget`, "Put Back" where the shell supports it
+- [~] **Trash done**: Recycle Bin at the right end after its own separator, full/empty icon
+      kept live by shell change notifications, click opens it, menu has Open and Empty Recycle
+      Bin (Windows confirms). Still to do: drop-to-delete via `IDropTarget`, "Put Back"
+      (`docs/phase1/13-dock-trash-full.png`)
 - [~] Motion: **magnification curve + springs, launch bounce done**; open/close, genie minimize to do —
       all driven by `tokens.json` spring constants
 
@@ -114,8 +116,9 @@ Interaction
       ellipsis past 320 px (`docs/phase1/10-dock-hover-label.png`). Text via `ab_glyph` and
       system fonts for now (#27); shaping for Arabic/Indic names still to do
 - [~] **Click to launch/focus/minimize done; right-click menu done** (window list, Keep in Dock,
-      Open/Quit; `docs/phase1/11-dock-context-menu.png`). Still to do: Open at Login,
-      middle-click new instance, drag to reorder
+      Open/Quit; `docs/phase1/11-dock-context-menu.png`). **Drag to reorder done**
+      (pinned items; drag well above the dock to remove; `docs/phase1/14-…`, `15-…`).
+      Still to do: Open at Login, middle-click new instance, drag a running app in to pin it
 - [ ] Drag-and-drop files onto dock items (`IDropTarget` + `ShellExecuteEx`)
 - [ ] Hover previews via `DwmRegisterThumbnail`
 - [ ] Autohide + reveal on edge proximity; position left/bottom/right; size +

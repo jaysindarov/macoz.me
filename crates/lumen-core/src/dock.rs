@@ -182,6 +182,8 @@ pub enum ItemKey {
     App(String),
     /// Windows that match no installed app, grouped by executable path.
     Executable(String),
+    /// The Recycle Bin, always last, after its own separator (macOS's Trash).
+    Trash,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,8 +205,33 @@ impl DockItem {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DockModel {
     pub items: Vec<DockItem>,
-    /// Index of the first unpinned item, if there is a separator before it.
-    pub separator_before: Option<usize>,
+    /// Indices of items with a separator line before them: the first unpinned app, and
+    /// the Trash.
+    pub separators: Vec<usize>,
+}
+
+/// Label of the Trash item. Windows users know it by this name.
+pub const TRASH_LABEL: &str = "Recycle Bin";
+
+impl DockModel {
+    /// Append the Trash item after a separator.
+    pub fn with_trash(mut self) -> Self {
+        if !self.items.is_empty() {
+            self.separators.push(self.items.len());
+        }
+        self.items.push(DockItem {
+            key: ItemKey::Trash,
+            label: TRASH_LABEL.to_string(),
+            pinned: false,
+            windows: Vec::new(),
+        });
+        self
+    }
+
+    /// How many items at the front are pinned apps (the part drag-to-reorder may change).
+    pub fn pinned_count(&self) -> usize {
+        self.items.iter().take_while(|i| i.pinned).count()
+    }
 }
 
 /// Build the row. `pinned` is the configured order of app IDs; IDs that are not installed
@@ -255,11 +282,11 @@ pub fn build_model(pinned: &[String], apps: &[AppRecord], windows: &[WindowRecor
         }
     }
 
-    let separator_before = (pinned_count > 0 && items.len() > pinned_count).then_some(pinned_count);
-    DockModel {
-        items,
-        separator_before,
-    }
+    let separators = (pinned_count > 0 && items.len() > pinned_count)
+        .then_some(pinned_count)
+        .into_iter()
+        .collect();
+    DockModel { items, separators }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -292,7 +319,7 @@ pub struct Slot {
 /// Magnification is computed against these, so items do not chase the pointer.
 pub fn rest_centers(model: &DockModel, m: &Metrics) -> Vec<f32> {
     let sizes = vec![m.icon_size; model.items.len()];
-    layout_with(&sizes, model.separator_before, m)
+    layout_with(&sizes, &model.separators, m)
         .slots
         .iter()
         .map(|s| s.center_x)
@@ -315,7 +342,8 @@ pub fn target_sizes(model: &DockModel, pointer_x: Option<f32>, m: &Metrics) -> V
 pub struct Layout {
     pub slots: Vec<Slot>,
     /// Centre of the separator, if any, relative to the dock centre.
-    pub separator_x: Option<f32>,
+    /// Centre of each separator line, relative to the dock centre.
+    pub separators_x: Vec<f32>,
     /// Width of the slab, including padding.
     pub slab_width: f32,
 }
@@ -350,6 +378,58 @@ pub enum MenuCommand {
     TogglePin,
     /// Ask every window of the app to close.
     Quit,
+    /// Empty the Recycle Bin (Windows asks for confirmation).
+    EmptyTrash,
+}
+
+/// The Trash item's menu: Open, then Empty Recycle Bin (only when there is something in it).
+pub fn trash_menu(empty: bool) -> Vec<MenuLine> {
+    vec![
+        MenuLine::Command {
+            command: MenuCommand::Open,
+            text: "Open".into(),
+            checked: false,
+            enabled: true,
+        },
+        MenuLine::Separator,
+        MenuLine::Command {
+            command: MenuCommand::EmptyTrash,
+            text: "Empty Recycle Bin\u{2026}".into(),
+            checked: false,
+            enabled: !empty,
+        },
+    ]
+}
+
+/// Pointer travel (logical px) before a press on an item becomes a drag rather than a click.
+pub const DRAG_THRESHOLD: f32 = 4.0;
+/// How far above the slab (logical px) a pinned item must be dropped to leave the dock.
+pub const REMOVE_DISTANCE: f32 = 64.0;
+
+/// Where a dragged pinned item belongs: the pinned slot whose centre is nearest the pointer.
+/// Only the first `pinned` slots take part; running apps and the Trash keep their places.
+pub fn drop_index(layout: &Layout, pinned: usize, x: f32) -> Option<usize> {
+    layout
+        .slots
+        .iter()
+        .take(pinned)
+        .enumerate()
+        .min_by(|a, b| {
+            (a.1.center_x - x)
+                .abs()
+                .total_cmp(&(b.1.center_x - x).abs())
+        })
+        .map(|(i, _)| i)
+}
+
+/// `items` with the element at `from` moved to `to` (indices into the original order).
+pub fn move_item<T: Clone>(items: &[T], from: usize, to: usize) -> Vec<T> {
+    let mut out = items.to_vec();
+    if from < out.len() && to < out.len() && from != to {
+        let it = out.remove(from);
+        out.insert(to, it);
+    }
+    out
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -474,18 +554,24 @@ pub fn label_box(
 }
 
 /// Lay out items of the given sizes, centred on 0.
-pub fn layout_with(sizes: &[f32], separator_before: Option<usize>, m: &Metrics) -> Layout {
+pub fn layout_with(sizes: &[f32], separators: &[usize], m: &Metrics) -> Layout {
     let sep_space = m.separator_width + 2.0 * m.item_gap;
+    // A separator needs an item on each side; duplicates count once.
+    let mut seps: Vec<usize> = separators
+        .iter()
+        .copied()
+        .filter(|&i| i > 0 && i < sizes.len())
+        .collect();
+    seps.sort_unstable();
+    seps.dedup();
+
     let mut content = sizes.iter().sum::<f32>() + m.item_gap * sizes.len().saturating_sub(1) as f32;
-    let has_separator = separator_before.is_some_and(|i| i > 0 && i < sizes.len());
-    if has_separator {
-        content += sep_space - m.item_gap;
-    }
+    content += seps.len() as f32 * (sep_space - m.item_gap);
 
     let mut x = -content / 2.0;
     let mut slots = Vec::with_capacity(sizes.len());
     for (i, size) in sizes.iter().enumerate() {
-        if has_separator && separator_before == Some(i) {
+        if seps.contains(&i) {
             // Replace the normal gap before this item with gap + line + gap.
             x += sep_space - m.item_gap;
         }
@@ -496,14 +582,17 @@ pub fn layout_with(sizes: &[f32], separator_before: Option<usize>, m: &Metrics) 
         x += size + m.item_gap;
     }
     // Exactly halfway between the two neighbours' edges.
-    let separator_x = separator_before.filter(|_| has_separator).map(|i| {
-        let left_edge = slots[i - 1].center_x + slots[i - 1].size / 2.0;
-        let right_edge = slots[i].center_x - slots[i].size / 2.0;
-        (left_edge + right_edge) / 2.0
-    });
+    let separators_x = seps
+        .iter()
+        .map(|&i| {
+            let left_edge = slots[i - 1].center_x + slots[i - 1].size / 2.0;
+            let right_edge = slots[i].center_x - slots[i].size / 2.0;
+            (left_edge + right_edge) / 2.0
+        })
+        .collect();
     Layout {
         slots,
-        separator_x,
+        separators_x,
         slab_width: content + 2.0 * m.padding,
     }
 }
@@ -578,6 +667,84 @@ impl Spring {
 
     pub fn is_settled(&self, target: f32) -> bool {
         (self.value - target).abs() < 0.05 && self.velocity.abs() < 0.5
+    }
+}
+
+#[cfg(test)]
+mod trash_and_drag_tests {
+    use super::*;
+
+    fn app(id: &str) -> AppRecord {
+        AppRecord {
+            app_id: id.into(),
+            display_name: id.into(),
+            target_path: None,
+        }
+    }
+
+    #[test]
+    fn trash_goes_last_after_its_own_separator() {
+        let apps = vec![app("A"), app("B")];
+        let model = build_model(&["A".into(), "B".into()], &apps, &[]).with_trash();
+        assert_eq!(model.items.last().unwrap().key, ItemKey::Trash);
+        assert_eq!(model.separators, [2]);
+        assert_eq!(model.pinned_count(), 2);
+    }
+
+    #[test]
+    fn an_empty_dock_still_has_the_trash_and_no_separator() {
+        let model = build_model(&[], &[], &[]).with_trash();
+        assert_eq!(model.items.len(), 1);
+        assert!(model.separators.is_empty());
+    }
+
+    #[test]
+    fn two_separators_lay_out_symmetrically() {
+        let m = Metrics::default();
+        let layout = layout_with(&[48.0; 4], &[1, 3], &m);
+        assert_eq!(layout.separators_x.len(), 2);
+        let first = layout.slots[0].center_x;
+        let last = layout.slots[3].center_x;
+        assert!((first + last).abs() < 1e-3, "centred: {first} {last}");
+        assert!(layout.separators_x[0] < layout.slots[1].center_x);
+        assert!(layout.separators_x[1] > layout.slots[2].center_x);
+    }
+
+    #[test]
+    fn trash_menu_greys_out_empty_when_nothing_is_in_it() {
+        let lines = trash_menu(true);
+        assert!(matches!(
+            lines.last(),
+            Some(MenuLine::Command {
+                command: MenuCommand::EmptyTrash,
+                enabled: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            trash_menu(false).last(),
+            Some(MenuLine::Command { enabled: true, .. })
+        ));
+    }
+
+    #[test]
+    fn drop_index_picks_the_nearest_pinned_slot_only() {
+        let m = Metrics::default();
+        let layout = layout_with(&[48.0; 5], &[3], &m);
+        let c = |i: usize| layout.slots[i].center_x;
+        assert_eq!(drop_index(&layout, 3, c(0) - 100.0), Some(0));
+        assert_eq!(drop_index(&layout, 3, c(1) + 5.0), Some(1));
+        // Past the last pinned slot it stays the last pinned slot.
+        assert_eq!(drop_index(&layout, 3, c(4)), Some(2));
+        assert_eq!(drop_index(&layout, 0, 0.0), None);
+    }
+
+    #[test]
+    fn move_item_reorders_and_ignores_bad_indices() {
+        let v = ["a", "b", "c", "d"];
+        assert_eq!(move_item(&v, 0, 2), ["b", "c", "a", "d"]);
+        assert_eq!(move_item(&v, 3, 0), ["d", "a", "b", "c"]);
+        assert_eq!(move_item(&v, 1, 9), v);
     }
 }
 
@@ -767,7 +934,7 @@ mod label_tests {
     #[test]
     fn hovered_needs_a_pointer_over_an_item() {
         let m = Metrics::default();
-        let layout = layout_with(&[48.0, 48.0, 48.0], None, &m);
+        let layout = layout_with(&[48.0, 48.0, 48.0], &[], &m);
         assert_eq!(hovered(&layout, None, &m), None);
         assert_eq!(hovered(&layout, Some(0.0), &m), Some(1));
         assert_eq!(hovered(&layout, Some(400.0), &m), None);
@@ -929,7 +1096,7 @@ mod tests {
         let model = build_model(&pinned, &apps(), &[]);
         let labels: Vec<_> = model.items.iter().map(|i| i.label.as_str()).collect();
         assert_eq!(labels, ["Task Manager", "File Explorer"]);
-        assert_eq!(model.separator_before, None);
+        assert!(model.separators.is_empty());
     }
 
     #[test]
@@ -957,7 +1124,7 @@ mod tests {
             ItemKey::Executable(r"c:\tools\thing.exe".into())
         );
         assert_eq!(model.items[2].label, "thing.exe");
-        assert_eq!(model.separator_before, Some(1));
+        assert_eq!(model.separators, [1]);
     }
 
     #[test]
@@ -972,7 +1139,7 @@ mod tests {
     #[test]
     fn with_nothing_pinned_there_is_no_separator() {
         let windows = vec![win(1, None, Some(r"C:\Windows\explorer.exe"))];
-        assert_eq!(build_model(&[], &apps(), &windows).separator_before, None);
+        assert!(build_model(&[], &apps(), &windows).separators.is_empty());
     }
 
     // --- geometry ---------------------------------------------------------------------
@@ -995,7 +1162,7 @@ mod tests {
     #[test]
     fn the_row_is_centred_and_spaced_by_the_gap() {
         let m = Metrics::default();
-        let layout = layout_with(&[48.0, 48.0, 48.0], None, &m);
+        let layout = layout_with(&[48.0, 48.0, 48.0], &[], &m);
         assert!(
             (layout.slots[1].center_x).abs() < 1e-4,
             "middle item sits on the centre line"
@@ -1012,10 +1179,10 @@ mod tests {
     #[test]
     fn the_separator_sits_exactly_between_its_neighbours() {
         let m = Metrics::default();
-        let layout = layout_with(&[48.0, 48.0, 48.0], Some(2), &m);
+        let layout = layout_with(&[48.0, 48.0, 48.0], &[2], &m);
         let left = layout.slots[1].center_x + 24.0;
         let right = layout.slots[2].center_x - 24.0;
-        let sep = layout.separator_x.unwrap();
+        let sep = layout.separators_x[0];
         assert!((sep - (left + right) / 2.0).abs() < 1e-4);
         assert!(right - left > m.item_gap, "separator adds space");
     }
@@ -1032,7 +1199,7 @@ mod tests {
                     windows: vec![],
                 })
                 .collect(),
-            separator_before: None,
+            separators: Vec::new(),
         };
         let rest = rest_centers(&model, &m);
         let sizes = target_sizes(&model, Some(rest[2]), &m);
@@ -1077,7 +1244,7 @@ mod tests {
     #[test]
     fn hit_testing_covers_icons_and_the_gaps_between_them() {
         let m = Metrics::default();
-        let layout = layout_with(&[48.0, 48.0, 48.0], None, &m);
+        let layout = layout_with(&[48.0, 48.0, 48.0], &[], &m);
         let c1 = layout.slots[1].center_x;
         assert_eq!(hit_test(&layout, c1, &m), Some(1));
         assert_eq!(

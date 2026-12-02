@@ -340,10 +340,10 @@ fn dump(caps: &Caps) -> Result<()> {
     let pins = Config::load_or_create()
         .map(|c| c.dock.pinned)
         .unwrap_or_default();
-    let model = lumen_core::dock::build_model(&pins, &records, &windows);
+    let model = lumen_core::dock::build_model(&pins, &records, &windows).with_trash();
     println!("\ndock model ({} items):", model.items.len());
     for (i, item) in model.items.iter().enumerate() {
-        if model.separator_before == Some(i) {
+        if model.separators.contains(&i) {
             println!("  ----");
         }
         println!(

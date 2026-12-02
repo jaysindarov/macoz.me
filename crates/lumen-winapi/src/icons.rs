@@ -184,6 +184,19 @@ impl IconService {
         )
     }
 
+    /// The Recycle Bin's icon, full or empty. Cached per state: the shell draws whichever is
+    /// current, so the first extraction in each state fills that state's slot.
+    pub fn recycle_bin(&mut self, full: bool, size: u32) -> Result<lumen_core::CachedIcon> {
+        let key = if full {
+            "recycle-bin:full"
+        } else {
+            "recycle-bin:empty"
+        };
+        self.get(key, size, true, || {
+            for_path(crate::recycle_bin::PARSING_NAME, size)
+        })
+    }
+
     fn get(
         &mut self,
         key: &str,
