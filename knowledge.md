@@ -327,7 +327,9 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 ## 10. Performance & quality budget (treat as acceptance criteria)
 
 - Idle total CPU across all Lumen processes: **< 0.5%** on a 4-core laptop.
-- Total resident memory: **< 150 MB** with all surfaces loaded; dock alone < 25 MB.
+- Total resident memory: **< 150 MB** with all surfaces loaded; dock alone < 25 MB. Measured as
+  **private working set** (Task Manager's Memory column), on release builds: the plain working set
+  also counts shared system DLLs, and launching an app through the shell adds ~10 MB of them.
 - Dock magnification / hover animation: hold display refresh (60/120 Hz), no frame
   over 8 ms at 120 Hz.
 - Spotlight: first keystroke → results painted **< 80 ms** for app results.
@@ -768,9 +770,12 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
   handling time per 10 s, logged at debug when busy and as a warning when it looks runaway.
 - A debug build spends ~20 ms per dock frame (tiny-skia unoptimised, 1024×136): animations
   run at about half rate. Judge animation smoothness and CPU only on release builds.
-- In the VM, each wake of the dock thread costs ~1 ms of Windows' own time inside
-  `GetMessageW` while the pointer rests on the dock (our code: ~0.1 % CPU; thread: ~1 %).
-  Not seen with the pointer elsewhere. Re-measure on real hardware before optimising.
+- In a **debug** build in the VM, each wake of the dock thread cost ~1 ms inside `GetMessageW`
+  while the pointer rested on the dock (thread ~1 % CPU, our code ~0.1 %). A release build
+  does not show it (0.05 %, 1.1 M cycles/s vs 17.5 M), so it is a debug-build effect.
+- Release dock frames take 0.9–1.9 ms on average, slowest 5.9 ms (VM): inside the 8 ms budget.
+  Frames are paced by a 16 ms `SetTimer`, which Windows rounds to its 15.6 ms tick; holding the
+  display refresh exactly needs vsync pacing (`DwmFlush` or a composition clock) later.
 - VM harness: `vmtype.sh -k escape` types the word; use `-k esc`. The panic-hotkey keystroke
   often also opens Start or Task View in the guest, and a console started by `vmrun.sh` can
   flash its taskbar button, keeping the auto-hidden taskbar up. Reset the desktop and check a

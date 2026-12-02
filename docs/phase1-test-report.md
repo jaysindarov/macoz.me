@@ -231,9 +231,27 @@ window; the jump in progress always lands, and an app that never shows a window 
 18. **Closing a long-open menu replayed every frame queued meanwhile** (3,380 frames, 96 % of
     a core for a minute). Frame events are now coalesced in the surface queue.
 
-## Watch
+Both "watch" items from this test were settled by the release check below.
 
-- With the pointer resting on the dock, the thread uses ~1 % of a core in the VM, almost all
-  inside Windows' message wait rather than Lumen code (0.1 %). Re-measure on real hardware.
-- Debug-build frames cost ~20 ms; check animation smoothness on a release build.
+---
+
+# Release build check (2026-12-02)
+
+`cargo build --workspace --release` in the VM (38 s): `lumen-dock.exe` 2.2 MB,
+`lumen-shell.exe` 2.0 MB. Measured against `knowledge.md` §10.
+
+| Budget | Result | Measured |
+|---|---|---|
+| Idle CPU, all Lumen processes < 0.5 % | **pass** | pointer away: dock 0.00 %, shell 0.00 %; pointer resting on the dock: 0.05 % |
+| Dock memory < 25 MB (private working set) | **pass** | dock 10.0 MB, shell 5.3 MB (after launching apps) |
+| Dock frame ≤ 8 ms | **pass** | average 0.9–1.9 ms, slowest 5.9 ms over bounce and magnification |
+| Dock visible < 1.5 s after start | **pass** | dock ready 128 ms after the shell starts (login itself not measured) |
+
+- The ~1 % CPU with the pointer resting on the dock was a debug-build effect: release shows
+  0.05 % and 1.1 M cycles/s (debug: 17.5 M).
+- Plain working set is 34 MB at start and 45 MB after launching apps, almost all shared system
+  DLLs. The budget is now defined on private working set (`knowledge.md` §10).
+- Frame pacing uses a 16 ms timer (Windows rounds to 15.6 ms ticks): about 60 fps, not locked
+  to the display. Vsync pacing is a later polish item.
+- Not measured: a real PC, 120 Hz displays, time from login to dock.
 

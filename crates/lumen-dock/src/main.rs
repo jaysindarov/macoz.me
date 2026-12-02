@@ -109,7 +109,11 @@ fn main() -> Result<()> {
                 SurfaceEvent::PointerMove { x, y } => dock.pointer_moved(x, y),
                 SurfaceEvent::PointerLeave => dock.pointer_left(),
                 SurfaceEvent::Click { x, y, button } => dock.clicked(x, y, button),
-                SurfaceEvent::Frame => dock.frame(),
+                SurfaceEvent::Frame => {
+                    let started = Instant::now();
+                    dock.frame();
+                    load.frame(started.elapsed());
+                }
                 SurfaceEvent::ShellHook { code, handle } => dock.shell_event(code, handle),
                 SurfaceEvent::TaskbarCreated => dock.on_explorer_restart(),
                 SurfaceEvent::TaskbarMoved => dock.taskbar_moved(),
@@ -153,6 +157,9 @@ struct LoadWatch {
     since: Option<Instant>,
     events: HashMap<&'static str, u32>,
     busy: std::time::Duration,
+    frames: u32,
+    frame_time: std::time::Duration,
+    slowest_frame: std::time::Duration,
 }
 
 impl LoadWatch {
@@ -175,6 +182,13 @@ impl LoadWatch {
         *self.events.entry(name).or_default() += 1;
     }
 
+    /// One animation frame (step, draw, present) and how long it took.
+    fn frame(&mut self, spent: std::time::Duration) {
+        self.frames += 1;
+        self.frame_time += spent;
+        self.slowest_frame = self.slowest_frame.max(spent);
+    }
+
     fn busy(&mut self, spent: std::time::Duration) {
         self.busy += spent;
         let since = *self.since.get_or_insert_with(Instant::now);
@@ -189,6 +203,14 @@ impl LoadWatch {
             warn!(events = ?self.events, busy_ms, "dock busy for most of the last 10 s: a runaway loop?");
         } else if self.busy > Self::WINDOW / 20 {
             debug!(events = ?self.events, busy_ms, "dock busy in the last 10 s");
+        }
+        if self.frames > 0 {
+            debug!(
+                frames = self.frames,
+                avg_ms = self.frame_time.as_secs_f64() * 1000.0 / self.frames as f64,
+                slowest_ms = self.slowest_frame.as_secs_f64() * 1000.0,
+                "frame times in the last 10 s"
+            );
         }
         *self = Self::default();
     }
