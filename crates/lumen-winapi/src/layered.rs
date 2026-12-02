@@ -96,7 +96,23 @@ thread_local! {
 }
 
 pub(crate) fn push(event: SurfaceEvent) {
-    EVENTS.with(|e| e.borrow_mut().push(event));
+    EVENTS.with(|e| {
+        let mut queue = e.borrow_mut();
+        // Coalesce what only matters once per drain. A modal loop (a popup menu) keeps
+        // dispatching the frame timer while the surface cannot drain; without this, closing
+        // a menu after a minute replayed ~3,400 queued frames back to back at full CPU.
+        match event {
+            SurfaceEvent::Frame if queue.contains(&SurfaceEvent::Frame) => {}
+            SurfaceEvent::PointerMove { .. }
+                if matches!(queue.last(), Some(SurfaceEvent::PointerMove { .. })) =>
+            {
+                if let Some(last) = queue.last_mut() {
+                    *last = event;
+                }
+            }
+            _ => queue.push(event),
+        }
+    });
 }
 
 /// Take everything queued since the last call.

@@ -34,6 +34,9 @@ pub struct Metrics {
     pub label_gap: f32,
     pub label_max_width: f32,
     pub label_radius: f32,
+    /// Launch bounce: how high the icon jumps and how long one jump takes.
+    pub bounce_height: f32,
+    pub bounce_period: f32,
 }
 
 impl Default for Metrics {
@@ -55,6 +58,8 @@ impl Default for Metrics {
             label_gap: 8.0,
             label_max_width: 320.0,
             label_radius: 6.0,
+            bounce_height: 20.0,
+            bounce_period: 0.6,
         }
     }
 }
@@ -315,6 +320,25 @@ pub struct Layout {
     pub slab_width: f32,
 }
 
+/// Longest an icon keeps bouncing for an app that never shows a window.
+pub const BOUNCE_LIMIT_SECS: f32 = 10.0;
+
+/// How high a launching icon is above its resting place `t` seconds into the bounce, or
+/// `None` once the bounce is over. Each jump is a parabola (it falls like a ball), jumps
+/// repeat until `stop_at` (the moment the app showed a window, or the time limit), and the
+/// current jump always lands first: an icon never snaps down from mid-air.
+pub fn bounce_offset(t: f32, stop_at: Option<f32>, m: &Metrics) -> Option<f32> {
+    let period = m.bounce_period.max(0.01);
+    let stop = stop_at.unwrap_or(BOUNCE_LIMIT_SECS).min(BOUNCE_LIMIT_SECS);
+    // Land at the end of the jump in progress when the stop came (at least one jump).
+    let end = ((stop / period).ceil().max(1.0)) * period;
+    if t < 0.0 || t >= end {
+        return None;
+    }
+    let u = (t / period).fract();
+    Some(4.0 * m.bounce_height * u * (1.0 - u))
+}
+
 /// What a dock item's right-click menu line does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuCommand {
@@ -554,6 +578,54 @@ impl Spring {
 
     pub fn is_settled(&self, target: f32) -> bool {
         (self.value - target).abs() < 0.05 && self.velocity.abs() < 0.5
+    }
+}
+
+#[cfg(test)]
+mod bounce_tests {
+    use super::*;
+
+    #[test]
+    fn jumps_peak_mid_period_and_touch_down_between() {
+        let m = Metrics::default();
+        let p = m.bounce_period;
+        assert_eq!(bounce_offset(0.0, None, &m), Some(0.0));
+        let peak = bounce_offset(p / 2.0, None, &m).unwrap();
+        assert!((peak - m.bounce_height).abs() < 1e-3);
+        let low = bounce_offset(p * 3.0 + 0.001, None, &m).unwrap();
+        assert!(low < 0.5);
+    }
+
+    #[test]
+    fn a_stop_mid_jump_lets_that_jump_land() {
+        let m = Metrics::default();
+        let p = m.bounce_period;
+        let stop = Some(p * 1.25);
+        assert!(bounce_offset(p * 1.9, stop, &m).unwrap() > 0.0);
+        assert_eq!(bounce_offset(p * 2.0, stop, &m), None);
+    }
+
+    #[test]
+    fn an_immediate_stop_still_bounces_once() {
+        let m = Metrics::default();
+        assert!(bounce_offset(m.bounce_period / 2.0, Some(0.0), &m).is_some());
+        assert_eq!(bounce_offset(m.bounce_period, Some(0.0), &m), None);
+    }
+
+    #[test]
+    fn bouncing_gives_up_after_the_limit() {
+        let m = Metrics::default();
+        assert!(bounce_offset(BOUNCE_LIMIT_SECS - 0.1, None, &m).is_some());
+        assert_eq!(
+            bounce_offset(BOUNCE_LIMIT_SECS + m.bounce_period, None, &m),
+            None
+        );
+    }
+
+    #[test]
+    fn the_window_has_room_for_a_magnified_icon_to_bounce() {
+        let m = Metrics::default();
+        assert!(m.bounce_height <= m.label_gap + m.label_height);
     }
 }
 

@@ -100,8 +100,11 @@ fn main() -> Result<()> {
         "dock ready"
     );
 
+    let mut load = LoadWatch::default();
     'run: while tray::pump_one() {
+        let busy_from = Instant::now();
         for event in layered::drain_events() {
+            load.count(&event);
             match event {
                 SurfaceEvent::PointerMove { x, y } => dock.pointer_moved(x, y),
                 SurfaceEvent::PointerLeave => dock.pointer_left(),
@@ -133,11 +136,62 @@ fn main() -> Result<()> {
                 }
             }
         }
+        // Time a popup menu was open is the user's, not ours.
+        load.busy(busy_from.elapsed().saturating_sub(dock.take_modal_time()));
     }
     // Dropping the dock drops its AppBar, which gives the reserved strip back (ABM_REMOVE).
     drop(dock);
     info!("dock exited cleanly");
     Ok(())
+}
+
+/// Busy-loop detector: counts events and our own handling time per 10 s window, and logs
+/// only a window that was busy (debug) or looks like a runaway loop (warning). Three runaway loops so far (repaint feedback,
+/// replayed frame backlog, launch freeze) were found by counting events, so it stays.
+#[derive(Default)]
+struct LoadWatch {
+    since: Option<Instant>,
+    events: HashMap<&'static str, u32>,
+    busy: std::time::Duration,
+}
+
+impl LoadWatch {
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+    /// More events than this in one window suggests a feedback loop.
+    const RUNAWAY_EVENTS: u32 = 2_000;
+
+    fn count(&mut self, event: &SurfaceEvent) {
+        let name = match event {
+            SurfaceEvent::PointerMove { .. } => "pointer-move",
+            SurfaceEvent::PointerLeave => "pointer-leave",
+            SurfaceEvent::Click { .. } => "click",
+            SurfaceEvent::Frame => "frame",
+            SurfaceEvent::ShellHook { .. } => "shell-hook",
+            SurfaceEvent::Timer(_) => "timer",
+            SurfaceEvent::TaskbarMoved => "taskbar-moved",
+            SurfaceEvent::AppBarPositionChanged => "appbar",
+            _ => "other",
+        };
+        *self.events.entry(name).or_default() += 1;
+    }
+
+    fn busy(&mut self, spent: std::time::Duration) {
+        self.busy += spent;
+        let since = *self.since.get_or_insert_with(Instant::now);
+        if since.elapsed() < Self::WINDOW {
+            return;
+        }
+        let total: u32 = self.events.values().sum();
+        let busy_ms = self.busy.as_millis() as u64;
+        // Animations legitimately keep a debug build busy for a few seconds; a runaway loop
+        // keeps it busy for most of the window, or floods it with events.
+        if total > Self::RUNAWAY_EVENTS || self.busy > Self::WINDOW * 3 / 5 {
+            warn!(events = ?self.events, busy_ms, "dock busy for most of the last 10 s: a runaway loop?");
+        } else if self.busy > Self::WINDOW / 20 {
+            debug!(events = ?self.events, busy_ms, "dock busy in the last 10 s");
+        }
+        *self = Self::default();
+    }
 }
 
 fn metrics_from(config: &Config) -> Metrics {
@@ -175,6 +229,11 @@ struct Dock {
     icon_service: IconService,
     icons: HashMap<ItemKey, Pixmap>,
     labels: labels::Labels,
+    /// Icons bouncing while their app starts: when the bounce began, and how many seconds
+    /// in the app showed a window (the bounce then finishes its current jump).
+    bounces: HashMap<ItemKey, (Instant, Option<f32>)>,
+    /// How long popup menus held the thread since the last `take_modal_time`.
+    modal_time: std::time::Duration,
     last_frame: Instant,
     pixels: Vec<u8>,
 
@@ -228,6 +287,8 @@ impl Dock {
             icon_service: IconService::open()?,
             icons: HashMap::new(),
             labels: labels::Labels::new(),
+            bounces: HashMap::new(),
+            modal_time: std::time::Duration::ZERO,
             last_frame: Instant::now(),
             pixels: Vec::new(),
             lift: Spring::at(0.0),
@@ -467,6 +528,9 @@ impl Dock {
             settled = false;
         }
         self.render();
+        if !self.step_bounces() {
+            settled = false;
+        }
         if settled {
             self.window.set_animating(false);
         }
@@ -476,13 +540,16 @@ impl Dock {
         let layout = self.layout();
         let running: Vec<bool> = self.model.items.iter().map(|i| i.is_running()).collect();
         let pointer = self.simulated_pointer.or(self.pointer);
-        let label = dock::hovered(&layout, pointer, &self.metrics).and_then(|i| {
-            let item = self.model.items.get(i)?;
-            let text = self
-                .labels
-                .get(&item.key, &item.label, &self.metrics, self.scale)?;
-            Some((i, text))
-        });
+        let offsets = self.bounce_offsets();
+        let label = dock::hovered(&layout, pointer, &self.metrics)
+            .filter(|&i| offsets.get(i).copied().unwrap_or(0.0) == 0.0)
+            .and_then(|i| {
+                let item = self.model.items.get(i)?;
+                let text = self
+                    .labels
+                    .get(&item.key, &item.label, &self.metrics, self.scale)?;
+                Some((i, text))
+            });
         let frame = render::Frame {
             width: self.size.0,
             height: self.size.1,
@@ -493,6 +560,7 @@ impl Dock {
             running: &running,
             icons: &self.icons,
             label,
+            offsets: &offsets,
         };
         if render::draw(&frame, &mut self.pixels).is_none() {
             warn!("could not draw a frame");
@@ -547,6 +615,7 @@ impl Dock {
         } else if let ItemKey::App(id) = &item.key {
             info!(label = %item.label, "launching");
             apps::launch_detached(id);
+            self.start_bounce(&item.key);
         }
     }
 
@@ -601,7 +670,9 @@ impl Dock {
         self.render();
 
         debug!(label = %item.label, x, y, "context menu open");
+        let opened = Instant::now();
         let chosen = menu::popup(&self.window, &entries, x, y);
+        self.modal_time += opened.elapsed();
         debug!(label = %item.label, ?chosen, "context menu closed");
         let Some(chosen) = chosen else {
             return;
@@ -619,6 +690,7 @@ impl Dock {
                 if let ItemKey::App(id) = &item.key {
                     info!(label = %item.label, "launching");
                     apps::launch_detached(id);
+                    self.start_bounce(&item.key);
                 }
             }
             dock::MenuCommand::TogglePin => {
@@ -638,6 +710,54 @@ impl Dock {
                 }
             }
         }
+    }
+
+    fn take_modal_time(&mut self) -> std::time::Duration {
+        std::mem::take(&mut self.modal_time)
+    }
+
+    /// Start (or restart) the launch bounce for an item, as macOS does while an app opens.
+    fn start_bounce(&mut self, key: &ItemKey) {
+        self.bounces.insert(key.clone(), (Instant::now(), None));
+        self.last_frame = Instant::now();
+        self.window.set_animating(true);
+    }
+
+    /// Mark bounces whose app now has a window, drop finished ones. True when none is left.
+    fn step_bounces(&mut self) -> bool {
+        let now = Instant::now();
+        let running: Vec<&ItemKey> = self
+            .model
+            .items
+            .iter()
+            .filter(|i| i.is_running())
+            .map(|i| &i.key)
+            .collect();
+        let m = &self.metrics;
+        self.bounces.retain(|key, (start, stop)| {
+            let t = (now - *start).as_secs_f32();
+            if stop.is_none() && running.contains(&key) {
+                *stop = Some(t);
+            }
+            dock::bounce_offset(t, *stop, m).is_some()
+        });
+        self.bounces.is_empty()
+    }
+
+    /// Height of each item's icon above its resting place, in logical pixels.
+    fn bounce_offsets(&self) -> Vec<f32> {
+        let now = Instant::now();
+        self.keys
+            .iter()
+            .map(|key| {
+                self.bounces
+                    .get(key)
+                    .and_then(|(start, stop)| {
+                        dock::bounce_offset((now - *start).as_secs_f32(), *stop, &self.metrics)
+                    })
+                    .unwrap_or(0.0)
+            })
+            .collect()
     }
 }
 

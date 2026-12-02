@@ -760,3 +760,19 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
 - VM harness: UTM input arrives with up to a few seconds of lag and can land after a later
   screenshot; wait 2–3 s after each click before judging, and read the dock log for timing.
 
+**Launch bounce and event-loop hygiene (2026-12-02)**
+- A popup menu's modal loop keeps dispatching the frame timer while the dock cannot drain its
+  queue. Queued `Frame` events must be coalesced, or closing a menu after a minute replays
+  thousands of frames back to back (96 % CPU for a minute). Pointer moves are coalesced too.
+- The dock keeps a busy-loop detector (`LoadWatch` in `lumen-dock`): event counts and its own
+  handling time per 10 s, logged at debug when busy and as a warning when it looks runaway.
+- A debug build spends ~20 ms per dock frame (tiny-skia unoptimised, 1024×136): animations
+  run at about half rate. Judge animation smoothness and CPU only on release builds.
+- In the VM, each wake of the dock thread costs ~1 ms of Windows' own time inside
+  `GetMessageW` while the pointer rests on the dock (our code: ~0.1 % CPU; thread: ~1 %).
+  Not seen with the pointer elsewhere. Re-measure on real hardware before optimising.
+- VM harness: `vmtype.sh -k escape` types the word; use `-k esc`. The panic-hotkey keystroke
+  often also opens Start or Task View in the guest, and a console started by `vmrun.sh` can
+  flash its taskbar button, keeping the auto-hidden taskbar up. Reset the desktop and check a
+  screenshot before measuring anything that depends on the taskbar or the pointer.
+

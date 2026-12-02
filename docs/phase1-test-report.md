@@ -209,3 +209,31 @@ windows (the one in front checked), **Keep in Dock**, then **Open** or **Quit**.
 
 Not yet: Open at Login, Show in File Explorer, a macOS-style menu look.
 
+---
+
+# Dock launch bounce (2026-12-02)
+
+Clicking an app that is not running (or choosing Open) bounces its icon until the app shows a
+window; the jump in progress always lands, and an app that never shows a window stops after
+10 s. Same VM.
+
+| Check | Result | Evidence |
+|---|---|---|
+| File Explorer: one jump, lands, running dot appears | **pass** | |
+| Settings after Quit: icon high, then lower, then landed with dot | **pass** | [frame](phase1/12-dock-launch-bounce.png) |
+| Hover label hidden while the icon bounces | **pass** | |
+| Curve, landing, give-up after 10 s, room in the window | **pass** | host tests (`bounce_tests`) |
+| Idle CPU afterwards | **pass** | dock 0.00–0.05 % |
+| Menu held open 20 s, then closed: no CPU burst | **pass** (after fix 18) | 0.05 % right after |
+
+## Bugs found and fixed
+
+18. **Closing a long-open menu replayed every frame queued meanwhile** (3,380 frames, 96 % of
+    a core for a minute). Frame events are now coalesced in the surface queue.
+
+## Watch
+
+- With the pointer resting on the dock, the thread uses ~1 % of a core in the VM, almost all
+  inside Windows' message wait rather than Lumen code (0.1 %). Re-measure on real hardware.
+- Debug-build frames cost ~20 ms; check animation smoothness on a release build.
+

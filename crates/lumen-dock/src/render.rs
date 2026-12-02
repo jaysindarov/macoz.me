@@ -72,6 +72,8 @@ pub struct Frame<'a> {
     pub icons: &'a HashMap<ItemKey, Pixmap>,
     /// The hovered item and its rendered name (white, premultiplied).
     pub label: Option<(usize, &'a Pixmap)>,
+    /// Launch bounce: how far each icon is lifted, in logical pixels.
+    pub offsets: &'a [f32],
 }
 
 /// Draw a frame and return it as **premultiplied BGRA**, ready for the layered window.
@@ -151,7 +153,7 @@ pub fn draw(frame: &Frame, out: &mut Vec<u8>) -> Option<()> {
     for (i, slot) in frame.layout.slots.iter().enumerate() {
         let size = slot.size * s;
         let x = center + slot.center_x * s - size / 2.0;
-        let y = icon_baseline - size;
+        let y = icon_baseline - size - frame.offsets.get(i).copied().unwrap_or(0.0) * s;
 
         match frame.keys.get(i).and_then(|k| frame.icons.get(k)) {
             Some(icon) => {

@@ -103,7 +103,7 @@ Visual parity with the reference
 - [ ] **Stacks**: pin a folder (Downloads, Documents); fan / grid / list views, recents sort
 - [ ] **Trash**: `SHQueryRecycleBin` for full/empty art + count, `SHEmptyRecycleBin`,
       drop-to-delete via `IDropTarget`, "Put Back" where the shell supports it
-- [~] Motion: **magnification curve + springs done**; open/close, launch bounce, genie minimize to do —
+- [~] Motion: **magnification curve + springs, launch bounce done**; open/close, genie minimize to do —
       all driven by `tokens.json` spring constants
 
 Interaction
