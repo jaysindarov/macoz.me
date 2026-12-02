@@ -127,13 +127,27 @@ Interaction
 - [ ] Drag-and-drop files onto dock items to *open* them with that app, and onto the Trash to
       delete (`IDropTarget` + `ShellExecuteEx`); dropping programs to *pin* them is done above
 - [ ] Hover previews via `DwmRegisterThumbnail`
-- [ ] Autohide + reveal on edge proximity; position left/bottom/right; size +
-      magnification settings
-- [ ] Multi-monitor: dock on primary or follow-focus; per-monitor DPI; hot-plug
-- [~] Fullscreen detection via `ABN_FULLSCREENAPP` → hide dock: written, untested
+- [~] **Auto-hide, size and magnification done; position left/right not done.** `config.toml`
+      is re-read while the dock runs (icon size, magnification, auto-hide, monitor, pins apply
+      within a second; a typo is logged and ignored, the file is never touched). Auto-hide slides
+      the dock below the edge, reserves no screen space, and reveals it when the pointer reaches
+      the bottom edge (`docs/phase1/18-…`). **Deferred to the dock-polish pass:** left/right
+      placement (needs a vertical layout and renderer) and a settings window (Phase 8) —
+      neither blocks the menu bar
+- [~] **Multi-monitor:** `monitor = "primary"` (default) or `"focused"` (the dock follows the
+      window in front); the choice, the move and the screen-edge reservation per monitor are
+      written and host-tested; display-size and scale changes (100 % ↔ 125 %, 1024×768 ↔
+      1280×1024) were tested live. **Not yet run on two real monitors** — checklist A in
+      `docs/testing-on-windows.md` §7
+- [x] Fullscreen detection via `ABN_FULLSCREENAPP` → hide dock, show it again after: tested
+      (found and fixed a repaint that re-showed the hidden dock)
 - [ ] 21H2 pass: no Mica — acrylic or our own `wgpu` backdrop, verified side by side
-- [ ] Measure against the perf budget (`knowledge.md` §10) **on the oldest supported
-      hardware available**, not just the dev machine
+      (needs a Windows 11 21H2 machine or VM — checklist B)
+- [~] Measure against the perf budget (`knowledge.md` §10): release build in the VM passes (see
+      report). Accelerated soak in the VM passed: 24 cycles of Explorer restarts, display changes,
+      full-screen windows and app launches, no growth after the first launch
+      (`docs/phase1/soak-2026-12-02.csv`). **Still needed: 24 hours on real hardware and the
+      oldest PC available** — checklist C, with `scripts/windows/collect-lumen-stats.ps1`
 
 **R:** always-on-top fights other always-on-top apps and the real taskbar re-asserting
 itself after an Explorer restart — the watchdog above is not optional.

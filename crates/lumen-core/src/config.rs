@@ -48,6 +48,19 @@ pub struct Dock {
     /// on first run, so the dock starts with the user's own apps. A config file from before
     /// this setting existed counts as done: its pins are the user's and must not be replaced.
     pub taskbar_imported: bool,
+    /// Which monitor the dock is on.
+    pub monitor: DockMonitor,
+}
+
+/// Where the dock goes on a multi-monitor setup.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DockMonitor {
+    /// Always the primary monitor.
+    #[default]
+    Primary,
+    /// The monitor of the window in front: the dock follows your work.
+    Focused,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -89,6 +102,7 @@ impl Default for Dock {
             show_recents: true,
             pinned: default_pins(),
             taskbar_imported: false,
+            monitor: DockMonitor::Primary,
         }
     }
 }
@@ -121,13 +135,8 @@ impl Config {
         }
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
-        match toml::from_str::<Self>(&text) {
-            Ok(mut config) => {
-                if !text.contains("taskbar_imported") {
-                    config.dock.taskbar_imported = true;
-                }
-                Ok(config)
-            }
+        match Self::parse(&text) {
+            Ok(config) => Ok(config),
             Err(err) => {
                 let backup = path.with_extension("toml.bad");
                 let _ = std::fs::rename(&path, &backup);
@@ -141,6 +150,26 @@ impl Config {
                 Ok(config)
             }
         }
+    }
+
+    /// Parse config text. A file that predates `taskbar_imported` counts as already imported:
+    /// its pins are the user's and an import must never replace them.
+    pub fn parse(text: &str) -> Result<Self> {
+        let mut config = toml::from_str::<Self>(text).context("parsing config.toml")?;
+        if !text.contains("taskbar_imported") {
+            config.dock.taskbar_imported = true;
+        }
+        Ok(config)
+    }
+
+    /// Read the config as it is on disk, touching nothing. Unlike `load_or_create` it never
+    /// moves a malformed file aside: for a running program that re-reads the file while the
+    /// user is editing it, a typo must mean "keep the settings I have", not "lose the file".
+    pub fn read_existing() -> Result<Self> {
+        let path = paths::config_file()?;
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        Self::parse(&text)
     }
 
     pub fn save(&self) -> Result<()> {
@@ -188,6 +217,29 @@ mod tests {
         assert!(!old.dock.taskbar_imported);
         let new: Config = toml::from_str("[dock]\ntaskbar_imported = true\n").unwrap();
         assert!(new.dock.taskbar_imported);
+    }
+
+    #[test]
+    fn parse_reports_errors_and_marks_old_files_imported() {
+        assert!(Config::parse("[dock]\nmonitor = \\x27focused\\x27\n").is_err());
+        assert!(Config::parse("[dock]\nicon_sizee = 1\n").is_err());
+        assert!(
+            Config::parse("[dock]\nicon_size = 50\n")
+                .unwrap()
+                .dock
+                .taskbar_imported
+        );
+        assert!(
+            !Config::parse("[dock]\ntaskbar_imported = false\n")
+                .unwrap()
+                .dock
+                .taskbar_imported
+        );
+        let text = "[dock]\nmonitor = \"focused\"\n";
+        assert_eq!(
+            Config::parse(text).unwrap().dock.monitor,
+            DockMonitor::Focused
+        );
     }
 
     #[test]

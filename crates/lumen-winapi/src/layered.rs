@@ -185,6 +185,9 @@ pub struct LayeredWindow {
     back: RefCell<Option<Backbuffer>>,
     timer_on: Cell<bool>,
     shown: Cell<bool>,
+    /// Hidden on purpose (`set_visible(false)`, a full-screen app): repaints must not bring
+    /// it back.
+    hidden: Cell<bool>,
 }
 
 impl Sealed for LayeredWindow {}
@@ -233,6 +236,7 @@ impl LayeredWindow {
             back: RefCell::new(None),
             timer_on: Cell::new(false),
             shown: Cell::new(false),
+            hidden: Cell::new(false),
         })
     }
 
@@ -275,6 +279,9 @@ impl LayeredWindow {
     pub fn present(&self, x: i32, y: i32, width: i32, height: i32, pixels: &[u8]) -> Result<()> {
         if width <= 0 || height <= 0 {
             bail!("refusing to present an empty surface");
+        }
+        if self.hidden.get() {
+            return Ok(()); // nothing to draw to while hidden; `set_visible(true)` + a frame follows
         }
         let expected = width as usize * height as usize * 4;
         if pixels.len() != expected {
@@ -337,6 +344,7 @@ impl LayeredWindow {
             ShowWindow(self.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
         self.shown.set(visible);
+        self.hidden.set(!visible);
     }
 
     /// Fire `SurfaceEvent::Timer(id)` every `interval_ms` until `kill_timer(id)`.

@@ -228,3 +228,42 @@ than x64. **Take a snapshot before step 4**, the first step that changes anythin
 
 A VM cannot tell you about real touchpad gestures (Phase 5) or GPU behaviour, but it is
 perfectly good for everything in Phase 1.
+
+---
+
+## 7. Phase 1 exit checks only a real PC (or another Windows build) can do
+
+The VM covers everything below except these. Each is a short test with a clear pass/fail.
+Results go in `docs/phase1-test-report.md`.
+
+**A. Second monitor** (the VM has one display)
+1. Plug in or enable a second monitor. The dock stays on the primary monitor, is the right
+   size, and the work area on *both* monitors is correct (nothing hides under the dock).
+2. In `%APPDATA%\Lumen\config.toml` set `monitor = "focused"` (it applies within a second).
+   Click a window on the other monitor: the dock moves there, icons rescale if the DPI is
+   different, and the old monitor gets its space back.
+3. Unplug the monitor with a window on it. The dock returns to the remaining monitor and
+   nothing is stuck off-screen. Plug it back in.
+4. Set the two monitors to different scaling (100 % and 150 %). Move the dock between them.
+
+**B. Windows 11 21H2 (build 22000)** — the oldest supported build. No Mica there.
+1. Install Lumen, start `lumen-shell.exe`. Compare the dock side by side with 24H2: same shape,
+   same colours, same animation. Take a screenshot of each.
+2. `lumen-shell --dump` should report `mica=false` and no errors.
+3. Run sections 4–6 above.
+
+**C. Real hardware, 24 hours** (also the oldest PC you have)
+1. Start `scripts/windows/collect-lumen-stats.ps1 -Hours 24` in a PowerShell window.
+2. Use the PC normally: sleep and wake it once, lock and unlock, log off and on, restart
+   Explorer once (Task Manager → Windows Explorer → Restart), play a full-screen game or video.
+3. Pass when: the dock is still there and correct; `dock_private_mb`, `handles` and `threads`
+   are flat after the first hour; idle CPU is under 0.5 % in total; after quitting Lumen from
+   the tray the taskbar is back exactly as it was.
+
+**D. A real mouse**
+Drag to reorder, drag out to remove, and drop a program from Explorer onto the dock. The VM
+tests inject these; a real mouse is the final check.
+
+**E. Running as administrator**
+Start Lumen from an elevated prompt. Everything works except dropping files from a normal
+Explorer window (Windows blocks that; see `knowledge.md` §18).

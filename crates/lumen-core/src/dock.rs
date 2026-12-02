@@ -516,6 +516,48 @@ pub fn toggle_pin(pinned: &[String], app_id: &str) -> Vec<String> {
     }
 }
 
+/// A monitor as the dock chooser sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MonitorSpot {
+    pub rect: crate::geometry::Rect,
+    pub primary: bool,
+}
+
+/// Which monitor the dock belongs on. With `follow_focus`, the one holding `focus` (the centre
+/// of the window in front); otherwise, or when nothing is in front or the point is off every
+/// screen, the primary one, then the first. `None` only when there are no monitors.
+pub fn pick_monitor(
+    monitors: &[MonitorSpot],
+    follow_focus: bool,
+    focus: Option<(i32, i32)>,
+) -> Option<usize> {
+    if follow_focus {
+        if let Some((x, y)) = focus {
+            let hit = monitors.iter().position(|m| {
+                x >= m.rect.left && x < m.rect.right && y >= m.rect.top && y < m.rect.bottom
+            });
+            if hit.is_some() {
+                return hit;
+            }
+        }
+    }
+    monitors
+        .iter()
+        .position(|m| m.primary)
+        .or(if monitors.is_empty() { None } else { Some(0) })
+}
+
+/// Rows of a hidden auto-hide dock that stay on screen, to catch the pointer at the edge.
+pub const AUTOHIDE_STRIP_PX: i32 = 2;
+/// How long the pointer may be away from the dock before an auto-hide dock slides down.
+pub const AUTOHIDE_DELAY_SECS: f32 = 0.5;
+
+/// How far (physical px) an auto-hidden dock window is pushed below its resting place: all of
+/// it but the strip. `window_height` is the dock window's height in physical pixels.
+pub fn autohide_offset(window_height: i32, scale: f32) -> i32 {
+    (window_height - (AUTOHIDE_STRIP_PX as f32 * scale).ceil() as i32).max(0)
+}
+
 /// A hover label's pill, in logical pixels: x relative to the dock's centre line, y in the
 /// same space as the `icon_top` it was placed from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -667,6 +709,59 @@ impl Spring {
 
     pub fn is_settled(&self, target: f32) -> bool {
         (self.value - target).abs() < 0.05 && self.velocity.abs() < 0.5
+    }
+}
+
+#[cfg(test)]
+mod monitor_tests {
+    use super::*;
+    use crate::geometry::Rect;
+
+    fn two() -> Vec<MonitorSpot> {
+        vec![
+            MonitorSpot {
+                rect: Rect::new(-1920, 0, 0, 1080),
+                primary: false,
+            },
+            MonitorSpot {
+                rect: Rect::new(0, 0, 2560, 1440),
+                primary: true,
+            },
+        ]
+    }
+
+    #[test]
+    fn primary_mode_ignores_focus() {
+        assert_eq!(pick_monitor(&two(), false, Some((-500, 500))), Some(1));
+    }
+
+    #[test]
+    fn follow_focus_picks_the_monitor_under_the_window() {
+        assert_eq!(pick_monitor(&two(), true, Some((-500, 500))), Some(0));
+        assert_eq!(pick_monitor(&two(), true, Some((100, 100))), Some(1));
+    }
+
+    #[test]
+    fn follow_focus_falls_back_to_primary() {
+        assert_eq!(pick_monitor(&two(), true, None), Some(1));
+        assert_eq!(pick_monitor(&two(), true, Some((9999, 9999))), Some(1));
+        // The right and bottom edges belong to the next monitor / no monitor.
+        assert_eq!(pick_monitor(&two(), true, Some((0, 0))), Some(1));
+    }
+
+    #[test]
+    fn no_primary_flag_uses_the_first_and_no_monitors_gives_none() {
+        let mut m = two();
+        m[1].primary = false;
+        assert_eq!(pick_monitor(&m, false, None), Some(0));
+        assert_eq!(pick_monitor(&[], true, Some((0, 0))), None);
+    }
+
+    #[test]
+    fn a_hidden_dock_leaves_only_the_strip_on_screen() {
+        assert_eq!(autohide_offset(136, 1.0), 136 - AUTOHIDE_STRIP_PX);
+        assert_eq!(autohide_offset(170, 1.25), 170 - 3);
+        assert_eq!(autohide_offset(1, 1.0), 0);
     }
 }
 

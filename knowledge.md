@@ -390,6 +390,7 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 | 28 | 2026-12-02 | Dock right-click menu v1 is a native Win32 popup (`TrackPopupMenu`), opened above the icon | Windows 11 themes it and it handles keyboard, accessibility and screen edges for free; a custom-drawn macOS-style menu needs the text stack the menu bar will bring (#27). Cost: looks like Windows, not macOS |
 | 29 | 2026-12-02 | The dock's Trash is the Windows Recycle Bin, named "Recycle Bin"; emptying goes through `SHEmptyRecycleBinW` with Windows' own confirmation | Windows users know it by that name and its confirmation dialog; Lumen never deletes anything permanently on its own |
 | 30 | 2026-12-02 | The dock's first run copies the Windows taskbar's pins instead of using a fixed list; programs dropped on the dock are pinned, and programs without a Start-menu entry are stored as `path:<exe>` pins. A config file that predates the `taskbar_imported` setting counts as already imported | people should not rebuild their dock by hand; a user's saved pins must never be overwritten by an import. `WM_DROPFILES` (not `IDropTarget`) for v1: it is enough to receive files, at the cost of no live gap while dragging |
+| 31 | 2026-12-02 | The running dock re-reads `config.toml` once a second (a file-time check, nothing else) and **never** moves or rewrites it on a parse error; `load_or_create` (which does) is for start-up only. Auto-hide reveals the dock when the Windows taskbar slides up. Left/right dock placement is deferred | a person editing the file mid-typo must not lose it; the Windows taskbar sits on the screen rows an auto-hide dock would watch for the pointer, so its own reveal is the reliable signal. A vertical dock is a layout and renderer change that menus, drag and labels all depend on, and no later phase needs it |
 
 ---
 
@@ -817,4 +818,23 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
   `WM_DROPFILES` (`postdrop.ps1`: `GlobalAlloc(GMEM_SHARE)` DROPFILES block, `PostMessage`).
 - A `.lnk` to a Windows-provided packaged app (Notepad) points at a stub `.exe` with no
   Start-menu target path, so it pins as a `path:` item, not as the packaged app.
+
+**Display changes, full screen, auto-hide, soak (2026-12-02)**
+- Resolution and scale changes need no special code beyond `WM_DISPLAYCHANGE` / `WM_DPICHANGED`:
+  the dock re-reads its monitor, resizes, re-reserves the edge (80 → 100 px at 125 %) and
+  rebuilds scale-dependent icons and labels. Verified 1024×768 ↔ 1280×1024 and 100 % ↔ 125 %.
+- `ShowWindow(SW_HIDE)` is not enough to keep an appbar window hidden: any later repaint
+  (a new window opening) re-showed it over a full-screen app. `LayeredWindow` now keeps a
+  `hidden` flag that `present` respects.
+- A layered window passes the pointer through only where alpha is 0, so an almost invisible
+  (alpha 1) strip catches it. But the auto-hidden Windows taskbar owns the bottom two screen
+  rows and is on top, so the edge strip never gets the pointer there; the dock reveals when the
+  taskbar does.
+- `Config::load_or_create` moves a malformed file to `config.toml.bad` and writes defaults.
+  Correct at start-up, destructive for live reload: `Config::read_existing` never touches the file.
+- Soak (VM, 24 cycles, ~5 min): dock private memory 11.9 MB → 14.5 MB at the first app launch
+  (icons), then flat at 14.4–14.6 MB; handles 328 → 412 → 404; threads 6–7; shell flat at 6.2 MB.
+- VM harness: `ChangeDisplaySettings` with flag 1 (CDS_UPDATEREGISTRY) keeps a resolution; with 0
+  it reverts when the calling process exits. The guest has 26 display modes, so resolution
+  changes are easy to script, but only one display, so multi-monitor is not.
 

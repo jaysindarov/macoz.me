@@ -302,3 +302,39 @@ Same VM, debug build.
 Not yet: a gap opening under the pointer while dragging, dropping folders or documents, a
 searchable "Add app" list, re-importing later, dragging a running app's icon in.
 
+---
+
+# Phase 1 exit work (2026-12-02)
+
+Same VM (restarted fresh at the start of this session), debug build.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Full-screen window → dock hides; closing it → dock returns | **pass** (after fix 20) | log `full-screen app open=true/false`; screenshot during = plain green |
+| Resolution 1024×768 → 1280×1024 → back, live | **pass** | dock re-centred, edge re-reserved at 944–1024 then 688–768 |
+| Scale 100 % → 125 % → 100 %, live | **pass** | reservation 80 → 100 → 80 px; labels, menu and taskbar step-aside correct at 125 % |
+| Change icon size / magnification in `config.toml` while running | **pass** | icons 48 → 64 px, reservation 80 → 96, work area 688 → 672 |
+| Auto-hide: dock slides away, full-height work area (768), no reservation | **pass** | |
+| Auto-hide reveal: pointer at the bottom edge → dock rises above the taskbar; leaves → hides | **pass** (after fix 22) | [screenshot](phase1/18-dock-autohide-revealed.png) |
+| `monitor = "focused"` loads and applies on one monitor | **pass** | log "dock monitor setting changed"; moving between monitors **not tested** |
+| Typo saved in `config.toml` while running → warning, file untouched; then valid edit applies | **pass** (after fix 21) | no `.bad` file |
+| Accelerated soak: 6 Explorer restarts, 6 resolution changes, 6 full-screen windows, 6 app launches | **pass** | [CSV](phase1/soak-2026-12-02.csv): no growth after the first launch; no ERROR/PANIC; only the deliberate Explorer-restart warnings |
+| Pick-monitor and auto-hide geometry | **pass** | host tests (119) |
+
+## Bugs found and fixed
+
+20. **A hidden dock reappeared over a full-screen app** as soon as another window opened (its
+    repaint showed the window again). Hidden is now a state that painting respects.
+21. **Live config reload could destroy the user's file**: a typo saved mid-edit made the
+    running dock move `config.toml` aside and write defaults. Live reload now reads without
+    touching the file and keeps the current settings on an error.
+22. **Auto-hide never revealed**: the Windows taskbar sits on the same two bottom rows as the
+    dock's catch strip and is on top. The dock now reveals when the taskbar slides up.
+
+## Not done, and why
+
+- **Two real monitors, a second DPI, hot-plug, Windows 11 21H2, 24 hours on real hardware, a
+  real mouse**: the VM has one display, one build and simulated input. Written up as a
+  checklist with a stats collector: `docs/testing-on-windows.md` §7.
+- **Dock on the left or right edge**, and a settings window: deferred (`knowledge.md` #31).
+

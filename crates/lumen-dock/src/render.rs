@@ -74,6 +74,13 @@ pub struct Frame<'a> {
     pub label: Option<(usize, &'a Pixmap)>,
     /// Launch bounce: how far each icon is lifted, in logical pixels.
     pub offsets: &'a [f32],
+    /// An auto-hidden dock: only the top rows of the window are on screen, so paint them
+    /// almost transparent. A fully transparent pixel lets the pointer through; this one
+    /// catches it, which is how the dock learns the pointer reached the screen edge.
+    pub edge_strip: bool,
+    /// A visible auto-hide dock: make the gap under the slab catch the pointer too, so a
+    /// pointer resting on the very bottom edge still counts as on the dock and it stays up.
+    pub margin_catch: bool,
 }
 
 /// Draw a frame and return it as **premultiplied BGRA**, ready for the layered window.
@@ -205,6 +212,25 @@ pub fn draw(frame: &Frame, out: &mut Vec<u8>) -> Option<()> {
     if let Some((index, text)) = frame.label {
         if let Some(slot) = frame.layout.slots.get(index) {
             draw_label(&mut pixmap, frame, slot, icon_baseline, center, text);
+        }
+    }
+
+    if frame.margin_catch {
+        if let Some(rect) = tiny_skia::Rect::from_xywh(
+            slab_x,
+            frame.height as f32 - m.edge_margin * s,
+            slab_w,
+            m.edge_margin * s,
+        ) {
+            pixmap.fill_rect(rect, &paint((0, 0, 0, 1)), Transform::identity(), None);
+        }
+    }
+    if frame.edge_strip {
+        let rows = (lumen_core::dock::AUTOHIDE_STRIP_PX as f32 * s).ceil();
+        // The middle half of the screen: a catch zone, not a barrier across the whole edge.
+        let (x0, w) = (frame.width as f32 * 0.25, frame.width as f32 * 0.5);
+        if let Some(rect) = tiny_skia::Rect::from_xywh(x0, 0.0, w, rows) {
+            pixmap.fill_rect(rect, &paint((0, 0, 0, 1)), Transform::identity(), None);
         }
     }
 

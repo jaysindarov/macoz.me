@@ -46,6 +46,8 @@ const SAFETY_TIMER: usize = 2;
 const SAFETY_INTERVAL_MS: u32 = 1_000;
 /// Polls the taskbar while it is revealed, so the dock comes down as soon as it hides.
 const FOLLOW_TIMER: usize = 3;
+/// Auto-hide: fires shortly after the pointer leaves, to slide the dock down.
+const HIDE_TIMER: usize = 4;
 const FOLLOW_INTERVAL_MS: u32 = 200;
 
 struct Win32Windows;
@@ -93,6 +95,7 @@ fn main() -> Result<()> {
     if !config.dock.taskbar_imported {
         dock.import_taskbar_pins();
     }
+    dock.apply_startup_settings(&config);
     dock.watch_taskbar();
     dock.watch_recycle_bin();
     dock.reserve_space()?;
@@ -127,7 +130,11 @@ fn main() -> Result<()> {
                 SurfaceEvent::TaskbarMoved => dock.taskbar_moved(),
                 SurfaceEvent::RecycleBinChanged => dock.recycle_bin_changed(),
                 SurfaceEvent::FilesDropped { x, y } => dock.files_dropped(x, y),
-                SurfaceEvent::Timer(SAFETY_TIMER) => dock.taskbar_moved(),
+                SurfaceEvent::Timer(SAFETY_TIMER) => {
+                    dock.taskbar_moved();
+                    dock.reload_config();
+                }
+                SurfaceEvent::Timer(HIDE_TIMER) => dock.check_autohide(),
                 SurfaceEvent::Timer(FOLLOW_TIMER) => dock.taskbar_moved(),
                 SurfaceEvent::Timer(_) => {}
                 SurfaceEvent::AppBarPositionChanged => {
@@ -288,6 +295,17 @@ struct Dock {
     /// (physical pixels, animated), and where it is heading.
     lift: Spring,
     lift_target: f32,
+    /// How far the taskbar wants the dock raised, before auto-hide is applied.
+    taskbar_lift: f32,
+    /// Settings that can change while the dock runs (config.toml is re-read, see `reload_config`).
+    follow_focus: bool,
+    autohide: bool,
+    /// An auto-hide dock is currently slid below the screen edge.
+    hidden: bool,
+    /// When the pointer left an auto-hide dock that is still showing: slide down at this time.
+    hide_at: Option<Instant>,
+    /// Modification time of the config file as last read, to notice edits.
+    config_mtime: Option<std::time::SystemTime>,
     /// Last edge Windows granted, so renegotiations that change nothing stay quiet.
     reserved: Option<lumen_core::geometry::Rect>,
     taskbar_watch: Option<TaskbarWatch>,
@@ -298,7 +316,7 @@ struct Dock {
 
 impl Dock {
     fn new(window: LayeredWindow, metrics: Metrics, pinned: Vec<String>) -> Result<Self> {
-        let monitor = monitor::primary()?;
+        let monitor = monitor::choose(false)?;
         let mut apps: Vec<AppRecord> = apps::list()
             .context("listing installed apps")?
             .into_iter()
@@ -347,6 +365,12 @@ impl Dock {
             pixels: Vec::new(),
             lift: Spring::at(0.0),
             lift_target: 0.0,
+            taskbar_lift: 0.0,
+            follow_focus: false,
+            autohide: false,
+            hidden: false,
+            hide_at: None,
+            config_mtime: None,
             reserved: None,
             taskbar_watch: None,
             recycle_watch: None,
@@ -371,6 +395,12 @@ impl Dock {
     }
 
     fn reserve_space(&mut self) -> Result<()> {
+        if self.autohide {
+            // An auto-hide dock takes no screen space: windows may use the full height.
+            self.appbar = None;
+            self.reserved = None;
+            return Ok(());
+        }
         if self.appbar.is_none() {
             self.appbar = Some(AppBar::register(&self.window, Edge::Bottom)?);
         }
@@ -407,20 +437,80 @@ impl Dock {
 
     fn taskbar_moved(&mut self) {
         let rect = taskbar::rect();
-        let target = dock::taskbar_lift(self.monitor.rect, rect) as f32;
-        if (target - self.lift_target).abs() >= 1.0 {
-            debug!(?rect, target, "taskbar moved");
-            self.lift_target = target;
-            self.last_frame = Instant::now();
-            self.window.set_animating(true);
+        let lift = dock::taskbar_lift(self.monitor.rect, rect) as f32;
+        if (lift - self.taskbar_lift).abs() >= 1.0 {
+            debug!(?rect, lift, "taskbar moved");
+            self.taskbar_lift = lift;
             // The move hook reliably reports the reveal, but on Windows 11 the hide reached
             // the dock only when something else woke its thread, up to 20+ s later. So while
             // the taskbar is up, and only then, re-read its position until it is down again.
-            if target > 0.0 {
+            if lift > 0.0 {
                 self.window.set_timer(FOLLOW_TIMER, FOLLOW_INTERVAL_MS);
             } else {
                 self.window.kill_timer(FOLLOW_TIMER);
             }
+            // The Windows taskbar sits on the same two screen rows an auto-hide dock would use
+            // to catch the pointer, and it is on top, so it gets the pointer first. Its
+            // sliding up means the pointer reached the bottom edge: reveal the dock with it,
+            // and let the dock go again once the taskbar has.
+            if self.autohide {
+                if lift > 0.0 {
+                    self.show_dock();
+                } else {
+                    self.hide_at = Some(
+                        Instant::now()
+                            + std::time::Duration::from_secs_f32(dock::AUTOHIDE_DELAY_SECS),
+                    );
+                    self.window.set_timer(HIDE_TIMER, 250);
+                }
+            }
+            self.update_lift_target();
+        }
+    }
+
+    /// Where the dock window should rest: above the taskbar when it is up, or pushed below the
+    /// screen edge (all but a strip to catch the pointer) when an auto-hide dock is hidden.
+    fn update_lift_target(&mut self) {
+        let target = if self.hidden {
+            -(dock::autohide_offset(self.size.1 as i32, self.scale) as f32)
+        } else {
+            self.taskbar_lift
+        };
+        if (target - self.lift_target).abs() >= 1.0 {
+            self.lift_target = target;
+            self.last_frame = Instant::now();
+            self.window.set_animating(true);
+        }
+    }
+
+    fn show_dock(&mut self) {
+        self.hide_at = None;
+        if self.hidden {
+            self.hidden = false;
+            self.update_lift_target();
+        }
+    }
+
+    /// Slide an auto-hide dock down once the pointer has been away for a moment. Runs on
+    /// `HIDE_TIMER`, which only exists while a hide is pending.
+    fn check_autohide(&mut self) {
+        let busy = self.press.is_some()
+            || self.pointer.is_some()
+            || !self.bounces.is_empty()
+            || self.taskbar_lift > 0.0;
+        if !self.autohide || self.hidden || busy {
+            self.hide_at = None;
+            self.window.kill_timer(HIDE_TIMER);
+            return;
+        }
+        let at = *self.hide_at.get_or_insert_with(|| {
+            Instant::now() + std::time::Duration::from_secs_f32(dock::AUTOHIDE_DELAY_SECS)
+        });
+        if Instant::now() >= at {
+            self.hidden = true;
+            self.hide_at = None;
+            self.window.kill_timer(HIDE_TIMER);
+            self.update_lift_target();
         }
     }
 
@@ -452,14 +542,136 @@ impl Dock {
     }
 
     fn relayout_for_display(&mut self) -> Result<()> {
-        self.monitor = monitor::primary()?;
+        self.place_on(monitor::choose(self.follow_focus)?)
+    }
+
+    /// Put the dock on `monitor`: size and position the window, rebuild what depends on the
+    /// scale, and (re)reserve the screen edge. The window moves before the edge is reserved,
+    /// because Windows reserves it on whichever monitor the window is on.
+    fn place_on(&mut self, monitor: Monitor) -> Result<()> {
+        self.monitor = monitor;
         self.compute_geometry();
         self.icons.clear(); // icon and text pixel sizes depend on the scale
         self.labels.clear();
-        self.reserve_space()?;
+        self.taskbar_lift = 0.0;
+        self.update_lift_target();
+        self.lift = Spring::at(self.lift_target);
         self.load_icons();
         self.render();
+        self.reserve_space()?;
+        self.taskbar_moved();
         Ok(())
+    }
+
+    /// In follow-focus mode, move to the monitor of the window that just came to the front.
+    fn follow_focus_monitor(&mut self) {
+        if !self.follow_focus || self.press.is_some() {
+            return;
+        }
+        let Ok(target) = monitor::choose(true) else {
+            return;
+        };
+        if target.rect != self.monitor.rect {
+            info!(from = ?self.monitor.rect, to = ?target.rect, "following focus to another monitor");
+            if let Err(err) = self.place_on(target) {
+                warn!(error = %err, "could not move the dock to the other monitor");
+            }
+        }
+    }
+
+    /// Settings that decide where and how the dock appears, before its first frame.
+    fn apply_startup_settings(&mut self, config: &Config) {
+        self.follow_focus = config.dock.monitor == lumen_core::config::DockMonitor::Focused;
+        self.autohide = config.dock.autohide;
+        self.config_mtime = lumen_core::paths::config_file()
+            .ok()
+            .and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+        if self.autohide {
+            // Show briefly so the user sees where it lives, then slide away.
+            self.hide_at = Some(Instant::now() + std::time::Duration::from_secs(2));
+            self.window.set_timer(HIDE_TIMER, 250);
+        }
+        if self.follow_focus {
+            if let Ok(target) = monitor::choose(true) {
+                if target.rect != self.monitor.rect {
+                    self.monitor = target;
+                    self.compute_geometry();
+                }
+            }
+        }
+    }
+
+    /// Re-read `config.toml` when it has changed, and apply what can change live: icon size,
+    /// magnification, auto-hide, which monitor, and the pinned apps.
+    fn reload_config(&mut self) {
+        let Ok(path) = lumen_core::paths::config_file() else {
+            return;
+        };
+        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if mtime.is_none() || mtime == self.config_mtime {
+            return;
+        }
+        self.config_mtime = mtime;
+        match Config::read_existing() {
+            Ok(config) => self.apply_config(&config),
+            // Mid-edit typo: keep running with what we have; the file is left as the user has it.
+            Err(err) => {
+                warn!(error = %err, "config.toml has an error; keeping the current settings")
+            }
+        }
+    }
+
+    fn apply_config(&mut self, config: &Config) {
+        let metrics = metrics_from(config);
+        let follow = config.dock.monitor == lumen_core::config::DockMonitor::Focused;
+        let mut relayout = false;
+        if metrics != self.metrics {
+            info!(
+                icon = metrics.icon_size,
+                magnified = metrics.magnified_size,
+                "dock size settings changed"
+            );
+            self.metrics = metrics;
+            self.springs = self
+                .keys
+                .iter()
+                .map(|_| Spring::at(self.metrics.icon_size))
+                .collect();
+            relayout = true;
+        }
+        if follow != self.follow_focus {
+            info!(follow, "dock monitor setting changed");
+            self.follow_focus = follow;
+            relayout = true;
+        }
+        if config.dock.autohide != self.autohide {
+            info!(
+                autohide = config.dock.autohide,
+                "dock auto-hide setting changed"
+            );
+            self.autohide = config.dock.autohide;
+            self.hidden = false;
+            self.hide_at = None;
+            if self.autohide {
+                self.hide_at = Some(Instant::now());
+                self.window.set_timer(HIDE_TIMER, 250);
+            }
+            relayout = true;
+        }
+        if config.dock.pinned != self.pinned {
+            self.pinned = config.dock.pinned.clone();
+            let mut apps = std::mem::take(&mut self.apps);
+            add_path_pin_records(&mut apps, &self.pinned);
+            self.apps = apps;
+            self.rebuild_model();
+        }
+        if relayout {
+            let target = monitor::choose(self.follow_focus).unwrap_or(self.monitor);
+            if let Err(err) = self.place_on(target) {
+                warn!(error = %err, "could not apply the new dock settings");
+            }
+            self.retarget();
+        }
     }
 
     /// Rebuild the row from the registry, keeping each surviving item's spring so nothing
@@ -558,6 +770,7 @@ impl Dock {
         }
         self.pointer = x;
         self.pointer_y = y;
+        self.show_dock();
         self.drag_moved();
         self.retarget();
     }
@@ -569,6 +782,12 @@ impl Dock {
         self.pointer = None;
         self.pointer_y = None;
         self.retarget();
+        if self.autohide {
+            self.hide_at = Some(
+                Instant::now() + std::time::Duration::from_secs_f32(dock::AUTOHIDE_DELAY_SECS),
+            );
+            self.window.set_timer(HIDE_TIMER, 250);
+        }
     }
 
     fn pointer_down(&mut self, x: i32, y: i32) {
@@ -774,6 +993,8 @@ impl Dock {
             icons: &self.icons,
             label,
             offsets: &offsets,
+            edge_strip: self.hidden,
+            margin_catch: self.autohide && !self.hidden,
         };
         if render::draw(&frame, &mut self.pixels).is_none() {
             warn!("could not draw a frame");
@@ -796,6 +1017,9 @@ impl Dock {
             .apply(&Win32Windows, lumen_core::ShellEvent::decode(code, handle));
         if change != lumen_core::window_registry::Change::Ignored {
             self.rebuild_model();
+        }
+        if matches!(change, lumen_core::window_registry::Change::FocusChanged(_)) {
+            self.follow_focus_monitor();
         }
     }
 

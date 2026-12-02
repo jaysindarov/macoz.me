@@ -216,6 +216,23 @@ pub fn foreground() -> Option<WindowId> {
     (!hwnd.is_null()).then_some(WindowId(hwnd as isize))
 }
 
+/// The centre of a window's rectangle in screen pixels, for deciding which monitor it is on.
+/// Minimized windows have no useful position and give `None`.
+pub fn center(id: WindowId) -> Option<(i32, i32)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let hwnd = hwnd_of(id);
+    // SAFETY: `r` is a local out-parameter; a stale HWND makes the call fail.
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            return None;
+        }
+        let mut r: RECT = std::mem::zeroed();
+        (GetWindowRect(hwnd, &mut r) != 0)
+            .then_some(((r.left + r.right) / 2, (r.top + r.bottom) / 2))
+    }
+}
+
 /// Bring a window to the front, restoring it first if it is minimized.
 ///
 /// `SetForegroundWindow` only succeeds for the process that received the last input event,
