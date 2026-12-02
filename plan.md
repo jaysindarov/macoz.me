@@ -70,7 +70,7 @@ and the 21H2 image; `caps` reports correct values on each; panic hotkey works ev
 > [`docs/phase1-test-report.md`](docs/phase1-test-report.md).
 > **Dock v1 built and tested on Windows** (2026-12-02): pinned + running items, magnification,
 > launch / focus / minimize, crash restart, Explorer-restart recovery, 0.00 % idle CPU. Five more
-> fixes; see the report. Remaining: labels, menus, stacks, trash, badges, previews, polish.
+> fixes; see the report. Remaining: menus, stacks, trash, badges, previews, polish.
 
 Reference: `design/reference/02-dock.webp`. The single highest-impact surface; ship it
 standalone as the proof of craft.
@@ -93,8 +93,7 @@ Core
 
 Visual parity with the reference
 - [x] Renderer: **v1 is software** (`tiny-skia` into a layered window, `knowledge.md` #24):
-      rounded translucent slab, pinned items, drop shadow. Hover labels need text
-      rendering and come in the next step. Backdrop blur needs the later GPU path
+      rounded translucent slab, pinned items, drop shadow, hover labels. Backdrop blur needs the later GPU path
 - [x] Running-indicator dots under active apps (window→app matching rules in `lumen_core::dock`)
 - [~] **Separators**: pinned │ running done; minimized + Trash section with those features
 - [ ] **Notification badges** (the red "1") — per-app unread counts from the Phase 3
@@ -111,7 +110,9 @@ Interaction
 - [x] **Dock steps aside for the Windows taskbar**: when the auto-hidden taskbar slides up, the
       dock rises above it and comes back down when it hides (user's choice, 2026-12-02;
       `docs/phase1/09-dock-steps-aside.png`)
-- [ ] Hover labels (needs text rendering: `cosmic-text` + Inter)
+- [x] Hover labels: name pill above the hovered icon, rides magnification, shortened with an
+      ellipsis past 320 px (`docs/phase1/10-dock-hover-label.png`). Text via `ab_glyph` and
+      system fonts for now (#27); shaping for Arabic/Indic names still to do
 - [~] **Click to launch/focus/minimize done**; middle-click new instance, right-click menu
       (window list, Options → Keep in Dock / Open at Login, Quit), drag to reorder
 - [ ] Drag-and-drop files onto dock items (`IDropTarget` + `ShellExecuteEx`)

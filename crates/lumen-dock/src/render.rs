@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use lumen_core::dock::{ItemKey, Layout, Metrics};
+use lumen_core::dock::{label_box, ItemKey, Layout, Metrics};
 use lumen_core::CachedIcon;
 use tiny_skia::{
     Color, FillRule, FilterQuality, IntSize, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Stroke,
@@ -19,6 +19,7 @@ mod palette {
     pub const INDICATOR: (u8, u8, u8, u8) = (255, 255, 255, 204);
     pub const PLACEHOLDER: (u8, u8, u8, u8) = (120, 120, 128, 255);
     pub const SHADOW: (u8, u8, u8, u8) = (0, 0, 0, 18);
+    pub const LABEL: (u8, u8, u8, u8) = (44, 44, 46, 242);
 }
 
 /// `radius.dock` from the design tokens.
@@ -69,6 +70,8 @@ pub struct Frame<'a> {
     pub keys: &'a [ItemKey],
     pub running: &'a [bool],
     pub icons: &'a HashMap<ItemKey, Pixmap>,
+    /// The hovered item and its rendered name (white, premultiplied).
+    pub label: Option<(usize, &'a Pixmap)>,
 }
 
 /// Draw a frame and return it as **premultiplied BGRA**, ready for the layered window.
@@ -197,6 +200,12 @@ pub fn draw(frame: &Frame, out: &mut Vec<u8>) -> Option<()> {
         }
     }
 
+    if let Some((index, text)) = frame.label {
+        if let Some(slot) = frame.layout.slots.get(index) {
+            draw_label(&mut pixmap, frame, slot, icon_baseline, center, text);
+        }
+    }
+
     // tiny-skia stores premultiplied RGBA; UpdateLayeredWindow wants premultiplied BGRA.
     out.clear();
     out.extend_from_slice(pixmap.data());
@@ -204,4 +213,62 @@ pub fn draw(frame: &Frame, out: &mut Vec<u8>) -> Option<()> {
         px.swap(0, 2);
     }
     Some(())
+}
+
+/// The name pill above the hovered icon. Placement is `lumen_core::dock::label_box`, in
+/// logical pixels; text lands on whole pixels so it stays crisp.
+fn draw_label(
+    pixmap: &mut Pixmap,
+    frame: &Frame,
+    slot: &lumen_core::dock::Slot,
+    icon_baseline: f32,
+    center: f32,
+    text: &Pixmap,
+) {
+    let s = frame.scale;
+    let m = frame.metrics;
+    let icon_top = (icon_baseline - slot.size * s) / s;
+    let b = label_box(
+        slot,
+        icon_top,
+        text.width() as f32 / s,
+        frame.width as f32 / 2.0 / s,
+        m,
+    );
+    let (x, y, w, h) = (
+        (center + b.left * s).round(),
+        (b.top * s).round(),
+        (b.width * s).round(),
+        (b.height * s).round(),
+    );
+    if let Some(pill) = rounded_rect(x, y, w, h, m.label_radius * s) {
+        pixmap.fill_path(
+            &pill,
+            &paint(palette::LABEL),
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+        let stroke = Stroke {
+            width: s.max(1.0),
+            ..Stroke::default()
+        };
+        pixmap.stroke_path(
+            &pill,
+            &paint(palette::SLAB_BORDER),
+            &stroke,
+            Transform::identity(),
+            None,
+        );
+    }
+    let tx = (x + (w - text.width() as f32) / 2.0).round() as i32;
+    let ty = (y + (h - text.height() as f32) / 2.0).round() as i32;
+    pixmap.draw_pixmap(
+        tx,
+        ty,
+        text.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
 }

@@ -154,3 +154,25 @@ Noticed, not a bug: the debug shell's console loses its title after a while; unt
 not "open" (same filter for enumeration and shell-hook events), so it drops out of the dock on
 the next resync.
 
+---
+
+# Dock hover labels (2026-12-02)
+
+The hovered item's name shows in a pill above its icon (`knowledge.md` #27). Same VM.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Simulated pointer over File Explorer → "File Explorer" label, crisp text | **pass** | rendered with Segoe UI Variable at 13 px |
+| Real pointer over Settings → label above the magnified icon, over other windows | **pass** | [screenshot](phase1/10-dock-hover-label.png) |
+| Pointer leaves the dock → label gone | **pass** | |
+| Work area unchanged (window taller, reservation not) | **pass** | 1024×688 |
+| Idle CPU over 30 s | **pass** | dock 0.10 %, shell 0.00 % |
+| Memory, fresh start with a label shown | watch | working set 36.7 MB (34 MB before), private 11.7 MB; debug build |
+
+Covered by host tests only: ellipsis for long names, CJK fallback loading on demand, label
+kept inside the window at the screen sides. Not yet: right-to-left and Indic shaping.
+
+Also learned: launching an app through the shell from the dock loads shell DLLs into the dock
+process; its working set rose to 45 MB while private memory stayed at 11.6 MB. Judge the dock's
+memory budget by private bytes.
+

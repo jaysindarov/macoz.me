@@ -16,6 +16,7 @@ pub mod paths;
 pub mod pixels;
 pub mod restore;
 pub mod stuck_rects;
+pub mod text;
 pub mod window;
 pub mod window_registry;
 

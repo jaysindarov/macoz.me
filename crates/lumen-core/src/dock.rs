@@ -26,6 +26,14 @@ pub struct Metrics {
     pub indicator_gap: f32,
     /// Gap between the slab and the screen edge.
     pub edge_margin: f32,
+    /// Hover label: font size, pill height and side padding, gap above the icon, widest
+    /// pill before the name is shortened, corner radius.
+    pub label_font_size: f32,
+    pub label_height: f32,
+    pub label_padding_x: f32,
+    pub label_gap: f32,
+    pub label_max_width: f32,
+    pub label_radius: f32,
 }
 
 impl Default for Metrics {
@@ -41,6 +49,12 @@ impl Default for Metrics {
             indicator_size: 4.0,
             indicator_gap: 4.0,
             edge_margin: 8.0,
+            label_font_size: 13.0,
+            label_height: 24.0,
+            label_padding_x: 10.0,
+            label_gap: 8.0,
+            label_max_width: 320.0,
+            label_radius: 6.0,
         }
     }
 }
@@ -52,9 +66,13 @@ impl Metrics {
         self.icon_size + 2.0 * self.padding + self.indicator_gap + self.indicator_size
     }
 
-    /// Height the window needs so magnified icons are not clipped.
+    /// Height the window needs so magnified icons, and the label above them, are not clipped.
     pub fn window_height(&self) -> f32 {
-        self.slab_height() + (self.magnified_size - self.icon_size) + self.edge_margin
+        self.slab_height()
+            + (self.magnified_size - self.icon_size)
+            + self.edge_margin
+            + self.label_gap
+            + self.label_height
     }
 
     /// Screen-edge strip the appbar must reserve so maximized windows stop above the slab.
@@ -297,6 +315,43 @@ pub struct Layout {
     pub slab_width: f32,
 }
 
+/// A hover label's pill, in logical pixels: x relative to the dock's centre line, y in the
+/// same space as the `icon_top` it was placed from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LabelBox {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// The item under the pointer, if any. The dock window only receives the pointer over
+/// painted pixels, so horizontal position is enough.
+pub fn hovered(layout: &Layout, pointer: Option<f32>, m: &Metrics) -> Option<usize> {
+    pointer.and_then(|x| hit_test(layout, x, m))
+}
+
+/// Place a hover label: centred over its item, `label_gap` above the icon as currently
+/// drawn (so it rides magnification), and kept `edge_margin` inside the window's sides.
+pub fn label_box(
+    slot: &Slot,
+    icon_top: f32,
+    text_width: f32,
+    half_window: f32,
+    m: &Metrics,
+) -> LabelBox {
+    let width = text_width + 2.0 * m.label_padding_x;
+    let lo = -half_window + m.edge_margin;
+    let hi = half_window - m.edge_margin - width;
+    let left = (slot.center_x - width / 2.0).min(hi).max(lo);
+    LabelBox {
+        left,
+        top: icon_top - m.label_gap - m.label_height,
+        width,
+        height: m.label_height,
+    }
+}
+
 /// Lay out items of the given sizes, centred on 0.
 pub fn layout_with(sizes: &[f32], separator_before: Option<usize>, m: &Metrics) -> Layout {
     let sep_space = m.separator_width + 2.0 * m.item_gap;
@@ -402,6 +457,58 @@ impl Spring {
 
     pub fn is_settled(&self, target: f32) -> bool {
         (self.value - target).abs() < 0.05 && self.velocity.abs() < 0.5
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    #[test]
+    fn label_sits_centred_above_the_icon() {
+        let m = Metrics::default();
+        let slot = Slot {
+            center_x: 40.0,
+            size: 72.0,
+        };
+        let b = label_box(&slot, 100.0, 60.0, 512.0, &m);
+        assert_eq!(b.width, 60.0 + 2.0 * m.label_padding_x);
+        assert_eq!(b.left + b.width / 2.0, 40.0);
+        assert_eq!(b.top + b.height + m.label_gap, 100.0);
+    }
+
+    #[test]
+    fn label_is_kept_inside_the_window() {
+        let m = Metrics::default();
+        let near_left = Slot {
+            center_x: -500.0,
+            size: 48.0,
+        };
+        let b = label_box(&near_left, 100.0, 100.0, 512.0, &m);
+        assert_eq!(b.left, -512.0 + m.edge_margin);
+        let near_right = Slot {
+            center_x: 500.0,
+            size: 48.0,
+        };
+        let b = label_box(&near_right, 100.0, 100.0, 512.0, &m);
+        assert_eq!(b.left + b.width, 512.0 - m.edge_margin);
+    }
+
+    #[test]
+    fn hovered_needs_a_pointer_over_an_item() {
+        let m = Metrics::default();
+        let layout = layout_with(&[48.0, 48.0, 48.0], None, &m);
+        assert_eq!(hovered(&layout, None, &m), None);
+        assert_eq!(hovered(&layout, Some(0.0), &m), Some(1));
+        assert_eq!(hovered(&layout, Some(400.0), &m), None);
+    }
+
+    #[test]
+    fn window_has_room_for_the_label() {
+        let m = Metrics::default();
+        let icon_top = m.window_height() - m.edge_margin - m.slab_height() + m.padding
+            - (m.magnified_size - m.icon_size);
+        assert!(icon_top - m.label_gap - m.label_height >= 0.0);
     }
 }
 

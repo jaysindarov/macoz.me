@@ -15,6 +15,7 @@
 // A GUI program: no console window (which would also show up in the dock as a running app).
 #![windows_subsystem = "windows"]
 
+mod labels;
 mod render;
 
 use std::collections::HashMap;
@@ -172,6 +173,7 @@ struct Dock {
 
     icon_service: IconService,
     icons: HashMap<ItemKey, Pixmap>,
+    labels: labels::Labels,
     last_frame: Instant,
     pixels: Vec<u8>,
 
@@ -224,6 +226,7 @@ impl Dock {
             simulated_pointer,
             icon_service: IconService::open()?,
             icons: HashMap::new(),
+            labels: labels::Labels::new(),
             last_frame: Instant::now(),
             pixels: Vec::new(),
             lift: Spring::at(0.0),
@@ -332,7 +335,8 @@ impl Dock {
     fn relayout_for_display(&mut self) -> Result<()> {
         self.monitor = monitor::primary()?;
         self.compute_geometry();
-        self.icons.clear(); // icon pixel sizes depend on the scale
+        self.icons.clear(); // icon and text pixel sizes depend on the scale
+        self.labels.clear();
         self.reserve_space()?;
         self.load_icons();
         self.render();
@@ -463,6 +467,14 @@ impl Dock {
     fn render(&mut self) {
         let layout = self.layout();
         let running: Vec<bool> = self.model.items.iter().map(|i| i.is_running()).collect();
+        let pointer = self.simulated_pointer.or(self.pointer);
+        let label = dock::hovered(&layout, pointer, &self.metrics).and_then(|i| {
+            let item = self.model.items.get(i)?;
+            let text = self
+                .labels
+                .get(&item.key, &item.label, &self.metrics, self.scale)?;
+            Some((i, text))
+        });
         let frame = render::Frame {
             width: self.size.0,
             height: self.size.1,
@@ -472,6 +484,7 @@ impl Dock {
             keys: &self.keys,
             running: &running,
             icons: &self.icons,
+            label,
         };
         if render::draw(&frame, &mut self.pixels).is_none() {
             warn!("could not draw a frame");
