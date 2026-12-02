@@ -20,8 +20,9 @@ use anyhow::{Context, Result};
 use lumen_core::dock::{match_window, AppRecord, WindowRecord};
 use lumen_core::ipc::MENUBAR_WINDOW_CLASS;
 use lumen_core::menubar::{
-    calendar_hit, clock_text, ms_until_next_minute, popover_left, settings_uri, shift_month,
-    visible_items, Battery, CalendarHit, CalendarMetrics, ItemKind, Metrics, Status,
+    about_text, app_menu, calendar_hit, clock_text, lumen_confirmation, lumen_menu,
+    ms_until_next_minute, popover_left, settings_uri, shift_month, visible_items, AppCommand,
+    Battery, CalendarHit, CalendarMetrics, ItemKind, LumenCommand, MenuItemSpec, Metrics, Status,
 };
 use lumen_core::text::Fonts;
 use lumen_core::{logging, Config, Edge, ShellEvent};
@@ -29,10 +30,11 @@ use lumen_winapi::appbar::AppBar;
 use lumen_winapi::apps::{self, ComApartment};
 use lumen_winapi::clock_power;
 use lumen_winapi::layered::{self, Button, LayeredWindow, SurfaceEvent};
+use lumen_winapi::menu::{self, MenuEntry, Placement};
 use lumen_winapi::monitor::{self, Monitor};
 use lumen_winapi::status as readers;
 use lumen_winapi::tray_mirror::{self, ClickButton};
-use lumen_winapi::{dpi, pointer, taskbar, tray, window_list};
+use lumen_winapi::{dialog, dpi, pointer, power, taskbar, tray, window_list};
 use std::collections::HashMap;
 use tracing::{debug, info, warn};
 
@@ -359,12 +361,17 @@ impl Bar {
                 };
                 match match_window(&record, &self.apps, &[]) {
                     Some(i) => self.apps[i].display_name.clone(),
-                    None => w
-                        .executable
-                        .as_deref()
-                        .and_then(|e| e.rsplit(['\\', '/']).next())
-                        .map(|f| f.rsplit_once('.').map_or(f, |(stem, _)| stem).to_string())
-                        .unwrap_or(w.title),
+                    None => {
+                        let program = w
+                            .executable
+                            .as_deref()
+                            .and_then(|e| e.rsplit(['\\', '/']).next())
+                            .map(|f| f.rsplit_once('.').map_or(f, |(stem, _)| stem).to_string());
+                        match program {
+                            Some(p) => lumen_core::menubar::friendly_program_name(&p, &w.title),
+                            None => w.title,
+                        }
+                    }
                 }
             })
             .unwrap_or_else(|| "Desktop".to_string());
@@ -456,6 +463,68 @@ impl Bar {
         self.render();
     }
 
+    /// Open the menu at the left end of the bar (`MenuItemSpec` lines) below an item and run
+    /// the choice. The menu is native and modal; the bar does nothing else while it is open.
+    fn show_menu<C: Copy>(&mut self, lines: &[MenuItemSpec<C>], left: f32) -> Option<C> {
+        let entries: Vec<MenuEntry> = lines
+            .iter()
+            .map(|l| match l {
+                MenuItemSpec::Command { text, enabled, .. } => MenuEntry::Item {
+                    text: text.clone(),
+                    checked: false,
+                    enabled: *enabled,
+                },
+                MenuItemSpec::Separator => MenuEntry::Separator,
+            })
+            .collect();
+        let x = self.monitor.rect.left + left.round() as i32;
+        let y = self.monitor.rect.top + self.bar_height as i32;
+        let chosen = menu::popup_placed(&self.window, &entries, x, y, Placement::BelowLeft)?;
+        match lines.get(chosen)? {
+            MenuItemSpec::Command { command, .. } => Some(*command),
+            MenuItemSpec::Separator => None,
+        }
+    }
+
+    fn lumen_menu_clicked(&mut self, left: f32) {
+        self.close_popover();
+        let Some(command) = self.show_menu(&lumen_menu(), left) else {
+            return;
+        };
+        if let Some((title, question)) = lumen_confirmation(command) {
+            if !dialog::confirm(title, question) {
+                info!(?command, "declined");
+                return;
+            }
+        }
+        info!(?command, "running a Lumen menu command");
+        run_lumen_command(command);
+    }
+
+    fn app_menu_clicked(&mut self, left: f32) {
+        self.close_popover();
+        let Some(lines) = app_menu(Some(&self.app_name)) else {
+            return;
+        };
+        // The window in front now; opening the menu will move the foreground for a moment.
+        let Some(front) = window_list::foreground() else {
+            return;
+        };
+        let Some(command) = self.show_menu(&lines, left) else {
+            return;
+        };
+        let windows = window_list::windows_of_same_program(front);
+        info!(?command, windows = windows.len(), app = %self.app_name, "running an app menu command");
+        match command {
+            AppCommand::Hide => windows.into_iter().for_each(window_list::minimize),
+            AppCommand::Quit => {
+                for id in windows {
+                    window_list::close(id);
+                }
+            }
+        }
+    }
+
     /// A left click at window pixel (`x`, `y`).
     fn clicked(&mut self, x: i32, y: i32) {
         debug!(x, y, popover = self.popover.is_some(), "click");
@@ -500,6 +569,21 @@ impl Bar {
             return;
         }
 
+        if yf < self.bar_height as f32 {
+            if let Some((x0, x1)) = self
+                .layout
+                .lumen
+                .filter(|(a, b)| xf >= a - 6.0 * s && xf < b + 6.0 * s)
+            {
+                let _ = x1;
+                self.lumen_menu_clicked(x0 - 4.0 * s);
+                return;
+            }
+            if let Some((x0, _)) = self.layout.app_name.filter(|(a, b)| xf >= *a && xf < *b) {
+                self.app_menu_clicked(x0);
+                return;
+            }
+        }
         if self.tray_click(xf, ClickButton::Left) {
             self.close_popover();
             return;
@@ -651,7 +735,10 @@ fn main() -> Result<()> {
                 SurfaceEvent::Timer(STATUS_TIMER) => {
                     let status = bar.refresh_status();
                     let tray = bar.refresh_tray();
-                    if status || tray {
+                    // A focus event can be missed (the Start menu closing leaves no window to
+                    // announce); the slow tick corrects the name.
+                    let app = bar.refresh_app();
+                    if status || tray || app {
                         bar.render();
                     }
                 }
@@ -722,4 +809,46 @@ fn main() -> Result<()> {
     drop(bar);
     info!("menu bar exited cleanly");
     Ok(())
+}
+
+/// Carry out a Lumen menu command. Confirmation, where it applies, was asked by the caller.
+fn run_lumen_command(command: LumenCommand) {
+    match command {
+        LumenCommand::About => {
+            dialog::info("About Lumen", &about_text(lumen_core::VERSION));
+        }
+        LumenCommand::OpenSettingsFile => open_path(lumen_core::paths::config_file()),
+        LumenCommand::OpenLogFolder => open_path(lumen_core::paths::log_dir()),
+        LumenCommand::LockScreen => {
+            if !power::lock_screen() {
+                warn!("Windows refused to lock the screen");
+            }
+        }
+        LumenCommand::Sleep => {
+            if !power::sleep() {
+                warn!("Windows refused to sleep");
+            }
+        }
+        LumenCommand::Restart => report(power::restart()),
+        LumenCommand::ShutDown => report(power::shut_down()),
+        LumenCommand::LogOut => report(power::log_out()),
+        LumenCommand::QuitLumen => {
+            if !tray::request_quit() {
+                warn!("no Lumen shell is running to quit");
+            }
+        }
+    }
+}
+
+fn open_path(path: Result<std::path::PathBuf>) {
+    match path {
+        Ok(p) => apps::shell_open_detached(p.display().to_string()),
+        Err(err) => warn!(error = %err, "could not locate the file to open"),
+    }
+}
+
+fn report(result: Result<()>) {
+    if let Err(err) = result {
+        warn!(error = %err, "the command failed");
+    }
 }

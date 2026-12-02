@@ -24,6 +24,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::hotkey::HOTKEY_PANIC;
 use crate::wide::{copy_into, to_wide};
 
+/// Posted to the shell's host window by another Lumen process (`request_quit`).
+pub const WM_QUIT_LUMEN: u32 = WM_APP + 3;
+
 /// Private window message the tray icon posts back to us.
 const WM_TRAY: u32 = WM_APP + 1;
 
@@ -239,6 +242,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             push(HostEvent::Timer(wparam));
             0
         }
+        WM_QUIT_LUMEN => {
+            push(HostEvent::Quit);
+            0
+        }
         WM_HOTKEY => {
             if wparam as i32 == HOTKEY_PANIC {
                 push(HostEvent::RestoreAndQuit);
@@ -288,5 +295,17 @@ unsafe fn show_menu(hwnd: HWND) {
         MENU_RESTORE_AND_QUIT => push(HostEvent::RestoreAndQuit),
         MENU_ABOUT => push(HostEvent::About),
         _ => {}
+    }
+}
+
+/// Ask the running shell to quit (and restore Windows' own shell state), as its tray menu's
+/// "Quit" does. False if no shell is running.
+pub fn request_quit() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
+    let class = to_wide(lumen_core::ipc::SHELL_WINDOW_CLASS);
+    // SAFETY: `class` is NUL-terminated and outlives the call; a null result is handled.
+    unsafe {
+        let host = FindWindowW(class.as_ptr(), null());
+        !host.is_null() && PostMessageW(host, WM_QUIT_LUMEN, 0, 0) != 0
     }
 }

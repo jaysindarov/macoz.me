@@ -439,3 +439,33 @@ Same VM (24H2). The only third-party tray app that runs in it is OneDrive.
 Not yet: Windows 11 21H2, icons that change at run time, an icon in the overflow, another
 third-party tray app, a second monitor.
 
+---
+
+# Menu bar: Lumen menu and app menu (Phase 2, 2026-12-02)
+
+Same VM, debug build.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Lumen mark at the left; click → menu under the bar | **pass** | [screenshot](phase2/07-menubar-lumen-menu.png) |
+| App name click → Hide / Quit for the app in front | **pass** | [screenshot](phase2/08-menubar-app-menu.png) |
+| Hide minimises the app's windows | **pass** | Notepad |
+| Quit closes the app's windows | **pass** | Notepad process gone, dock icon gone |
+| About Lumen | **pass** | |
+| Show Log Folder opens it in Explorer | **pass** | |
+| Restart… asks first; No (the default) does nothing | **pass** | [screenshot](phase2/09-menubar-confirm-restart.png); no `shutdown.exe` started |
+| Quit Lumen… asks; Yes stops dock and bar, restores the taskbar | **pass** | shell log; taskbar back |
+| Lock Screen, Sleep, Restart, Shut Down, Log Out actually executing | **not run** | would end or interrupt the test VM |
+| Open Settings File | **not run** | opens an editor |
+| Menu item order, confirmations, naming of Windows' host programs | **pass** | host tests (155) |
+
+## Bugs found and fixed
+
+27. **The front-app name went stale** after the Start menu closed (it showed
+    `StartMenuExperienceHost`): no focus event follows. Windows' host programs now have human
+    names and the name is re-read on the 10 s tick.
+28. A tidy-up: the About text repeated "Windows 11", and a bare file name showed in lower case.
+
+Not yet: keyboard access to the menus, Settings window (Phase 8), localisation, the menu on a
+second monitor.
+

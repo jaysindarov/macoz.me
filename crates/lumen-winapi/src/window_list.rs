@@ -273,3 +273,20 @@ pub fn request_close(class_name: &str) -> bool {
         !hwnd.is_null() && PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0
     }
 }
+
+/// Every window of the program that owns `id` (same executable), for hiding or quitting an app
+/// as a whole. Includes `id` itself.
+pub fn windows_of_same_program(id: WindowId) -> Vec<WindowId> {
+    let Some(exe) = info(id).and_then(|w| w.executable) else {
+        return vec![id];
+    };
+    list()
+        .into_iter()
+        .filter(|w| {
+            w.executable
+                .as_deref()
+                .is_some_and(|e| e.eq_ignore_ascii_case(&exe))
+        })
+        .map(|w| w.id)
+        .collect()
+}

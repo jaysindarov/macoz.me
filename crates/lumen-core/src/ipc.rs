@@ -12,6 +12,9 @@ pub const SCHEMA: u32 = 1;
 /// Window class of the dock's surface. The shell finds it by this name to ask it to close.
 pub const DOCK_WINDOW_CLASS: &str = "LumenDock";
 
+/// Window class of the shell's host window: the menu bar asks it to quit Lumen.
+pub const SHELL_WINDOW_CLASS: &str = "LumenShellHost";
+
 /// Window class of the menu bar's surface, found the same way.
 pub const MENUBAR_WINDOW_CLASS: &str = "LumenMenuBar";
 

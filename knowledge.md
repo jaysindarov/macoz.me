@@ -394,6 +394,7 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 | 32 | 2026-12-02 | The menu bar is its own process (`lumen-menubar`), started and supervised by the shell like the dock (one generic `Supervisor`), a top-edge appbar drawn with the same software renderer and system fonts. It wakes for the clock once a minute (a timer aimed at the minute change), for the battery every 30 s, and for shell-hook events | same reasons as #3/#24/#25; a timer aimed at the next minute is the cheapest correct clock, and nothing in the bar needs to run faster |
 | 33 | 2026-12-02 | Menu bar popovers are drawn inside the bar's own layered window (the window grows downward while one is open) and light-dismissed by a 60 ms timer that runs only while it is open; status items open `ms-settings:` pages until Phase 3's Control Center exists | a separate popover window needs focus handling a never-foreground surface cannot have; pointer capture does not work for such a surface (§18); a timer that exists only while a popover is open respects the no-polling-at-rest budget |
 | 34 | 2026-12-02 | Tray mirroring takes the icon list from `HKCU\Control Panel\NotifyIconSettings` plus the process list, and uses UI Automation only to click; it never enumerates Explorer's tray to build the list, and it runs on a worker thread | the registry already has each icon's PNG, executable and tooltip, so no pixel scraping and no UI Automation on the hot path; opening the hidden-icons flyout just to list it would flash UI every refresh; a hung Explorer must not hang the bar |
+| 35 | 2026-12-02 | The Lumen menu and app menu are native Win32 popup menus under the bar; every command that closes the user's programs asks first (Yes/No, No default, topmost), and Quit Lumen works by posting a message to the shell's host window | native menus need no new popover work and behave like Windows' own; a missed click on Shut Down must not lose someone's work; the menu bar must not stop the shell by any route but the shell's own clean exit |
 
 ---
 
@@ -909,4 +910,19 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
   snapshot already carries file names; comparing by file name costs nothing measurable.
 - Not handled: an icon whose app changes it at run time (the snapshot is Windows' last saved
   copy); two apps with the same file name; Windows' own icons are deliberately left out.
+
+**Lumen menu and app menu (2026-12-02)**
+- `TrackPopupMenu` with `TPM_TOPALIGN | TPM_LEFTALIGN` at the bar's bottom edge hangs a menu
+  under the bar; the menu bar window is never foreground, so `menu::popup_placed` makes it
+  foreground for the menu (as the dock's does) and hands focus back.
+- The foreground window changes while a menu is open, so the app menu reads the front window
+  **before** opening it.
+- `MessageBoxW` from a surface that is never in front needs `MB_SETFOREGROUND | MB_TOPMOST` or it
+  can open behind the user's windows; `MB_DEFBUTTON2` with `MB_YESNO` makes No the default.
+- Quit Lumen posts `WM_APP+3` to the `LumenShellHost` window; the shell treats it as the tray's
+  Quit, so the usual order runs (stop dock and bar, release strips, restore the taskbar).
+- Hide/Quit act on every window of the program (same executable), not just the front one. Closing
+  is `WM_CLOSE`, so an app with unsaved work asks, as its own close button would.
+- The Start menu and Search are `StartMenuExperienceHost` / `SearchHost`; closing them announces
+  no focus event, so the front-app name is also re-read on the 10 s tick.
 

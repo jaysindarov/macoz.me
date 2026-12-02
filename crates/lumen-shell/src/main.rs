@@ -25,7 +25,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::win32_source::Win32Windows;
 
-const WINDOW_CLASS: &str = "LumenShellHost";
+const WINDOW_CLASS: &str = lumen_core::ipc::SHELL_WINDOW_CLASS;
 /// Ledger id for the taskbar's original auto-hide state.
 const LEDGER_TASKBAR: &str = "taskbar.autohide";
 

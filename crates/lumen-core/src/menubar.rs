@@ -975,3 +975,243 @@ mod privacy_tests {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// Menus: the Lumen menu and the app menu
+// ---------------------------------------------------------------------------------------
+
+/// What the Lumen menu (the mark at the left end of the bar) can do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LumenCommand {
+    About,
+    /// Open `config.toml` in the user's editor, until Lumen has a settings window.
+    OpenSettingsFile,
+    OpenLogFolder,
+    LockScreen,
+    Sleep,
+    Restart,
+    ShutDown,
+    LogOut,
+    /// Stop Lumen and give the Windows taskbar back.
+    QuitLumen,
+}
+
+/// What the app menu (the name of the app in front) can do to that app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppCommand {
+    /// Minimise all its windows.
+    Hide,
+    /// Ask all its windows to close, as their close buttons would.
+    Quit,
+}
+
+/// One line of either menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuItemSpec<C> {
+    Command {
+        command: C,
+        text: String,
+        enabled: bool,
+    },
+    Separator,
+}
+
+/// The Lumen menu, top to bottom. Commands that end the user's session or power the PC down
+/// are written with an ellipsis: they ask first (`lumen_confirmation`).
+pub fn lumen_menu() -> Vec<MenuItemSpec<LumenCommand>> {
+    use MenuItemSpec::{Command, Separator};
+    let item = |command, text: &str| Command {
+        command,
+        text: text.to_string(),
+        enabled: true,
+    };
+    vec![
+        item(LumenCommand::About, "About Lumen"),
+        Separator,
+        item(LumenCommand::OpenSettingsFile, "Open Settings File"),
+        item(LumenCommand::OpenLogFolder, "Show Log Folder"),
+        Separator,
+        item(LumenCommand::LockScreen, "Lock Screen"),
+        item(LumenCommand::Sleep, "Sleep"),
+        item(LumenCommand::Restart, "Restart\u{2026}"),
+        item(LumenCommand::ShutDown, "Shut Down\u{2026}"),
+        item(LumenCommand::LogOut, "Log Out\u{2026}"),
+        Separator,
+        item(LumenCommand::QuitLumen, "Quit Lumen"),
+    ]
+}
+
+/// The question to ask before `command`, or `None` if it just happens. Anything that closes
+/// the user's programs gets one; locking and sleeping do not (nothing is lost).
+pub fn lumen_confirmation(command: LumenCommand) -> Option<(&'static str, &'static str)> {
+    match command {
+        LumenCommand::Restart => Some(("Restart", "Restart this PC now? Programs will be closed.")),
+        LumenCommand::ShutDown => Some((
+            "Shut Down",
+            "Shut down this PC now? Programs will be closed.",
+        )),
+        LumenCommand::LogOut => Some(("Log Out", "Log out now? Programs will be closed.")),
+        LumenCommand::QuitLumen => Some((
+            "Quit Lumen",
+            "Quit Lumen? The Windows taskbar will come back and the dock and menu bar will close.",
+        )),
+        _ => None,
+    }
+}
+
+/// The app menu for the app named `app`, or `None` when nothing is in front (the desktop):
+/// there is nothing to hide or quit then.
+pub fn app_menu(app: Option<&str>) -> Option<Vec<MenuItemSpec<AppCommand>>> {
+    let name = app.filter(|n| !n.is_empty() && *n != "Desktop")?;
+    Some(vec![
+        MenuItemSpec::Command {
+            command: AppCommand::Hide,
+            text: format!("Hide {name}"),
+            enabled: true,
+        },
+        MenuItemSpec::Command {
+            command: AppCommand::Quit,
+            text: format!("Quit {name}"),
+            enabled: true,
+        },
+    ])
+}
+
+/// The text of the About box.
+pub fn about_text(version: &str) -> String {
+    format!("Lumen {version}\n\nA macOS-style dock and menu bar for Windows 11.")
+}
+
+#[cfg(test)]
+mod menu_spec_tests {
+    use super::*;
+
+    #[test]
+    fn the_lumen_menu_has_every_command_once_and_no_double_separators() {
+        let menu = lumen_menu();
+        let commands: Vec<_> = menu
+            .iter()
+            .filter_map(|m| match m {
+                MenuItemSpec::Command { command, .. } => Some(*command),
+                MenuItemSpec::Separator => None,
+            })
+            .collect();
+        assert_eq!(commands.len(), 9);
+        let mut unique = commands.clone();
+        unique.dedup();
+        assert_eq!(unique.len(), commands.len());
+        assert!(matches!(menu.first(), Some(MenuItemSpec::Command { .. })));
+        assert!(matches!(menu.last(), Some(MenuItemSpec::Command { .. })));
+        assert!(!menu
+            .windows(2)
+            .any(|w| w == [MenuItemSpec::Separator, MenuItemSpec::Separator]));
+    }
+
+    #[test]
+    fn destructive_commands_ask_and_harmless_ones_do_not() {
+        for c in [
+            LumenCommand::Restart,
+            LumenCommand::ShutDown,
+            LumenCommand::LogOut,
+            LumenCommand::QuitLumen,
+        ] {
+            assert!(lumen_confirmation(c).is_some(), "{c:?}");
+        }
+        for c in [
+            LumenCommand::About,
+            LumenCommand::LockScreen,
+            LumenCommand::Sleep,
+            LumenCommand::OpenLogFolder,
+        ] {
+            assert!(lumen_confirmation(c).is_none(), "{c:?}");
+        }
+        // The ones that ask show an ellipsis, except quitting Lumen (which loses nothing of yours).
+        let text = |cmd| {
+            lumen_menu()
+                .into_iter()
+                .find_map(|m| match m {
+                    MenuItemSpec::Command { command, text, .. } if command == cmd => Some(text),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert!(text(LumenCommand::ShutDown).ends_with('\u{2026}'));
+        assert!(!text(LumenCommand::Sleep).ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn the_app_menu_names_the_app_and_is_absent_on_the_desktop() {
+        let menu = app_menu(Some("Notepad")).unwrap();
+        let texts: Vec<_> = menu
+            .iter()
+            .filter_map(|m| match m {
+                MenuItemSpec::Command { text, .. } => Some(text.as_str()),
+                MenuItemSpec::Separator => None,
+            })
+            .collect();
+        assert_eq!(texts, ["Hide Notepad", "Quit Notepad"]);
+        assert!(app_menu(Some("Desktop")).is_none());
+        assert!(app_menu(Some("")).is_none());
+        assert!(app_menu(None).is_none());
+    }
+
+    #[test]
+    fn about_mentions_the_version() {
+        assert!(about_text("0.1.0").starts_with("Lumen 0.1.0"));
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Naming the app in front
+// ---------------------------------------------------------------------------------------
+
+/// A name for the program in front when no installed app matches it: Windows' own host
+/// programs get their user-facing names (the Start menu is `StartMenuExperienceHost.exe`),
+/// everything else keeps its file name. `title` is the window title, used for UWP frames,
+/// whose program (`ApplicationFrameHost`) says nothing.
+pub fn friendly_program_name(program: &str, title: &str) -> String {
+    match program.to_ascii_lowercase().as_str() {
+        "startmenuexperiencehost" => "Start".into(),
+        "searchhost" | "searchapp" => "Search".into(),
+        "shellexperiencehost" => "Windows Shell".into(),
+        "lockapp" => "Lock Screen".into(),
+        "textinputhost" => "Text Input".into(),
+        "applicationframehost" if !title.trim().is_empty() => title.trim().to_string(),
+        // A bare lower-case file name (`notepad`) reads better capitalised, as the app names do.
+        _ if program
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') =>
+        {
+            let mut chars = program.chars();
+            chars
+                .next()
+                .map(|f| f.to_ascii_uppercase().to_string() + chars.as_str())
+                .unwrap_or_default()
+        }
+        _ => program.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod naming_tests {
+    use super::*;
+
+    #[test]
+    fn windows_hosts_get_human_names() {
+        assert_eq!(
+            friendly_program_name("StartMenuExperienceHost", ""),
+            "Start"
+        );
+        assert_eq!(friendly_program_name("SearchHost", ""), "Search");
+        assert_eq!(
+            friendly_program_name("ApplicationFrameHost", "Calculator"),
+            "Calculator"
+        );
+        assert_eq!(
+            friendly_program_name("ApplicationFrameHost", ""),
+            "ApplicationFrameHost"
+        );
+        assert_eq!(friendly_program_name("notepad", "x - Notepad"), "Notepad");
+        assert_eq!(friendly_program_name("WINWORD", ""), "WINWORD");
+    }
+}

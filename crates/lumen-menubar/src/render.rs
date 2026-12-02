@@ -64,6 +64,8 @@ pub struct Layout {
     pub items: Vec<(ItemKind, f32, f32)>,
     /// The app name's extent.
     pub app_name: Option<(f32, f32)>,
+    /// The Lumen mark's extent, at the left end.
+    pub lumen: Option<(f32, f32)>,
     /// `(registry key, left, right)` of each mirrored tray icon.
     pub tray: Vec<(String, f32, f32)>,
 }
@@ -115,6 +117,32 @@ fn stroke_path(pm: &mut Pixmap, path: Option<Path>, ink: (u8, u8, u8, u8), width
             &path,
             &paint(ink),
             &stroke(width),
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
+/// The Lumen mark: a four-pointed star with concave sides, a glint of light.
+fn draw_mark(pm: &mut Pixmap, cx: f32, cy: f32, r: f32) {
+    let inner = r * 0.36;
+    let mut pb = PathBuilder::new();
+    for i in 0..8 {
+        let a = (i as f32) * std::f32::consts::FRAC_PI_4 - std::f32::consts::FRAC_PI_2;
+        let rad = if i % 2 == 0 { r } else { inner };
+        let (x, y) = (cx + rad * a.cos(), cy + rad * a.sin());
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+    pb.close();
+    if let Some(star) = pb.finish() {
+        pm.fill_path(
+            &star,
+            &paint(INK),
+            FillRule::Winding,
             Transform::identity(),
             None,
         );
@@ -494,9 +522,13 @@ pub fn draw(frame: &Frame, fonts: &mut Fonts, out: &mut Vec<u8>) -> Option<Layou
     };
     let cy = bar_h / 2.0;
 
-    // Left: the app in front.
+    // Left: the Lumen mark, then the app in front.
+    let mark = 14.0 * s;
+    let mark_x = m.padding_x * s;
+    draw_mark(&mut pm, mark_x + mark / 2.0, cy, mark / 2.0);
+    layout.lumen = Some((mark_x, mark_x + mark));
     if let Some(name) = text_pixmap(fonts, frame.app_name, size_px) {
-        let x = m.padding_x * s;
+        let x = mark_x + mark + m.item_gap * s * 0.9;
         blit(&mut pm, &name, x, cy);
         layout.app_name = Some((x, x + name.width() as f32));
     }

@@ -195,8 +195,12 @@ not per-app menus (`knowledge.md` §7.1, §15.1).
       - [ ] Live icon changes (a tray icon that animates or changes); the snapshot is taken
             when Windows last saved it
       - [ ] Order as in the tray, a way to hide an icon, Windows' own icons (Security, update)
-- [~] **App name done** (the app in front, named as the dock names it); the Lumen commands
-      menu behind it to do
+- [x] **App-name chip + Lumen commands menu**: a Lumen mark at the far left opens About,
+      Open Settings File, Show Log Folder, Lock Screen, Sleep, Restart…, Shut Down…, Log Out…,
+      Quit Lumen (the ones that close programs ask first, with No as the default); the app
+      name opens Hide / Quit for the app in front. Windows' own hosts get names ("Start", not
+      `StartMenuExperienceHost`) (`docs/phase2/07-…`, `08-…`, `09-…`). Restart, Shut Down, Log
+      Out, Lock and Sleep were **not run** in the VM
 - [~] Shared popover framework: **v1 inside the bar's own window** (light-dismiss on an outside
       click or Escape, shadow, hangs from its item); backdrop blur and springs still to do — to
       be reused by Phase 3

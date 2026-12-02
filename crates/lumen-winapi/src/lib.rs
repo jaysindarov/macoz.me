@@ -19,6 +19,7 @@ pub mod layered;
 pub mod menu;
 pub mod monitor;
 pub mod pointer;
+pub mod power;
 pub mod recycle_bin;
 pub mod registry;
 pub mod status;
