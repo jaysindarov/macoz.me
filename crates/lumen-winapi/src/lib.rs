@@ -19,6 +19,8 @@ pub mod icons;
 pub mod layered;
 pub mod menu;
 pub mod monitor;
+pub mod notifications;
+pub mod package;
 pub mod pointer;
 pub mod power;
 pub mod recycle_bin;

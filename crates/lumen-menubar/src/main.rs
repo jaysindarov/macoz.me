@@ -630,7 +630,12 @@ impl Bar {
             Some(ItemKind::Clock) => {
                 if self.popover.is_some() {
                     self.close_popover();
-                } else {
+                    return;
+                }
+                // The Notification Center holds the calendar too; without the panels process the
+                // bar's own calendar popover still works.
+                let code = lumen_core::panels::PanelKind::NotificationCenter.code();
+                if !layered::post_to_surface(lumen_core::ipc::PANELS_WINDOW_CLASS, code) {
                     self.open_popover();
                 }
             }

@@ -298,6 +298,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "lumen-core",
+ "serde_json",
  "tracing",
  "windows",
  "windows-sys 0.59.0",

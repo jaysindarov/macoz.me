@@ -134,6 +134,7 @@ fn main() -> Result<()> {
                 SurfaceEvent::Timer(SAFETY_TIMER) => {
                     dock.taskbar_moved();
                     dock.reload_config();
+                    dock.reload_badges();
                 }
                 SurfaceEvent::Timer(HIDE_TIMER) => dock.check_autohide(),
                 SurfaceEvent::Timer(FOLLOW_TIMER) => dock.taskbar_moved(),
@@ -287,6 +288,9 @@ struct Dock {
     /// Icons bouncing while their app starts: when the bounce began, and how many seconds
     /// in the app showed a window (the bounce then finishes its current jump).
     bounces: HashMap<ItemKey, (Instant, Option<f32>)>,
+    /// Unread notifications per posting app, from the panels process (`badges.json`).
+    badge_counts: std::collections::BTreeMap<String, u32>,
+    badge_mtime: Option<std::time::SystemTime>,
     /// How long popup menus held the thread since the last `take_modal_time`.
     modal_time: std::time::Duration,
     last_frame: Instant,
@@ -361,6 +365,8 @@ impl Dock {
             icons: HashMap::new(),
             labels: labels::Labels::new(),
             bounces: HashMap::new(),
+            badge_counts: std::collections::BTreeMap::new(),
+            badge_mtime: None,
             modal_time: std::time::Duration::ZERO,
             last_frame: Instant::now(),
             pixels: Vec::new(),
@@ -951,6 +957,19 @@ impl Dock {
         let mut layout = self.layout();
         let running: Vec<bool> = self.model.items.iter().map(|i| i.is_running()).collect();
         let pointer = self.simulated_pointer.or(self.pointer);
+        let badge_texts: Vec<Option<String>> = self
+            .model
+            .items
+            .iter()
+            .map(|item| self.badge_for(&item.key))
+            .collect();
+        let badges: Vec<Option<tiny_skia::Pixmap>> = badge_texts
+            .iter()
+            .map(|t| {
+                t.as_ref()
+                    .and_then(|t| self.labels.badge_text(t, 11.0 * self.scale))
+            })
+            .collect();
         let mut offsets = self.bounce_offsets();
         let dragged = self
             .press
@@ -994,6 +1013,7 @@ impl Dock {
             icons: &self.icons,
             label,
             offsets: &offsets,
+            badges: &badges,
             edge_strip: self.hidden,
             margin_catch: self.autohide && !self.hidden,
         };
@@ -1270,6 +1290,36 @@ impl Dock {
             self.load_icons();
             self.render();
         }
+    }
+
+    /// Re-read the badge counts when the panels process has written a new file.
+    fn reload_badges(&mut self) {
+        let Some(path) = lumen_winapi::notifications::badge_file() else {
+            return;
+        };
+        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if mtime == self.badge_mtime {
+            return;
+        }
+        self.badge_mtime = mtime;
+        let counts = lumen_winapi::notifications::read_badges();
+        if counts != self.badge_counts {
+            debug!(apps = counts.len(), "notification badges changed");
+            self.badge_counts = counts;
+            self.render();
+        }
+    }
+
+    /// The badge text for a dock item: unread notifications posted by its app.
+    fn badge_for(&self, key: &ItemKey) -> Option<String> {
+        let ItemKey::App(id) = key else { return None };
+        let total: u32 = self
+            .badge_counts
+            .iter()
+            .filter(|(posted, _)| lumen_core::notifications::badge_matches(id, posted))
+            .map(|(_, n)| *n)
+            .sum();
+        (total > 0).then(|| lumen_core::notifications::badge_text(total))
     }
 
     fn take_modal_time(&mut self) -> std::time::Duration {

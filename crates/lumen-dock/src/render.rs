@@ -74,6 +74,8 @@ pub struct Frame<'a> {
     pub label: Option<(usize, &'a Pixmap)>,
     /// Launch bounce: how far each icon is lifted, in logical pixels.
     pub offsets: &'a [f32],
+    /// Notification badge text per item (already rendered), drawn at the icon's top-right.
+    pub badges: &'a [Option<Pixmap>],
     /// An auto-hidden dock: only the top rows of the window are on screen, so paint them
     /// almost transparent. A fully transparent pixel lets the pointer through; this one
     /// catches it, which is how the dock learns the pointer reached the screen edge.
@@ -190,6 +192,28 @@ pub fn draw(frame: &Frame, out: &mut Vec<u8>) -> Option<()> {
                     );
                 }
             }
+        }
+
+        if let Some(Some(text)) = frame.badges.get(i) {
+            let r = (9.0 * s).max(text.width() as f32 / 2.0 + 4.0 * s);
+            let (bx, by) = (x + size - 3.0 * s, y + 5.0 * s);
+            if let Some(path) = PathBuilder::from_circle(bx, by, r) {
+                pixmap.fill_path(
+                    &path,
+                    &paint((255, 59, 48, 255)),
+                    FillRule::Winding,
+                    Transform::identity(),
+                    None,
+                );
+            }
+            pixmap.draw_pixmap(
+                (bx - text.width() as f32 / 2.0).round() as i32,
+                (by - text.height() as f32 / 2.0).round() as i32,
+                text.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
         }
 
         if frame.running.get(i).copied().unwrap_or(false) {

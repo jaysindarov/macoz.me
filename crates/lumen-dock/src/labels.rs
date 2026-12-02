@@ -48,4 +48,11 @@ impl Labels {
         }
         self.cache.get(key).map(|(_, p)| p)
     }
+
+    /// White bold-ish text for a notification badge, `size` pixels tall, or `None` without a font.
+    pub fn badge_text(&mut self, text: &str, size_px: f32) -> Option<Pixmap> {
+        let mask = self.fonts.render(text, size_px)?;
+        let data = mask.alpha.iter().flat_map(|&a| [a, a, a, a]).collect();
+        Pixmap::from_vec(data, IntSize::from_wh(mask.width, mask.height)?)
+    }
 }

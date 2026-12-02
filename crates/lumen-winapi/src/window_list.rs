@@ -274,6 +274,13 @@ pub fn request_close(class_name: &str) -> bool {
     }
 }
 
+/// Is there a top-level window of this class?
+pub fn window_exists(class_name: &str) -> bool {
+    let class = to_wide(class_name);
+    // SAFETY: `class` is NUL-terminated and outlives the call.
+    unsafe { !FindWindowW(class.as_ptr(), std::ptr::null()).is_null() }
+}
+
 /// Every window of the program that owns `id` (same executable), for hiding or quitting an app
 /// as a whole. Includes `id` itself.
 pub fn windows_of_same_program(id: WindowId) -> Vec<WindowId> {

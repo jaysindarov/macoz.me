@@ -11,6 +11,7 @@
 #![windows_subsystem = "windows"]
 
 mod control_center;
+mod notification_center;
 mod ui;
 
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -18,6 +19,9 @@ use std::time::Instant;
 
 use anyhow::Result;
 use lumen_core::ipc::PANELS_WINDOW_CLASS;
+use lumen_core::notifications::{
+    counts_by_app, layout_notifications, nc_hit, Access, NcAction, NcElement, NcModel, NC_WIDTH,
+};
 use lumen_core::panels::{
     cc_hit, layout_control_center, slider_value, Box2, CcAction, CcElement, CcShape,
     ControlCenterModel, ListEntry, PanelKind, Section, SliderKind, Toggle, PANEL_RADIUS,
@@ -29,7 +33,7 @@ use lumen_winapi::apps::{self, ComApartment};
 use lumen_winapi::controls::{self, AppVolume, RadioWanted, Transport};
 use lumen_winapi::layered::{self, Button, LayeredWindow, SurfaceEvent};
 use lumen_winapi::monitor::{self, Monitor};
-use lumen_winapi::{dpi, pointer, tray};
+use lumen_winapi::{dpi, notifications, pointer, tray};
 use tracing::{debug, info, warn};
 
 /// Light-dismiss check while a panel is open.
@@ -38,6 +42,9 @@ const DISMISS_MS: u32 = 60;
 /// Refresh tick while a panel is open: cheap values every tick, the slow ones every 8th.
 const REFRESH_TIMER: usize = 3;
 const REFRESH_MS: u32 = 250;
+/// Re-reads notifications so the dock's badges stay current while no panel is open.
+const BADGE_TIMER: usize = 4;
+const BADGE_MS: u32 = 5_000;
 /// Room around the panel for its shadow, in logical pixels.
 const SHADOW: f32 = 16.0;
 /// Height of the menu bar the panel hangs under, in logical pixels.
@@ -125,6 +132,37 @@ fn gather(expanded: Option<Section>) -> Snapshot {
     Snapshot { model, apps }
 }
 
+/// What a worker thread sends back.
+enum Update {
+    Cc(Box<Snapshot>),
+    Nc {
+        access: Access,
+        list: Vec<lumen_core::notifications::Notification>,
+    },
+}
+
+/// Read notification access and, when allowed, the list. Also refreshes the dock's badges.
+fn gather_notifications() -> Update {
+    let access = notifications::access();
+    let list = if access == Access::Allowed {
+        notifications::list()
+    } else {
+        Vec::new()
+    };
+    if access == Access::Allowed {
+        if let Err(err) = notifications::write_badges(&counts_by_app(&list)) {
+            tracing::debug!(error = %err, "could not write the badge file");
+        }
+    }
+    Update::Nc { access, list }
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
 /// A slider being dragged.
 struct Drag {
     bounds: Box2,
@@ -145,8 +183,10 @@ struct Panels {
     height: f32,
     pixels: Vec<u8>,
     drag: Option<Drag>,
-    tx: Sender<Snapshot>,
-    rx: Receiver<Snapshot>,
+    tx: Sender<Update>,
+    rx: Receiver<Update>,
+    nc: NcModel,
+    nc_elements: Vec<NcElement>,
     /// A read is running; do not start another.
     reading: bool,
     ticks: u32,
@@ -171,6 +211,8 @@ impl Panels {
             drag: None,
             tx,
             rx,
+            nc: NcModel::default(),
+            nc_elements: Vec::new(),
             reading: false,
             ticks: 0,
             opened_at: Instant::now(),
@@ -184,21 +226,27 @@ impl Panels {
         }
         self.reading = true;
         let expanded = self.model.expanded;
+        let notification_center = self.open == Some(PanelKind::NotificationCenter);
         let tx = self.tx.clone();
         let spawned = std::thread::Builder::new()
             .name("lumen-panel-read".into())
             .spawn(move || {
                 let _com = ComApartment::enter();
-                let _ = tx.send(gather(expanded));
+                let _ = tx.send(if notification_center {
+                    gather_notifications()
+                } else {
+                    Update::Cc(Box::new(gather(expanded)))
+                });
             });
         if spawned.is_err() {
             self.reading = false;
         }
     }
 
-    /// Run `job` then read again, all off the window's thread (radios take a moment).
+    /// Run `job` then read again, all off the window's thread (radios, dismissals take a moment).
     fn run_then_read(&mut self, job: impl FnOnce() + Send + 'static) {
         let expanded = self.model.expanded;
+        let notification_center = self.open == Some(PanelKind::NotificationCenter);
         let tx = self.tx.clone();
         self.reading = true;
         let spawned = std::thread::Builder::new()
@@ -206,7 +254,11 @@ impl Panels {
             .spawn(move || {
                 let _com = ComApartment::enter();
                 job();
-                let _ = tx.send(gather(expanded));
+                let _ = tx.send(if notification_center {
+                    gather_notifications()
+                } else {
+                    Update::Cc(Box::new(gather(expanded)))
+                });
             });
         if spawned.is_err() {
             self.reading = false;
@@ -214,9 +266,26 @@ impl Panels {
     }
 
     fn relayout(&mut self) {
-        let (elements, height) = layout_control_center(&self.model);
-        self.elements = elements;
-        self.height = height;
+        match self.open {
+            Some(PanelKind::NotificationCenter) => {
+                let (elements, end) =
+                    layout_notifications(&self.nc, now_unix(), lumen_core::panels::PANEL_PADDING);
+                self.nc_elements = elements;
+                self.height = end + lumen_core::panels::PANEL_PADDING;
+            }
+            _ => {
+                let (elements, height) = layout_control_center(&self.model);
+                self.elements = elements;
+                self.height = height;
+            }
+        }
+    }
+
+    fn width(&self) -> f32 {
+        match self.open {
+            Some(PanelKind::NotificationCenter) => NC_WIDTH,
+            _ => PANEL_WIDTH,
+        }
     }
 
     fn open_panel(&mut self, kind: PanelKind) {
@@ -235,7 +304,10 @@ impl Panels {
         // Cheap values first so the panel is not empty; the full read follows.
         self.model.dark_mode = controls::dark_mode();
         self.model.focus = controls::focus_on();
-        self.model.expanded = None;
+        self.nc.focus = self.model.focus;
+        if kind == PanelKind::ControlCenter {
+            self.model.expanded = None;
+        }
         self.relayout();
         self.window.set_visible(true);
         self.render();
@@ -259,10 +331,10 @@ impl Panels {
     /// Window size and position in physical pixels, and the body's offset inside the window.
     fn frame(&self) -> (i32, i32, u32, u32) {
         let s = self.scale;
-        let w = ((PANEL_WIDTH + 2.0 * SHADOW) * s).ceil() as u32;
+        let w = ((self.width() + 2.0 * SHADOW) * s).ceil() as u32;
         let h = ((self.height + 2.0 * SHADOW) * s).ceil() as u32;
         let right = self.monitor.rect.right - (8.0 * s) as i32;
-        let x = right - (PANEL_WIDTH * s) as i32 - (SHADOW * s) as i32;
+        let x = right - (self.width() * s) as i32 - (SHADOW * s) as i32;
         let y = self.monitor.rect.top + ((BAR_HEIGHT + 4.0 - SHADOW) * s) as i32;
         (x, y, w, h)
     }
@@ -276,17 +348,27 @@ impl Panels {
             return;
         };
         let s = self.scale;
-        let body = Box2::new(SHADOW * s, SHADOW * s, PANEL_WIDTH * s, self.height * s);
+        let body = Box2::new(SHADOW * s, SHADOW * s, self.width() * s, self.height * s);
         ui::panel_body(&mut pm, body, PANEL_RADIUS, s);
         let size_px = 13.0 * s;
-        control_center::draw(
-            &mut pm,
-            &mut self.fonts,
-            &self.elements,
-            s,
-            (SHADOW * s, SHADOW * s),
-            size_px,
-        );
+        match self.open {
+            Some(PanelKind::NotificationCenter) => notification_center::draw(
+                &mut pm,
+                &mut self.fonts,
+                &self.nc_elements,
+                s,
+                (SHADOW * s, SHADOW * s),
+                size_px,
+            ),
+            _ => control_center::draw(
+                &mut pm,
+                &mut self.fonts,
+                &self.elements,
+                s,
+                (SHADOW * s, SHADOW * s),
+                size_px,
+            ),
+        }
         self.pixels.clear();
         self.pixels.extend_from_slice(pm.data());
         for px in self.pixels.chunks_exact_mut(4) {
@@ -313,6 +395,9 @@ impl Panels {
     }
 
     fn pointer_down(&mut self, x: i32, y: i32) {
+        if self.open != Some(PanelKind::ControlCenter) {
+            return;
+        }
         let (px, py) = self.to_panel(x, y);
         // A press on the mute speaker is a click, not a drag.
         if matches!(cc_hit(&self.elements, px, py), Some(CcAction::ToggleMute)) {
@@ -372,7 +457,14 @@ impl Panels {
             return; // the release that ends a drag
         }
         let (px, py) = self.to_panel(x, y);
-        if px < 0.0 || py < 0.0 || px >= PANEL_WIDTH || py >= self.height {
+        if px < 0.0 || py < 0.0 || px >= self.width() || py >= self.height {
+            return;
+        }
+        if self.open == Some(PanelKind::NotificationCenter) {
+            if let Some(action) = nc_hit(&self.nc_elements, px, py) {
+                debug!(?action, "notification action");
+                self.perform_nc(action);
+            }
             return;
         }
         let Some(action) = cc_hit(&self.elements, px, py) else {
@@ -458,18 +550,108 @@ impl Panels {
         self.render();
     }
 
-    fn apply(&mut self, snap: Snapshot) {
+    fn apply(&mut self, update: Update) {
         self.reading = false;
         if self.open.is_none() {
             return;
         }
-        // Do not fight a slider the user is holding.
-        let keep = self.drag.is_some();
-        let volume = self.model.volume;
-        self.model = snap.model;
-        self.apps = snap.apps;
-        if keep {
-            self.model.volume = volume;
+        match update {
+            Update::Cc(snap) => {
+                if self.open != Some(PanelKind::ControlCenter) {
+                    return;
+                }
+                // Do not fight a slider the user is holding.
+                let keep = self.drag.is_some();
+                let volume = self.model.volume;
+                self.model = snap.model;
+                self.apps = snap.apps;
+                if keep {
+                    self.model.volume = volume;
+                }
+            }
+            Update::Nc { access, list } => {
+                if self.open != Some(PanelKind::NotificationCenter) {
+                    return;
+                }
+                self.nc.access = access;
+                self.nc.notifications = list;
+                let present: Vec<String> = self
+                    .nc
+                    .notifications
+                    .iter()
+                    .map(|n| n.app_id.clone())
+                    .collect();
+                self.nc.expanded.retain(|a| present.contains(a));
+            }
+        }
+        self.relayout();
+        self.render();
+    }
+
+    fn perform_nc(&mut self, action: NcAction) {
+        match action {
+            NcAction::ToggleFocus => {
+                let on = !self.nc.focus;
+                if let Err(err) = controls::set_focus(on) {
+                    warn!(error = %err, "could not change Focus");
+                }
+                self.nc.focus = controls::focus_on();
+            }
+            NcAction::ToggleGroup(app) => {
+                if let Some(i) = self.nc.expanded.iter().position(|a| *a == app) {
+                    self.nc.expanded.remove(i);
+                } else {
+                    self.nc.expanded.push(app);
+                }
+            }
+            NcAction::Dismiss(id) => {
+                self.nc.notifications.retain(|n| n.id != id);
+                self.run_then_read(move || {
+                    notifications::remove(id);
+                });
+            }
+            NcAction::ClearApp(app) => {
+                let ids: Vec<u32> = self
+                    .nc
+                    .notifications
+                    .iter()
+                    .filter(|n| n.app_id == app)
+                    .map(|n| n.id)
+                    .collect();
+                self.nc.notifications.retain(|n| n.app_id != app);
+                self.run_then_read(move || {
+                    for id in ids {
+                        notifications::remove(id);
+                    }
+                });
+            }
+            NcAction::ClearAll => {
+                self.nc.notifications.clear();
+                self.run_then_read(|| {
+                    notifications::clear();
+                });
+            }
+            NcAction::OpenSource(id) => {
+                if let Some(n) = self.nc.notifications.iter().find(|n| n.id == id).cloned() {
+                    info!(app = %n.app_name, "opening the app a notification came from");
+                    apps::launch_detached(&n.app_id);
+                    self.run_then_read(move || {
+                        notifications::remove(id);
+                    });
+                }
+                self.close();
+                return;
+            }
+            NcAction::RequestAccess => {
+                self.run_then_read(|| {
+                    notifications::request_access();
+                });
+            }
+            NcAction::OpenSettings(uri) => {
+                apps::shell_open_detached(uri.to_string());
+                self.close();
+                return;
+            }
         }
         self.relayout();
         self.render();
@@ -490,7 +672,7 @@ impl Panels {
             && pointer::cursor().is_some_and(|(cx, cy)| {
                 let (bx, by) = (x as f32 + SHADOW * s, y as f32 + SHADOW * s);
                 !((cx as f32) >= bx
-                    && (cx as f32) < bx + PANEL_WIDTH * s
+                    && (cx as f32) < bx + self.width() * s
                     && (cy as f32) >= by
                     && (cy as f32) < by + self.height * s)
             })
@@ -500,12 +682,26 @@ impl Panels {
         }
     }
 
+    /// Update the badge file in the background (only possible with package identity).
+    fn refresh_badges(&mut self) {
+        if self.open.is_some() || lumen_winapi::package::current_package_full_name().is_none() {
+            return;
+        }
+        let tx = self.tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("lumen-badges".into())
+            .spawn(move || {
+                let _com = ComApartment::enter();
+                let _ = tx.send(gather_notifications());
+            });
+    }
+
     fn tick(&mut self) {
         if self.open.is_none() {
             return;
         }
-        while let Ok(snap) = self.rx.try_recv() {
-            self.apply(snap);
+        while let Ok(update) = self.rx.try_recv() {
+            self.apply(update);
         }
         self.ticks += 1;
         // Within a quarter second Windows' own UI and ours agree on the cheap values.
@@ -544,7 +740,8 @@ fn main() -> Result<()> {
     let window = LayeredWindow::create(PANELS_WINDOW_CLASS, "Lumen Panels")?;
     let mut panels = Panels::new(window)?;
     panels.window.set_visible(false);
-    info!("panels ready");
+    panels.window.set_timer(BADGE_TIMER, BADGE_MS);
+    info!(package = ?lumen_winapi::package::current_package_full_name(), "panels ready");
 
     let started = Instant::now();
     'run: while tray::pump_one() {
@@ -553,15 +750,15 @@ fn main() -> Result<()> {
                 SurfaceEvent::AppMessage(code) => {
                     if let Some(kind) = PanelKind::from_code(code) {
                         match kind {
-                            PanelKind::ControlCenter => panels.open_panel(kind),
-                            PanelKind::NotificationCenter => {
-                                debug!("notification center is not built yet")
+                            PanelKind::ControlCenter | PanelKind::NotificationCenter => {
+                                panels.open_panel(kind)
                             }
                         }
                     }
                 }
                 SurfaceEvent::Timer(DISMISS_TIMER) => panels.check_dismiss(),
                 SurfaceEvent::Timer(REFRESH_TIMER) => panels.tick(),
+                SurfaceEvent::Timer(BADGE_TIMER) => panels.refresh_badges(),
                 SurfaceEvent::PointerDown { x, y } => panels.pointer_down(x, y),
                 SurfaceEvent::PointerMove { x, .. } => panels.pointer_moved(x),
                 SurfaceEvent::Click {

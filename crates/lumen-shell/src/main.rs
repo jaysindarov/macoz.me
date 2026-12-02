@@ -108,6 +108,13 @@ fn main() -> Result<()> {
         lumen_core::ipc::PANELS_WINDOW_CLASS,
     )?;
     if config.panels.enabled {
+        // With the Lumen package installed the panels start through it and get package
+        // identity, which Windows requires for reading notifications.
+        if let Some(family) = lumen_winapi::package::installed_family_name() {
+            panels.use_package(lumen_winapi::package::panels_launch_target(&family));
+        } else {
+            info!("the Lumen package is not installed; panels run without notification access");
+        }
         panels.start();
         host.set_timer(
             supervisor::PANELS_CHECK_TIMER,

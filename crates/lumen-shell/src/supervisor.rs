@@ -35,6 +35,10 @@ pub struct Supervisor {
     child: Option<Child>,
     crashes: VecDeque<Instant>,
     gave_up: bool,
+    /// Start through this package (shell address) instead of spawning the exe, so the process
+    /// has package identity. Liveness is then the surface's window.
+    packaged_target: Option<String>,
+    packaged_started: Option<Instant>,
 }
 
 impl Supervisor {
@@ -50,7 +54,18 @@ impl Supervisor {
             child: None,
             crashes: VecDeque::new(),
             gave_up: false,
+            packaged_target: None,
+            packaged_started: None,
         })
+    }
+
+    /// Run this surface through an installed package (`apps::shell_open_detached` address).
+    pub fn use_package(&mut self, target: String) {
+        self.packaged_target = Some(target);
+    }
+
+    fn window_exists(&self) -> bool {
+        window_list::window_exists(self.window_class)
     }
 
     pub fn start(&mut self) {
@@ -62,6 +77,12 @@ impl Supervisor {
                 "found one from an earlier run; asked it to close"
             );
             std::thread::sleep(Duration::from_millis(800));
+        }
+        if let Some(target) = self.packaged_target.clone() {
+            info!(surface = self.name, %target, "starting through its package");
+            lumen_winapi::apps::shell_open_detached(format!("shell:AppsFolder\\{target}"));
+            self.packaged_started = Some(Instant::now());
+            return;
         }
         if !self.exe.exists() {
             error!(surface = self.name, path = %self.exe.display(), "binary not found next to lumen-shell.exe");
@@ -82,6 +103,17 @@ impl Supervisor {
         if self.gave_up {
             return;
         }
+        if self.packaged_target.is_some() {
+            // Packaged: alive while its window exists (after a grace period to start up).
+            let starting = self
+                .packaged_started
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(15));
+            if self.packaged_started.is_none() || starting || self.window_exists() {
+                return;
+            }
+            self.packaged_started = None;
+            return self.note_crash_and_restart(None);
+        }
         let exited = match self.child.as_mut().map(Child::try_wait) {
             Some(Ok(Some(status))) => Some(status),
             Some(Ok(None)) | None => None,
@@ -92,7 +124,10 @@ impl Supervisor {
         };
         let Some(status) = exited else { return };
         self.child = None;
+        self.note_crash_and_restart(Some(status.to_string()));
+    }
 
+    fn note_crash_and_restart(&mut self, status: Option<String>) {
         let now = Instant::now();
         self.crashes.push_back(now);
         while self
@@ -111,13 +146,27 @@ impl Supervisor {
             self.gave_up = true;
             return;
         }
-        warn!(%status, surface = self.name, "exited unexpectedly; restarting it");
+        warn!(
+            ?status,
+            surface = self.name,
+            "exited unexpectedly; restarting it"
+        );
         self.start();
     }
 
     /// Ask the surface to close and wait for it, so it releases its screen-edge reservation.
     /// Kills it only if it does not answer. Safe to call twice.
     pub fn stop(&mut self) {
+        if self.packaged_target.is_some() {
+            self.packaged_started = None;
+            window_list::request_close(self.window_class);
+            let deadline = Instant::now() + POLITE_STOP_TIMEOUT;
+            while Instant::now() < deadline && self.window_exists() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            info!(surface = self.name, "stopped (packaged)");
+            return;
+        }
         let Some(mut child) = self.child.take() else {
             return;
         };

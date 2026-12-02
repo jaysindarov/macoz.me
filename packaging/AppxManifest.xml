@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Package identity for the Lumen panels process.
+
+  Windows only lets a process with package identity read other apps' notifications
+  (UserNotificationListener), so lumen-panels.exe runs from this package. The other Lumen
+  processes stay unpackaged. See docs/packaging.md and knowledge.md #37.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+  IgnorableNamespaces="uap uap3 rescap desktop6">
+
+  <Identity Name="Lumen.Shell" Publisher="CN=Lumen Test" Version="0.1.0.0" ProcessorArchitecture="@ARCH@" />
+
+  <Properties>
+    <DisplayName>Lumen</DisplayName>
+    <PublisherDisplayName>Lumen</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <!-- Config, logs and the badge file live in the real %APPDATA%\Lumen, shared with the other
+         Lumen processes: do not redirect this package's writes. -->
+    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
+    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="LumenPanels" Executable="lumen-panels.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="Lumen Panels"
+        Description="Control Center, notifications and widgets for Lumen"
+        BackgroundColor="#1c1c1e"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png"
+        AppListEntry="none" />
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+    <uap3:Capability Name="userNotificationListener" />
+  </Capabilities>
+</Package>
