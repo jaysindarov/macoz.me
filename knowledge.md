@@ -391,6 +391,7 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 | 29 | 2026-12-02 | The dock's Trash is the Windows Recycle Bin, named "Recycle Bin"; emptying goes through `SHEmptyRecycleBinW` with Windows' own confirmation | Windows users know it by that name and its confirmation dialog; Lumen never deletes anything permanently on its own |
 | 30 | 2026-12-02 | The dock's first run copies the Windows taskbar's pins instead of using a fixed list; programs dropped on the dock are pinned, and programs without a Start-menu entry are stored as `path:<exe>` pins. A config file that predates the `taskbar_imported` setting counts as already imported | people should not rebuild their dock by hand; a user's saved pins must never be overwritten by an import. `WM_DROPFILES` (not `IDropTarget`) for v1: it is enough to receive files, at the cost of no live gap while dragging |
 | 31 | 2026-12-02 | The running dock re-reads `config.toml` once a second (a file-time check, nothing else) and **never** moves or rewrites it on a parse error; `load_or_create` (which does) is for start-up only. Auto-hide reveals the dock when the Windows taskbar slides up. Left/right dock placement is deferred | a person editing the file mid-typo must not lose it; the Windows taskbar sits on the screen rows an auto-hide dock would watch for the pointer, so its own reveal is the reliable signal. A vertical dock is a layout and renderer change that menus, drag and labels all depend on, and no later phase needs it |
+| 32 | 2026-12-02 | The menu bar is its own process (`lumen-menubar`), started and supervised by the shell like the dock (one generic `Supervisor`), a top-edge appbar drawn with the same software renderer and system fonts. It wakes for the clock once a minute (a timer aimed at the minute change), for the battery every 30 s, and for shell-hook events | same reasons as #3/#24/#25; a timer aimed at the next minute is the cheapest correct clock, and nothing in the bar needs to run faster |
 
 ---
 
@@ -837,4 +838,15 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
 - VM harness: `ChangeDisplaySettings` with flag 1 (CDS_UPDATEREGISTRY) keeps a resolution; with 0
   it reverts when the calling process exits. The guest has 26 display modes, so resolution
   changes are easy to script, but only one display, so multi-monitor is not.
+
+**Menu bar v1 (2026-12-02)**
+- Top appbar: `ABM_SETPOS` on `Edge::Top` works like the bottom one. With the dock the work area
+  in the 1024×768 VM is `0,26 1024×662` (26 top + 80 bottom).
+- The window must be on its monitor **before** the edge is reserved (Windows reserves on the
+  window's monitor): render (which moves it), then `reserve`, as in the dock.
+- `GetSystemPowerStatus`: `BatteryFlag` 128 = no battery (item hidden), 255 = unknown; plugged in
+  and below 100 % counts as charging. The VM has no battery; `LUMEN_FAKE_BATTERY=78c` (percent,
+  `c` = charging) shows one for screenshots.
+- 12/24-hour comes from `HKCU\Control Panel\International\iTime`, not the locale name.
+- Day and month names are English only until the settings window brings localisation.
 

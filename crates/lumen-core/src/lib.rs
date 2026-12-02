@@ -12,6 +12,7 @@ pub mod icon_cache;
 pub mod ipc;
 pub mod logging;
 pub mod managed;
+pub mod menubar;
 pub mod paths;
 pub mod pins;
 pub mod pixels;

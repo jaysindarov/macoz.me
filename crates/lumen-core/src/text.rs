@@ -34,7 +34,25 @@ fn load_face(path: &Path) -> Option<FontVec> {
     FontVec::try_from_vec_and_index(data, 0).ok()
 }
 
+const SYSTEM_PRIMARY: &[&str] = &["SegUIVar.ttf", "segoeui.ttf"];
+const SYSTEM_FALLBACKS: &[&str] = &[
+    "msyh.ttc",     // Chinese
+    "YuGothM.ttc",  // Japanese
+    "malgun.ttf",   // Korean
+    "Nirmala.ttf",  // Indic
+    "seguisym.ttf", // symbols
+];
+
 impl Fonts {
+    /// Windows' own UI fonts from `%WINDIR%\\Fonts`: Segoe UI Variable, then Segoe UI, with
+    /// CJK, Korean, Indic and symbol fonts loaded only when a character needs them.
+    pub fn load_system() -> Self {
+        let windir = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
+        let dir = PathBuf::from(windir).join("Fonts");
+        let paths = |names: &[&str]| names.iter().map(|n| dir.join(n)).collect::<Vec<_>>();
+        Self::load(&paths(SYSTEM_PRIMARY), &paths(SYSTEM_FALLBACKS))
+    }
+
     /// The first of `primary` that loads becomes the main font; `fallbacks` are kept as
     /// paths until a character needs them. Paths that do not exist are skipped.
     pub fn load(primary: &[PathBuf], fallbacks: &[PathBuf]) -> Self {

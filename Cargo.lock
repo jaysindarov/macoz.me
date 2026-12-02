@@ -242,6 +242,13 @@ dependencies = [
 [[package]]
 name = "lumen-menubar"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "lumen-core",
+ "lumen-winapi",
+ "tiny-skia",
+ "tracing",
+]
 
 [[package]]
 name = "lumen-missioncontrol"

@@ -13,6 +13,25 @@ pub struct Config {
     pub schema: u32,
     pub general: General,
     pub dock: Dock,
+    pub menubar: MenuBar,
+}
+
+/// The menu bar along the top edge (`plan.md` Phase 2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MenuBar {
+    pub enabled: bool,
+    /// Clock style. `None` follows Windows' own setting.
+    pub clock_24h: Option<bool>,
+}
+
+impl Default for MenuBar {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            clock_24h: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,6 +96,7 @@ impl Default for Config {
             schema: 1,
             general: General::default(),
             dock: Dock::default(),
+            menubar: MenuBar::default(),
         }
     }
 }

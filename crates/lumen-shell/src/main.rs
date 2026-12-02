@@ -10,7 +10,7 @@
 
 #![forbid(unsafe_code)]
 
-mod dock_supervisor;
+mod supervisor;
 mod win32_source;
 
 use anyhow::Result;
@@ -95,13 +95,23 @@ fn main() -> Result<()> {
     let mut registry = WindowRegistry::seed(&windows);
     info!(windows = registry.len(), "window registry ready");
 
-    let mut dock = dock_supervisor::DockSupervisor::new()?;
+    let mut dock =
+        supervisor::Supervisor::new("dock", "lumen-dock.exe", lumen_core::ipc::DOCK_WINDOW_CLASS)?;
+    let mut menubar = supervisor::Supervisor::new(
+        "menu bar",
+        "lumen-menubar.exe",
+        lumen_core::ipc::MENUBAR_WINDOW_CLASS,
+    )?;
     if config.dock.enabled {
         apply_taskbar_autohide(&mut ledger)?;
         dock.start();
+        host.set_timer(supervisor::DOCK_CHECK_TIMER, supervisor::CHECK_INTERVAL_MS);
+    }
+    if config.menubar.enabled {
+        menubar.start();
         host.set_timer(
-            dock_supervisor::CHECK_TIMER,
-            dock_supervisor::CHECK_INTERVAL_MS,
+            supervisor::MENUBAR_CHECK_TIMER,
+            supervisor::CHECK_INTERVAL_MS,
         );
     }
 
@@ -114,12 +124,14 @@ fn main() -> Result<()> {
         registry: &mut registry,
         ledger: &mut ledger,
         dock: &mut dock,
+        menubar: &mut menubar,
         dock_enabled: config.dock.enabled,
     };
     shell.run();
 
-    // Stop the dock before restoring: it must release its screen-edge reservation first.
+    // Stop the surfaces before restoring: they must release their screen-edge reservations first.
     dock.stop();
+    menubar.stop();
     hotkey::unregister_panic(&host);
     restore_windows_state()?;
     info!("exited cleanly");
@@ -160,7 +172,8 @@ struct Shell<'a> {
     windows: &'a Win32Windows,
     registry: &'a mut WindowRegistry,
     ledger: &'a mut RestoreLedger,
-    dock: &'a mut dock_supervisor::DockSupervisor,
+    dock: &'a mut supervisor::Supervisor,
+    menubar: &'a mut supervisor::Supervisor,
     dock_enabled: bool,
 }
 
@@ -180,7 +193,8 @@ impl Shell<'_> {
                         );
                     }
                     HostEvent::TaskbarCreated => self.on_explorer_restart(),
-                    HostEvent::Timer(dock_supervisor::CHECK_TIMER) => self.dock.check(),
+                    HostEvent::Timer(supervisor::DOCK_CHECK_TIMER) => self.dock.check(),
+                    HostEvent::Timer(supervisor::MENUBAR_CHECK_TIMER) => self.menubar.check(),
                     HostEvent::Timer(_) => {}
                     HostEvent::About => self.show_about(),
                     HostEvent::Quit => {
@@ -190,6 +204,7 @@ impl Shell<'_> {
                     HostEvent::RestoreAndQuit => {
                         info!("restore-and-quit requested");
                         self.dock.stop();
+                        self.menubar.stop();
                         if let Err(err) = restore_windows_state() {
                             error!(error = %err, "restore failed");
                         }

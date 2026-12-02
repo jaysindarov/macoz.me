@@ -338,3 +338,23 @@ Same VM (restarted fresh at the start of this session), debug build.
   checklist with a stats collector: `docs/testing-on-windows.md` §7.
 - **Dock on the left or right edge**, and a settings window: deferred (`knowledge.md` #31).
 
+---
+
+# Menu bar v1 (Phase 2, 2026-12-02)
+
+Same VM, debug build. Shell starts dock and menu bar; `LUMEN_FAKE_BATTERY=78c` supplies a battery.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Bar on the top edge, 26 px, reserves its strip | **pass** | work area `0,26 1024×662`; [screenshot](phase2/01-menubar-v1.png) |
+| App in front named on the left, follows focus | **pass** | "Desktop" → "File Explorer" |
+| Battery percent, glyph and charging bolt on the right | **pass** | |
+| Clock `Wed 2 Dec  10:50 AM`, ticks at the minute | **pass** | 10:49 → 10:50 |
+| Resolution 1024×768 → 1280×1024 → back | **pass** | full width each time, reservation 26 px |
+| Full-screen window → bar hidden | **pass** | |
+| Panic hotkey → both surfaces stop, strips released, taskbar restored | **pass** | `stopped surface="dock"` / `"menu bar"`, clean exit |
+| Clock text, 12/24-hour, minute timer, battery flags, right-alignment | **pass** | host tests (124) |
+
+Not yet: clicks (popover calendar), one bar per monitor, auto-hide, scaling other than 100 % for
+the bar, localised names, the other status items.
+

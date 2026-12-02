@@ -9,6 +9,7 @@
 pub mod appbar;
 pub mod apps;
 pub mod caps;
+pub mod clock_power;
 pub mod dialog;
 pub mod dpi;
 pub mod handle;

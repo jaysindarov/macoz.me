@@ -4,27 +4,11 @@
 //! Segoe UI; CJK, Korean, Indic and symbol fonts are loaded only when a name needs them.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use lumen_core::dock::{ItemKey, Metrics};
 use lumen_core::text::Fonts;
 use tiny_skia::{IntSize, Pixmap};
 use tracing::warn;
-
-const PRIMARY: &[&str] = &["SegUIVar.ttf", "segoeui.ttf"];
-const FALLBACKS: &[&str] = &[
-    "msyh.ttc",     // Chinese
-    "YuGothM.ttc",  // Japanese
-    "malgun.ttf",   // Korean
-    "Nirmala.ttf",  // Indic
-    "seguisym.ttf", // symbols
-];
-
-/// `%WINDIR%\Fonts`, read from the environment so this crate stays free of `unsafe`.
-fn font_dir() -> PathBuf {
-    let windir = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
-    PathBuf::from(windir).join("Fonts")
-}
 
 pub struct Labels {
     fonts: Fonts,
@@ -34,11 +18,9 @@ pub struct Labels {
 
 impl Labels {
     pub fn new() -> Self {
-        let dir = font_dir();
-        let paths = |names: &[&str]| names.iter().map(|n| dir.join(n)).collect::<Vec<_>>();
-        let fonts = Fonts::load(&paths(PRIMARY), &paths(FALLBACKS));
+        let fonts = Fonts::load_system();
         if fonts.is_empty() {
-            warn!(dir = %dir.display(), "no UI font found; hover labels are off");
+            warn!("no UI font found; hover labels are off");
         }
         Self {
             fonts,

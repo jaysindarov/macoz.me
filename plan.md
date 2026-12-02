@@ -162,9 +162,13 @@ fully restored on quit. Side-by-side screenshots on both builds are visually ide
 Reference: `design/reference/01-menubar.png`. Be honest about what it is: a status bar,
 not per-app menus (`knowledge.md` §7.1, §15.1).
 
-- [ ] Top appbar window, reserves space, per-monitor, optional auto-hide
-- [ ] Clock + date, popover calendar (month grid, today)
-- [ ] Built-in status items: battery % + charging bolt, Wi-Fi, Bluetooth, volume,
+- [~] **Top appbar done** (reserves 26 px, follows display size/DPI, hides for full-screen apps,
+      re-registers after an Explorer restart; `docs/phase2/01-menubar-v1.png`). Per-monitor
+      (one bar per screen) and auto-hide still to do
+- [~] **Clock + date done** (`Wed 2 Dec  10:50 AM`, follows Windows' 12/24-hour setting, woken
+      once a minute); popover calendar (month grid, today) to do
+- [~] Built-in status items: **battery % + charging bolt done** (hidden on PCs without a
+      battery); Wi-Fi, Bluetooth, volume,
       input language, Do Not Disturb moon, Spotlight glyph, Control Center glyph
 - [ ] **Privacy indicators**: mic / camera / location in-use dots, per app, from
       `CapabilityAccessManager\ConsentStore\*` (`knowledge.md` §15.1)
@@ -175,7 +179,8 @@ not per-app menus (`knowledge.md` §7.1, §15.1).
       - [ ] Icon extraction fallback: `PrintWindow` crop of the tray rect
       - [ ] Click / right-click proxying to the owning window
       - [ ] Feature flag + clean "status items unavailable on this build" degradation
-- [ ] App-name chip showing the focused app + Lumen commands menu
+- [~] **App name done** (the app in front, named as the dock names it); the Lumen commands
+      menu behind it to do
 - [ ] Shared popover framework (light-dismiss, blur backdrop, spring) — reused by Phase 3
 - [ ] Experimental: UIA menu extraction for apps that expose a real MenuBar; off by
       default, labelled as experimental in the UI itself
