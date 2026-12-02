@@ -30,9 +30,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, LoadCursorW, PostQuitMessage,
     RegisterClassW, SetTimer, ShowWindow, UpdateLayeredWindow, IDC_ARROW, MA_NOACTIVATE, SW_HIDE,
     SW_SHOWNOACTIVATE, ULW_ALPHA, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP,
-    WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    WM_DPICHANGED, WM_DROPFILES, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::handle::{OwnedWindow, RawHwnd, Sealed};
@@ -68,6 +68,12 @@ pub enum SurfaceEvent {
     },
     /// The frame timer fired: advance animations.
     Frame,
+    /// Files were dropped on the dock at this client position; read them with
+    /// `take_dropped_files`.
+    FilesDropped {
+        x: i32,
+        y: i32,
+    },
     /// The shell reported a change in the Recycle Bin (`recycle_bin::RecycleBinWatch`).
     RecycleBinChanged,
     /// The window moved to a monitor with a different DPI, or the DPI changed.
@@ -127,6 +133,15 @@ pub(crate) fn push(event: SurfaceEvent) {
             _ => queue.push(event),
         }
     });
+}
+
+thread_local! {
+    static DROPPED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The paths of the files from the last `FilesDropped` event.
+pub fn take_dropped_files() -> Vec<String> {
+    DROPPED.with(|d| std::mem::take(&mut *d.borrow_mut()))
 }
 
 /// Take everything queued since the last call.
@@ -219,6 +234,26 @@ impl LayeredWindow {
             timer_on: Cell::new(false),
             shown: Cell::new(false),
         })
+    }
+
+    /// Accept files dropped from Explorer, the desktop and other apps (`FilesDropped`).
+    ///
+    /// When Lumen runs elevated and Explorer does not, UI Privilege Isolation silently drops
+    /// the messages a drop is made of, so they are let through explicitly.
+    pub fn accept_dropped_files(&self) {
+        use windows_sys::Win32::UI::Shell::DragAcceptFiles;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            ChangeWindowMessageFilterEx, MSGFLT_ALLOW,
+        };
+        /// `WM_COPYGLOBALDATA`: undocumented, but part of every drag from a lower-privilege app.
+        const WM_COPYGLOBALDATA: u32 = 0x0049;
+        // SAFETY: our own live window; a null CHANGEFILTERSTRUCT is permitted.
+        unsafe {
+            DragAcceptFiles(self.hwnd, 1);
+            for message in [WM_DROPFILES, WM_COPYGLOBALDATA] {
+                ChangeWindowMessageFilterEx(self.hwnd, message, MSGFLT_ALLOW, null_mut());
+            }
+        }
     }
 
     /// Effective DPI of the monitor the window is on.
@@ -475,6 +510,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_DISPLAYCHANGE => {
             push(SurfaceEvent::DisplayChanged);
+            0
+        }
+        WM_DROPFILES => {
+            use windows_sys::Win32::UI::Shell::{DragFinish, DragQueryFileW, DragQueryPoint};
+            let hdrop = wparam as windows_sys::Win32::UI::Shell::HDROP;
+            // SAFETY: `hdrop` is the drop handle Windows put in this message; it is released
+            // with `DragFinish` below and not used afterwards. Buffers are sized by the
+            // length each query reports.
+            unsafe {
+                let mut at = std::mem::zeroed();
+                DragQueryPoint(hdrop, &mut at);
+                let count = DragQueryFileW(hdrop, u32::MAX, std::ptr::null_mut(), 0);
+                let mut paths = Vec::new();
+                for i in 0..count {
+                    let len = DragQueryFileW(hdrop, i, std::ptr::null_mut(), 0) as usize;
+                    let mut buf = vec![0u16; len + 1];
+                    let got = DragQueryFileW(hdrop, i, buf.as_mut_ptr(), buf.len() as u32) as usize;
+                    paths.push(String::from_utf16_lossy(&buf[..got]));
+                }
+                DragFinish(hdrop);
+                DROPPED.with(|d| *d.borrow_mut() = paths);
+                push(SurfaceEvent::FilesDropped { x: at.x, y: at.y });
+            }
             0
         }
         crate::recycle_bin::WM_RECYCLE_BIN_CHANGED => {

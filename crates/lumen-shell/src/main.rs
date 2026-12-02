@@ -340,6 +340,10 @@ fn dump(caps: &Caps) -> Result<()> {
     let pins = Config::load_or_create()
         .map(|c| c.dock.pinned)
         .unwrap_or_default();
+    let taskbar_pins = lumen_winapi::taskbar::pinned_apps_blob()
+        .map(|blob| lumen_core::pins::pins_from_taskband(&blob, &records))
+        .unwrap_or_default();
+    println!("\nwindows taskbar pins that would be imported: {taskbar_pins:?}");
     let model = lumen_core::dock::build_model(&pins, &records, &windows).with_trash();
     println!("\ndock model ({} items):", model.items.len());
     for (i, item) in model.items.iter().enumerate() {

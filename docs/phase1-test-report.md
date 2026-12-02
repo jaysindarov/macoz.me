@@ -282,3 +282,23 @@ Same VM, debug build.
 Not yet: dropping files on the Trash, dragging a running app in to pin it, a real mouse (drags
 were injected inside the guest).
 
+---
+
+# Adding apps to the dock: taskbar import and drop to pin (2026-12-02)
+
+Same VM, debug build.
+
+| Check | Result | Evidence |
+|---|---|---|
+| `--dump` previews the import from the VM's real taskbar | **pass** | File Explorer + Outlook |
+| First run (`taskbar_imported = false`) → dock starts with those apps, saved once | **pass** | [screenshot](phase1/16-dock-imported-taskbar-pins.png) |
+| A config file without the setting keeps its own pins | **pass** | restored config untouched after restart |
+| Drag a program from Explorer onto the dock → pinned where dropped, with its icon | **pass** | [screenshot](phase1/17-dock-dropped-programs.png); log "pinned a dropped program" |
+| Drop a `.lnk` → followed to its program and pinned | **pass** | Notes Shortcut → notepad.exe |
+| Click a dropped program → it launches; running dot, bounce | **pass** | |
+| Drop at an elevated dock from normal Explorer | **blocked by Windows** | UIPI; works at medium integrity |
+| Real-blob parsing, either alignment, uninstalled apps skipped, pin insertion/move, drop choice | **pass** | host tests (113) |
+
+Not yet: a gap opening under the pointer while dragging, dropping folders or documents, a
+searchable "Add app" list, re-importing later, dragging a running app's icon in.
+

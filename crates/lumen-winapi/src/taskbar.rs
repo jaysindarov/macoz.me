@@ -167,6 +167,16 @@ pub fn taskbar_created_message() -> u32 {
     unsafe { RegisterWindowMessageW(name.as_ptr()) }
 }
 
+/// The taskbar's pinned apps as Explorer stores them (`Taskband\Favorites`), for
+/// `lumen_core::pins::pins_from_taskband`. `None` if the user has never pinned anything.
+pub fn pinned_apps_blob() -> Option<Vec<u8>> {
+    crate::registry::read_binary(
+        crate::registry::Root::CurrentUser,
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband",
+        "Favorites",
+    )
+}
+
 /// The taskbar window's rectangle in physical screen pixels, `None` while Explorer is down.
 /// When auto-hidden it sits almost entirely below the screen, with a sliver left showing.
 pub fn rect() -> Option<lumen_core::geometry::Rect> {

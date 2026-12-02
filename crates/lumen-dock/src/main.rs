@@ -26,7 +26,7 @@ use lumen_core::dock::{
     self, build_model, hit_test, layout_with, target_sizes, AppRecord, DockModel, ItemKey, Metrics,
     Spring, SpringParams, WindowRecord,
 };
-use lumen_core::{logging, Config, Edge, WindowRegistry, WindowSource};
+use lumen_core::{logging, pins, Config, Edge, WindowRegistry, WindowSource};
 use lumen_winapi::appbar::AppBar;
 use lumen_winapi::apps::{self, ComApartment};
 use lumen_winapi::icons::IconService;
@@ -88,7 +88,11 @@ fn main() -> Result<()> {
         warn!("could not allow TaskbarCreated through UIPI; Explorer restarts may be missed when elevated");
     }
 
+    window.accept_dropped_files();
     let mut dock = Dock::new(window, metrics, config.dock.pinned.clone())?;
+    if !config.dock.taskbar_imported {
+        dock.import_taskbar_pins();
+    }
     dock.watch_taskbar();
     dock.watch_recycle_bin();
     dock.reserve_space()?;
@@ -122,6 +126,7 @@ fn main() -> Result<()> {
                 SurfaceEvent::TaskbarCreated => dock.on_explorer_restart(),
                 SurfaceEvent::TaskbarMoved => dock.taskbar_moved(),
                 SurfaceEvent::RecycleBinChanged => dock.recycle_bin_changed(),
+                SurfaceEvent::FilesDropped { x, y } => dock.files_dropped(x, y),
                 SurfaceEvent::Timer(SAFETY_TIMER) => dock.taskbar_moved(),
                 SurfaceEvent::Timer(FOLLOW_TIMER) => dock.taskbar_moved(),
                 SurfaceEvent::Timer(_) => {}
@@ -294,7 +299,7 @@ struct Dock {
 impl Dock {
     fn new(window: LayeredWindow, metrics: Metrics, pinned: Vec<String>) -> Result<Self> {
         let monitor = monitor::primary()?;
-        let apps = apps::list()
+        let mut apps: Vec<AppRecord> = apps::list()
             .context("listing installed apps")?
             .into_iter()
             .map(|a| AppRecord {
@@ -303,6 +308,7 @@ impl Dock {
                 target_path: a.target_path,
             })
             .collect();
+        add_path_pin_records(&mut apps, &pinned);
         let simulated_pointer = std::env::var("LUMEN_DOCK_POINTER")
             .ok()
             .and_then(|v| v.parse::<f32>().ok());
@@ -502,7 +508,10 @@ impl Dock {
                 continue;
             }
             let icon = match &item.key {
-                ItemKey::App(id) => self.icon_service.app(id, px, true),
+                ItemKey::App(id) => match pins::path_pin_target(id) {
+                    Some(path) => self.icon_service.file(path, px, true),
+                    None => self.icon_service.app(id, px, true),
+                },
                 ItemKey::Executable(path) => self.icon_service.file(path, px, true),
                 ItemKey::Trash => self.icon_service.recycle_bin(!self.trash.is_empty(), px),
             };
@@ -659,7 +668,7 @@ impl Dock {
         } else {
             info!("dock items reordered");
         }
-        if let Err(err) = save_pins(&self.pinned) {
+        if let Err(err) = save_pins(&self.pinned, false) {
             warn!(error = %err, "could not save the pinned items");
         }
         self.rebuild_model();
@@ -826,7 +835,7 @@ impl Dock {
             }
         } else if let ItemKey::App(id) = &item.key {
             info!(label = %item.label, "launching");
-            apps::launch_detached(id);
+            launch_pin(id);
             self.start_bounce(&item.key);
         } else if item.key == ItemKey::Trash {
             recycle_bin::open_detached();
@@ -907,7 +916,7 @@ impl Dock {
             dock::MenuCommand::Open => match &item.key {
                 ItemKey::App(id) => {
                     info!(label = %item.label, "launching");
-                    apps::launch_detached(id);
+                    launch_pin(id);
                     self.start_bounce(&item.key);
                 }
                 ItemKey::Trash => recycle_bin::open_detached(),
@@ -924,7 +933,7 @@ impl Dock {
                 if let ItemKey::App(id) = &item.key {
                     self.pinned = dock::toggle_pin(&self.pinned, id);
                     info!(label = %item.label, pinned = !item.pinned, "keep in dock changed");
-                    if let Err(err) = save_pins(&self.pinned) {
+                    if let Err(err) = save_pins(&self.pinned, false) {
                         warn!(error = %err, "could not save the pinned items");
                     }
                     self.rebuild_model();
@@ -936,6 +945,74 @@ impl Dock {
                     window_list::close(*id);
                 }
             }
+        }
+    }
+
+    /// First run: start from the apps pinned to the Windows taskbar instead of the built-in
+    /// defaults. If none can be read or matched, the defaults stay. Either way it is done once.
+    fn import_taskbar_pins(&mut self) {
+        let imported = taskbar::pinned_apps_blob()
+            .map(|blob| pins::pins_from_taskband(&blob, &self.apps))
+            .unwrap_or_default();
+        if imported.is_empty() {
+            info!("no Windows taskbar pins to import; keeping the default pins");
+        } else {
+            info!(
+                count = imported.len(),
+                "imported the Windows taskbar's pinned apps"
+            );
+            self.pinned = imported;
+        }
+        if let Err(err) = save_pins(&self.pinned, true) {
+            warn!(error = %err, "could not save the imported pins");
+        }
+    }
+
+    /// Programs dropped on the dock become pins, placed where they were dropped. Shortcuts
+    /// are followed to their program; anything that is not a program is ignored.
+    fn files_dropped(&mut self, x: i32, _y: i32) {
+        let paths = layered::take_dropped_files();
+        let layout = self.layout();
+        let at = self.logical_x(x);
+        let pinned_items = self.model.pinned_count();
+        let slot = layout
+            .slots
+            .iter()
+            .take(pinned_items)
+            .filter(|s| s.center_x < at)
+            .count();
+        let before = self
+            .model
+            .items
+            .get(slot)
+            .filter(|_| slot < pinned_items)
+            .and_then(|i| match &i.key {
+                ItemKey::App(id) => Some(id.clone()),
+                _ => None,
+            });
+
+        let mut added = 0;
+        for path in &paths {
+            let Some(program) = apps::program_from_dropped_file(path) else {
+                info!(%path, "not a program: only .exe files and shortcuts to them can be pinned");
+                continue;
+            };
+            let id = match pins::pin_for_target(&program, &self.apps) {
+                pins::DropPin::Installed(id) => id,
+                pins::DropPin::Path(id) => {
+                    add_path_pin_records(&mut self.apps, std::slice::from_ref(&id));
+                    id
+                }
+            };
+            info!(%path, pin = %id, "pinned a dropped program");
+            self.pinned = pins::insert_pin(&self.pinned, &id, before.as_deref());
+            added += 1;
+        }
+        if added > 0 {
+            if let Err(err) = save_pins(&self.pinned, false) {
+                warn!(error = %err, "could not save the pinned items");
+            }
+            self.rebuild_model();
         }
     }
 
@@ -1020,9 +1097,36 @@ impl Dock {
 }
 
 /// Write the pinned items to `config.toml`, re-reading it first so settings another Lumen
-/// process changed meanwhile are kept.
-fn save_pins(pinned: &[String]) -> Result<()> {
+/// process changed meanwhile are kept. `imported` also records that the taskbar's pins have
+/// been copied (they are copied once).
+fn save_pins(pinned: &[String], imported: bool) -> Result<()> {
     let mut config = Config::load_or_create()?;
     config.dock.pinned = pinned.to_vec();
+    config.dock.taskbar_imported |= imported;
     config.save()
+}
+
+/// Make path pins (`path:C:\...\tool.exe`) look like apps: a record per pin whose program
+/// still exists, so it shows, launches and recognises its windows like an installed app.
+fn add_path_pin_records(apps: &mut Vec<AppRecord>, pinned: &[String]) {
+    for pin in pinned {
+        let Some(record) = pins::path_pin_record(pin) else {
+            continue;
+        };
+        let exists = record
+            .target_path
+            .as_deref()
+            .is_some_and(|p| std::path::Path::new(p).is_file());
+        if exists && !apps.iter().any(|a| a.app_id.eq_ignore_ascii_case(pin)) {
+            apps.push(record);
+        }
+    }
+}
+
+/// Start an app by pin: a path pin opens its program, anything else is an AppsFolder app.
+fn launch_pin(id: &str) {
+    match pins::path_pin_target(id) {
+        Some(path) => apps::shell_open_detached(path.to_string()),
+        None => apps::launch_detached(id),
+    }
 }

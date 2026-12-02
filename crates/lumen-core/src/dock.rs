@@ -171,7 +171,7 @@ pub fn match_window(window: &WindowRecord, apps: &[AppRecord], pinned: &[String]
     }
 }
 
-fn normalize_path(path: &str) -> String {
+pub(crate) fn normalize_path(path: &str) -> String {
     path.trim().replace('/', "\\").to_ascii_lowercase()
 }
 

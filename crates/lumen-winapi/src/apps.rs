@@ -135,6 +135,24 @@ fn shortcut_target(item: &IShellItem) -> Option<String> {
     }
 }
 
+/// A program the user dropped on the dock: the `.exe` it points to.
+///
+/// A `.lnk` is resolved to its destination, an `.exe` is itself; anything else (documents,
+/// folders, shortcuts to either) is not an app and gives `None`. The caller must be in a COM
+/// apartment.
+pub fn program_from_dropped_file(path: &str) -> Option<String> {
+    let lower = path.to_ascii_lowercase();
+    let target = if lower.ends_with(".lnk") {
+        let item: IShellItem =
+            unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()? };
+        shortcut_target(&item)?
+    } else {
+        path.to_string()
+    };
+    (target.to_ascii_lowercase().ends_with(".exe") && std::path::Path::new(&target).is_file())
+        .then_some(target)
+}
+
 /// Resolve a path-shaped app ID (`{FOLDERID}\\relative\\path.exe`) to a real path.
 fn known_folder_target(app_id: &str) -> Option<String> {
     use windows::core::GUID;

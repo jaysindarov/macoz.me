@@ -119,7 +119,13 @@ Interaction
       Open/Quit; `docs/phase1/11-dock-context-menu.png`). **Drag to reorder done**
       (pinned items; drag well above the dock to remove; `docs/phase1/14-…`, `15-…`).
       Still to do: Open at Login, middle-click new instance, drag a running app in to pin it
-- [ ] Drag-and-drop files onto dock items (`IDropTarget` + `ShellExecuteEx`)
+- [x] **Add apps easily**: on first run the dock starts with the apps pinned to the Windows
+      taskbar (not a fixed list); drop a program or a shortcut to one on the dock to pin it
+      where it lands, including programs with no Start-menu entry (`path:` pins)
+      (`docs/phase1/16-…`, `17-…`). Still to do: a gap that opens under the pointer while
+      dragging (needs `IDropTarget`), a searchable "Add app" list, dropping folders, re-import
+- [ ] Drag-and-drop files onto dock items to *open* them with that app, and onto the Trash to
+      delete (`IDropTarget` + `ShellExecuteEx`); dropping programs to *pin* them is done above
 - [ ] Hover previews via `DwmRegisterThumbnail`
 - [ ] Autohide + reveal on edge proximity; position left/bottom/right; size +
       magnification settings

@@ -44,6 +44,10 @@ pub struct Dock {
     /// Pinned apps, by AppsFolder app ID, in dock order. IDs that are not installed are
     /// skipped, so one list works across machines.
     pub pinned: Vec<String>,
+    /// Whether the Windows taskbar's pins have been copied into `pinned`. They are copied once,
+    /// on first run, so the dock starts with the user's own apps. A config file from before
+    /// this setting existed counts as done: its pins are the user's and must not be replaced.
+    pub taskbar_imported: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -84,6 +88,7 @@ impl Default for Dock {
             autohide: false,
             show_recents: true,
             pinned: default_pins(),
+            taskbar_imported: false,
         }
     }
 }
@@ -117,7 +122,12 @@ impl Config {
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
         match toml::from_str::<Self>(&text) {
-            Ok(config) => Ok(config),
+            Ok(mut config) => {
+                if !text.contains("taskbar_imported") {
+                    config.dock.taskbar_imported = true;
+                }
+                Ok(config)
+            }
             Err(err) => {
                 let backup = path.with_extension("toml.bad");
                 let _ = std::fs::rename(&path, &backup);
@@ -167,6 +177,17 @@ mod tests {
             .dock
             .pinned
             .contains(&"Microsoft.Windows.Explorer".to_string()));
+    }
+
+    #[test]
+    fn a_new_config_imports_taskbar_pins_but_an_old_one_keeps_its_own() {
+        assert!(!Config::default().dock.taskbar_imported);
+        // `load_or_create` marks files that predate the setting as already imported; the
+        // marker is the key's absence, so check the parse without it still defaults to false.
+        let old: Config = toml::from_str("[dock]\npinned = [\"A\"]\n").unwrap();
+        assert!(!old.dock.taskbar_imported);
+        let new: Config = toml::from_str("[dock]\ntaskbar_imported = true\n").unwrap();
+        assert!(new.dock.taskbar_imported);
     }
 
     #[test]

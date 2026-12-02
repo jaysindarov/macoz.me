@@ -389,6 +389,7 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 | 27 | 2026-12-02 | **Revises #2 for dock v1 text:** hover labels rasterise with `ab_glyph` from fonts Windows already has (Segoe UI Variable, then Segoe UI; CJK/Korean/Indic/symbol fonts loaded only when a name needs them), not `cosmic-text` + bundled Inter | a label is one short line; `ab_glyph` is pure Rust and small, and needs no font shipped before packaging exists. Cost: no shaping, so joined/reordered scripts (Arabic, Indic) render wrongly; a CJK fallback costs ~20 MB once loaded. `cosmic-text` + Inter return with the menu bar, which needs real text layout |
 | 28 | 2026-12-02 | Dock right-click menu v1 is a native Win32 popup (`TrackPopupMenu`), opened above the icon | Windows 11 themes it and it handles keyboard, accessibility and screen edges for free; a custom-drawn macOS-style menu needs the text stack the menu bar will bring (#27). Cost: looks like Windows, not macOS |
 | 29 | 2026-12-02 | The dock's Trash is the Windows Recycle Bin, named "Recycle Bin"; emptying goes through `SHEmptyRecycleBinW` with Windows' own confirmation | Windows users know it by that name and its confirmation dialog; Lumen never deletes anything permanently on its own |
+| 30 | 2026-12-02 | The dock's first run copies the Windows taskbar's pins instead of using a fixed list; programs dropped on the dock are pinned, and programs without a Start-menu entry are stored as `path:<exe>` pins. A config file that predates the `taskbar_imported` setting counts as already imported | people should not rebuild their dock by hand; a user's saved pins must never be overwritten by an import. `WM_DROPFILES` (not `IDropTarget`) for v1: it is enough to receive files, at the cost of no live gap while dragging |
 
 ---
 
@@ -798,4 +799,22 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
   `mouse_event` moves (`SetCursorPos` moves can overtake the button events); mid-drag frames are
   captured in the guest (`CopyFromScreen`) because a concurrent UTM screenshot breaks the
   running `vmrun.sh`. The `vmrun.sh` console window also shows up in the dock while it runs.
+
+**Importing taskbar pins and receiving dropped files (2026-12-02)**
+- The taskbar's pins are in `HKCU\...\Explorer\Taskband\Favorites` (binary), partly mirrored as
+  `.lnk` files in `%APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar`.
+  The folder holds only classic apps (File Explorer in the VM); Store apps such as Outlook exist
+  only inside the blob, as AppUserModelIDs. The blob has no readable layout, so Lumen finds the
+  UTF-16 strings in order (both byte alignments) and keeps those that match an installed app's
+  ID or a `.lnk` name that matches an app's display name. Tested on the VM's real blob.
+- **UIPI blocks drag and drop** from a medium-integrity Explorer to a high-integrity (elevated)
+  window. Lumen allows `WM_DROPFILES` and `WM_COPYGLOBALDATA` through, but that did not help in
+  the VM, where the test harness runs everything elevated: drops arrived only after relaunching
+  Lumen at medium integrity (`runas /trustlevel:0x20000`), which is how a normal login starts it.
+  A user who runs Lumen as administrator cannot drop from Explorer.
+- Tests that need a drop: inject the drag in the guest (`drag.ps1`), hide the harness console and
+  focus the Explorer window first (the console `vmrun.sh` opens covers it), or post a synthetic
+  `WM_DROPFILES` (`postdrop.ps1`: `GlobalAlloc(GMEM_SHARE)` DROPFILES block, `PostMessage`).
+- A `.lnk` to a Windows-provided packaged app (Notepad) points at a stub `.exe` with no
+  Start-menu target path, so it pins as a `path:` item, not as the packaged app.
 

@@ -13,6 +13,7 @@ pub mod ipc;
 pub mod logging;
 pub mod managed;
 pub mod paths;
+pub mod pins;
 pub mod pixels;
 pub mod restore;
 pub mod stuck_rects;
