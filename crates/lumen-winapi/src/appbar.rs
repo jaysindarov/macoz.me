@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
 use lumen_core::geometry::{Edge, Rect};
 
-use crate::tray::HostWindow;
+use crate::handle::OwnedWindow;
 
 /// Private message Windows posts to us about appbar state changes (another appbar moved,
 /// full-screen app appeared, auto-hide changed).
@@ -58,12 +58,17 @@ pub struct AppBar {
     hwnd: HWND,
     edge: Edge,
     registered: bool,
+    /// What Windows last granted. `ABM_SETPOS` notifies every appbar on the edge, and an
+    /// appbar that re-sends it on every notification ping-pongs with Windows; seen after an
+    /// Explorer restart. So it is only sent when the position would actually change.
+    granted: std::cell::Cell<Option<Rect>>,
 }
 
 impl AppBar {
     /// Register `host` as an appbar on `edge`. Reserves no space yet — call `reserve`.
-    pub fn register(host: &HostWindow, edge: Edge) -> Result<Self> {
-        let mut data = data_for(host.hwnd(), edge, None);
+    pub fn register(host: &impl OwnedWindow, edge: Edge) -> Result<Self> {
+        let hwnd = host.raw_hwnd().0;
+        let mut data = data_for(hwnd, edge, None);
         data.uCallbackMessage = WM_APPBAR_CALLBACK;
 
         // SAFETY: `data` is fully initialised; ABM_NEW reads hWnd and uCallbackMessage.
@@ -72,9 +77,10 @@ impl AppBar {
         }
         debug!(?edge, "appbar registered");
         Ok(Self {
-            hwnd: host.hwnd(),
+            hwnd,
             edge,
             registered: true,
+            granted: std::cell::Cell::new(None),
         })
     }
 
@@ -98,6 +104,9 @@ impl AppBar {
         // thickness wrong, so pin it back before committing.
         let queried = from_win(data.rc);
         let final_rect = self.edge.pin_thickness(queried, thickness);
+        if self.granted.get() == Some(final_rect) {
+            return Ok(final_rect);
+        }
         data.rc = to_win(final_rect);
 
         // SAFETY: as above; ABM_SETPOS commits `rc`.
@@ -106,6 +115,7 @@ impl AppBar {
         }
 
         let granted = from_win(data.rc);
+        self.granted.set(Some(granted));
         debug!(?granted, ?proposed, "appbar space reserved");
         Ok(granted)
     }

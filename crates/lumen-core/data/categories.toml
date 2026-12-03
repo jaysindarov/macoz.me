@@ -1,0 +1,115 @@
+# Which Launchpad category an app belongs in.
+#
+# An app is matched on its display name, its AppUserModelID and its executable path (all
+# lower-cased). The longest keyword that matches decides; ties go to the earlier category here.
+# A keyword made only of letters matches whole words ("word" does not match "Wordle"); put a `*`
+# at the end for a prefix match ("note*" matches "notes" and "notepad") or write a path-like
+# fragment with a slash ("\\steam\\") to match inside the path.
+# Users can always drag an app to another category; that choice is kept in launchpad.json.
+
+[[category]]
+name = "Productivity & Finance"
+keywords = [
+  "word", "excel", "powerpoint", "outlook", "onenote", "access", "publisher", "teams", "office",
+  "microsoft 365", "notepad", "notes", "sticky notes", "to do", "todo", "calendar", "mail",
+  "calculator", "clock", "alarms", "notion", "evernote", "obsidian", "onedrive", "dropbox",
+  "google drive", "libreoffice", "wps office", "acrobat", "adobe reader", "foxit", "sumatra*",
+  "pdf*", "trello", "asana", "jira", "slack*", "zoom", "webex", "skype", "quickbooks", "xero",
+  "ynab", "money", "finance", "bank*", "wallet", "paypal", "calibre", "kindle", "drive", "docs",
+  "sheets", "slides", "planner", "project", "visio", "whiteboard", "journal", "clipboard",
+]
+
+[[category]]
+name = "Social"
+keywords = [
+  "whatsapp", "telegram", "discord", "signal", "messenger", "facebook", "instagram", "twitter",
+  "linkedin", "tiktok", "reddit", "snapchat", "wechat", "viber", "mastodon",
+  "bluesky", "threads", "pinterest", "tumblr", "kik", "phone link", "people", "your phone",
+  "mixer", "element", "teamspeak", "mumble", "zalo", "kakaotalk",
+]
+
+[[category]]
+name = "Developer Tools"
+keywords = [
+  "visual studio", "vs code", "vscode", "code", "command prompt", "powershell", "windows terminal",
+  "terminal", "git*", "github*", "gitkraken", "sourcetree", "docker*", "wsl", "ubuntu", "debian",
+  "kali", "putty", "winscp", "filezilla", "postman", "insomnia", "intellij", "idea", "pycharm",
+  "webstorm", "clion", "rider", "goland", "rustrover", "android studio", "xcode", "eclipse",
+  "netbeans", "sublime*", "atom", "vim", "emacs", "notepad++", "python*", "node*", "rust*",
+  "cargo", "java*", "dotnet", ".net", "cmake", "mingw", "msys*", "cygwin", "sdk", "devtools",
+  "developer*", "windbg", "wireshark", "fiddler", "sqlite*", "dbeaver", "mysql*", "postgres*",
+  "mongodb*", "redis*", "heidisql", "azure*", "aws*", "arm64 native tools", "x64 native tools",
+  "x86 native tools", "cross tools", "remote desktop", "hyper-v", "virtualbox", "vmware*", "qemu",
+  "utm", "regedit", "registry editor", "event viewer", "windows subsystem",
+]
+
+[[category]]
+name = "Utilities"
+keywords = [
+  "settings", "control panel", "task manager", "file explorer", "explorer", "disk*", "defrag*",
+  "device manager", "services", "computer management", "system information", "resource monitor",
+  "performance monitor", "task scheduler", "windows security", "defender", "firewall", "backup",
+  "recovery", "run", "snipping tool", "snip*", "sound recorder", "voice recorder", "magnifier",
+  "narrator", "on-screen keyboard", "character map", "quick assist", "windows tools",
+  "administrative tools", "odbc*", "iscsi", "memory diagnostic", "system configuration",
+  "local security policy", "group policy", "print*", "scanner", "7-zip", "winrar", "winzip",
+  "peazip", "ccleaner", "bleachbit", "everything", "powertoys", "autohotkey", "treesize",
+  "crystaldisk*", "cpu-z", "gpu-z", "hwinfo*", "speccy", "rufus", "etcher", "balena*", "teamviewer",
+  "anydesk", "vpn", "wireguard", "openvpn", "nordvpn", "expressvpn", "proton*", "bitwarden",
+  "1password", "keepass*", "lastpass", "dashlane", "uninstall*", "installer", "update*",
+  "driver*", "nvidia control", "geforce experience", "radeon", "amd software", "intel*",
+  "realtek*", "bluetooth", "wi-fi", "network*", "cmd", "windows update", "xbox identity",
+  "feedback hub", "get help", "tips", "maps", "weather", "news", "windows backup", "accessibility",
+]
+
+[[category]]
+name = "Entertainment"
+keywords = [
+  "spotify", "netflix", "youtube", "twitch", "vlc", "media player", "groove", "movies & tv",
+  "movies", "tv", "disney*", "prime video", "hulu", "hbo*", "plex", "kodi", "itunes",
+  "apple music", "apple tv", "tidal", "deezer", "soundcloud", "audible", "podcasts", "xbox*",
+  "steam*", "epic games", "gog galaxy", "battle.net", "blizzard", "origin", "ea app", "ubisoft*",
+  "uplay", "riot*", "valorant", "league of legends", "minecraft", "roblox", "fortnite", "solitaire",
+  "mahjong", "minesweeper", "candy crush", "game*", "games", "geforce now", "obs studio",
+  "streamlabs", "emby", "jellyfin", "mpv", "potplayer", "kmplayer", "winamp", "foobar*", "musicbee",
+  "radio", "music", "video", "cinema", "stream*", "crunchyroll", "paramount*", "peacock",
+]
+
+[[category]]
+name = "Creativity"
+keywords = [
+  "photoshop", "illustrator", "indesign", "premiere", "after effects", "lightroom", "audition",
+  "adobe express", "adobe*", "creative cloud", "acrobat pro", "figma", "sketch", "canva",
+  "affinity*", "gimp", "inkscape", "krita", "blender", "paint", "paint 3d", "3d viewer", "photos",
+  "clipchamp", "davinci*", "resolve", "final cut", "capcut", "filmora", "camtasia", "audacity",
+  "fl studio", "ableton*", "reaper", "garageband", "logic pro", "cubase", "pro tools", "ocenaudio",
+  "paint.net", "sai", "clip studio*", "medibang", "procreate", "xnview*", "irfan*", "darktable",
+  "rawtherapee", "handbrake", "shotcut", "kdenlive", "openshot", "olive", "unity*", "unreal*",
+  "godot", "sketchup", "autocad", "fusion 360", "solidworks", "maya", "cinema 4d", "zbrush",
+  "obsbot", "wacom*", "camera", "snip & sketch", "whiteboard", "design*",
+]
+
+# Heuristics when no keyword matches: a vendor folder in the executable's path.
+[[hint]]
+category = "Creativity"
+path_contains = ["\\adobe\\", "\\autodesk\\", "\\blender foundation\\", "\\maxon\\", "\\affinity\\"]
+
+[[hint]]
+category = "Developer Tools"
+path_contains = ["\\jetbrains\\", "\\microsoft visual studio\\", "\\git\\", "\\nodejs\\", "\\python", "\\rust", "\\docker\\", "\\microsoft vs code\\"]
+
+[[hint]]
+category = "Entertainment"
+path_contains = ["\\steam\\", "\\steamapps\\", "\\epic games\\", "\\riot games\\", "\\gog galaxy\\", "\\ubisoft\\", "\\battle.net\\", "\\electronic arts\\", "\\spotify\\", "\\vlc\\"]
+
+[[hint]]
+category = "Productivity & Finance"
+path_contains = ["\\microsoft office\\", "\\libreoffice\\", "\\notion\\", "\\slack\\", "\\zoom\\"]
+
+[[hint]]
+category = "Social"
+path_contains = ["\\discord\\", "\\whatsapp\\", "\\telegram desktop\\", "\\signal\\"]
+
+[[hint]]
+category = "Utilities"
+path_contains = ["\\windows\\system32\\", "\\windows kits\\", "\\windowsapps\\microsoft.windows", "\\sysinternals", "\\nvidia corporation\\", "\\intel\\", "\\realtek\\"]

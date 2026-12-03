@@ -9,3 +9,6 @@ Cargo.lock.bak
 
 # Transfer bundles are built on demand, not tracked
 lumen.bundle
+
+# IDE metadata (JetBrains)
+.idea/

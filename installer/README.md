@@ -1,11 +1,12 @@
 # Installer
 
-Nothing here yet. Phase 0 task list (`plan.md`):
+`crates/lumen-setup` is the installer and uninstaller (one program, two modes); `crates/lumen-pack`
+appends the program files to it to make the single-file release. See `docs/release.md` for the
+whole release process and what still needs a certificate and a download host.
 
-- MSIX packaging with package identity — **required** for the
-  `userNotificationListener` capability in Phase 3, so the manifest lands before then.
-- A single `.exe` bootstrapper that chains the **WebView2 Evergreen** installer when the
-  runtime is absent. Preinstalled on Windows 11, but users and enterprise images remove
-  it, and every Tauri surface depends on it.
-- Code signing (Phase 7) — unsigned shell software trips SmartScreen and Defender.
-- The uninstaller must run `lumen-restore.exe` and leave the machine at Windows defaults.
+    scripts\package.ps1 -Arch arm64          # on Windows: build, pack, (sign), write the feed
+    Lumen-0.1.0-arm64.exe                    # install for the current user, no administrator rights
+    Lumen-0.1.0-arm64.exe --silent           # ask nothing
+    %LOCALAPPDATA%\Programs\Lumen\lumen-setup.exe --uninstall [--silent] [--purge]
+
+Tested in the VM with `scripts/vm/install-test.sh` (install, run, uninstall, registry and folder diff).

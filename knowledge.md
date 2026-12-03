@@ -327,7 +327,9 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 ## 10. Performance & quality budget (treat as acceptance criteria)
 
 - Idle total CPU across all Lumen processes: **< 0.5%** on a 4-core laptop.
-- Total resident memory: **< 150 MB** with all surfaces loaded; dock alone < 25 MB.
+- Total resident memory: **< 150 MB** with all surfaces loaded; dock alone < 25 MB. Measured as
+  **private working set** (Task Manager's Memory column), on release builds: the plain working set
+  also counts shared system DLLs, and launching an app through the shell adds ~10 MB of them.
 - Dock magnification / hover animation: hold display refresh (60/120 Hz), no frame
   over 8 ms at 120 Hz.
 - Spotlight: first keystroke → results painted **< 80 ms** for app results.
@@ -378,6 +380,29 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 | 18 | 2026-11-30 | Both `windows-sys` and `windows` crates, deliberately | `windows-sys` gives raw, stable signatures for plain Win32 (windows, messages, the tray) with no generics to guess at; the `windows` crate is required for COM and WinRT (shell namespace, notification listener). Using one for everything costs either COM ergonomics or compile time |
 | 19 | 2026-11-30 | App identity is the AppUserModelID, from `shell:AppsFolder` | the only enumeration that lists Win32 and MSIX apps uniformly, and the same id launches both — the dock never needs to know which kind an item is |
 | 20 | 2026-11-30 | Every piece of logic that need not touch Win32 lives in `lumen-core`, behind traits where it needs facts from Windows (`WindowSource`) | makes the registry, geometry, pixel and cache logic testable on any machine — 41 tests run on macOS instead of 13, and only a ten-line adapter is untestable off Windows |
+| 21 | 2026-11-30 | Test Phase 1 in a Windows 11 ARM64 VM under UTM on the dev Mac, driven with `utmctl` | Smart App Control blocks cargo build scripts on the real Windows PC (os error 4551); a throwaway VM can have it off and be snapshotted. ARM64 is a tested target in CI, and Phase 1 behaviour does not depend on architecture. Setup in `docs/vm-setup.md` |
+| 22 | 2026-12-01 | Pure logic that Windows facts feed (app IDs, managed-device rules) lives in `lumen-core`, tested with values read from a real install | the first Windows run disproved three of my assumptions; tests built from observed data stop them coming back |
+| 23 | 2026-12-01 | Data folder is `%APPDATA%\Lumen` via `BaseDirs`, not `ProjectDirs` | `ProjectDirs` nests as `%APPDATA%\Lumen\Lumen\data` on Windows, contradicting every doc |
+| 24 | 2026-12-02 | **Revises #2 for the dock:** dock v1 renders in software (`tiny-skia`) into a per-pixel-alpha layered window (`UpdateLayeredWindow`), not `wgpu` | the only test machine (UTM VM) has no GPU; layered windows give exact transparency with click-through on transparent pixels and are what established Windows docks use. Cost: no backdrop blur (layered windows cannot have one) and CPU work that grows with dock size. Rendering sits behind one function, so a GPU/DirectComposition path can replace it when the perf budget (§10) says so |
+| 25 | 2026-12-02 | Dock v1 reads the window registry and app inventory itself; the shell spawns and restarts the dock process. Named-pipe IPC waits until a second surface needs shared state | one consumer does not justify a protocol; process isolation (#3) is kept |
+| 26 | 2026-12-02 | The taskbar stays auto-hidden; when it slides up the dock rises above it ("steps aside"). Followed by a WinEvent move hook, a 1 s safety read at rest and a 200 ms read while the taskbar is up | the user's choice over hiding the taskbar or letting it cover the dock. The hook alone proved unreliable on Windows 11 (§18), and one window-rect read a second costs nothing measurable (dock idle 0.05 %) |
+| 27 | 2026-12-02 | **Revises #2 for dock v1 text:** hover labels rasterise with `ab_glyph` from fonts Windows already has (Segoe UI Variable, then Segoe UI; CJK/Korean/Indic/symbol fonts loaded only when a name needs them), not `cosmic-text` + bundled Inter | a label is one short line; `ab_glyph` is pure Rust and small, and needs no font shipped before packaging exists. Cost: no shaping, so joined/reordered scripts (Arabic, Indic) render wrongly; a CJK fallback costs ~20 MB once loaded. `cosmic-text` + Inter return with the menu bar, which needs real text layout |
+| 28 | 2026-12-02 | Dock right-click menu v1 is a native Win32 popup (`TrackPopupMenu`), opened above the icon | Windows 11 themes it and it handles keyboard, accessibility and screen edges for free; a custom-drawn macOS-style menu needs the text stack the menu bar will bring (#27). Cost: looks like Windows, not macOS |
+| 29 | 2026-12-02 | The dock's Trash is the Windows Recycle Bin, named "Recycle Bin"; emptying goes through `SHEmptyRecycleBinW` with Windows' own confirmation | Windows users know it by that name and its confirmation dialog; Lumen never deletes anything permanently on its own |
+| 30 | 2026-12-02 | The dock's first run copies the Windows taskbar's pins instead of using a fixed list; programs dropped on the dock are pinned, and programs without a Start-menu entry are stored as `path:<exe>` pins. A config file that predates the `taskbar_imported` setting counts as already imported | people should not rebuild their dock by hand; a user's saved pins must never be overwritten by an import. `WM_DROPFILES` (not `IDropTarget`) for v1: it is enough to receive files, at the cost of no live gap while dragging |
+| 31 | 2026-12-02 | The running dock re-reads `config.toml` once a second (a file-time check, nothing else) and **never** moves or rewrites it on a parse error; `load_or_create` (which does) is for start-up only. Auto-hide reveals the dock when the Windows taskbar slides up. Left/right dock placement is deferred | a person editing the file mid-typo must not lose it; the Windows taskbar sits on the screen rows an auto-hide dock would watch for the pointer, so its own reveal is the reliable signal. A vertical dock is a layout and renderer change that menus, drag and labels all depend on, and no later phase needs it |
+| 32 | 2026-12-02 | The menu bar is its own process (`lumen-menubar`), started and supervised by the shell like the dock (one generic `Supervisor`), a top-edge appbar drawn with the same software renderer and system fonts. It wakes for the clock once a minute (a timer aimed at the minute change), for the battery every 30 s, and for shell-hook events | same reasons as #3/#24/#25; a timer aimed at the next minute is the cheapest correct clock, and nothing in the bar needs to run faster |
+| 33 | 2026-12-02 | Menu bar popovers are drawn inside the bar's own layered window (the window grows downward while one is open) and light-dismissed by a 60 ms timer that runs only while it is open; status items open `ms-settings:` pages until Phase 3's Control Center exists | a separate popover window needs focus handling a never-foreground surface cannot have; pointer capture does not work for such a surface (§18); a timer that exists only while a popover is open respects the no-polling-at-rest budget |
+| 34 | 2026-12-02 | Tray mirroring takes the icon list from `HKCU\Control Panel\NotifyIconSettings` plus the process list, and uses UI Automation only to click; it never enumerates Explorer's tray to build the list, and it runs on a worker thread | the registry already has each icon's PNG, executable and tooltip, so no pixel scraping and no UI Automation on the hot path; opening the hidden-icons flyout just to list it would flash UI every refresh; a hung Explorer must not hang the bar |
+| 35 | 2026-12-02 | The Lumen menu and app menu are native Win32 popup menus under the bar; every command that closes the user's programs asks first (Yes/No, No default, topmost), and Quit Lumen works by posting a message to the shell's host window | native menus need no new popover work and behave like Windows' own; a missed click on Shut Down must not lose someone's work; the menu bar must not stop the shell by any route but the shell's own clean exit |
+| 36 | 2026-12-02 | The Control Center and Notification Center are one process, `lumen-panels`, with one hidden layered window drawn by the software renderer (tiny-skia), like the dock and bar; the menu bar wakes it with `WM_APP+10` / `+11`. It reads Windows on worker threads and sends finished snapshots back over a channel, and it runs a refresh tick (250 ms) only while a panel is open. **This revises #2 for panels**: no XAML Islands / WinUI | the menu bar, dock and popovers already share one renderer, one font stack and one light-dismiss design; XAML Islands would add a second UI stack, a runtime dependency and a never-foreground focus problem for a window that must not take focus. The 250 ms tick is a deliberate deviation from "no polling faster than 1 s" (the budget is for idle): nothing runs while the panels are closed |
+| 37 | 2026-12-02 | `UserNotificationListener` needs package identity, so `lumen-panels.exe` ships in a sparse-style MSIX (`packaging/AppxManifest.xml`, family `Lumen.Shell_…`, `runFullTrust`, `userNotificationListener`), launched by the shell as `shell:AppsFolder\<family>!LumenPanels` and judged alive by its window class. Without the package the panel says so in plain words and the rest of Lumen is unaffected. Dock badges travel through `%APPDATA%\Lumen\badges.json` (written atomically by the panels process, read by the dock on its 1 s safety tick) | Windows grants the listener only to a packaged process; a packaged process does not get the harness's environment, so logging and config come from files. A file is the simplest channel between two processes that must never block each other, and the dock already has a 1 s tick. Test builds sign with a self-signed certificate the user approved in the VM (§18); a release needs a real certificate |
+| 38 | 2026-12-02 | Widgets are built in (seven kinds), laid out by pure code in `lumen-core` (2-column packing, S/M/L, Edit mode, drag-reorder) and saved to `%APPDATA%\Lumen\widgets.json`; unknown kinds from a newer file are dropped, a broken file gives the default. **Weather is off until the user turns it on**; it then sends **only** coordinates rounded to 0.1° to Open-Meteo (no key, no account), through Windows' own HTTP client, and refreshes at most every 15 minutes while the panel is open. Photos reads a local folder (Pictures by default) and decodes JPEG at reduced size so a 12-megapixel photo never sits in memory | a widget that phones home must ask first and say where; 0.1° is about a neighbourhood, not a street; the layout is in logical pixels so it cannot depend on DPI. The third-party widget SDK is a design only (`docs/widget-sdk-sketch.md`) |
+| 39 | 2026-12-03 | Spotlight and Launchpad are one process, `lumen-spotlight`: one input layered window with two modes, hotkeys Ctrl+Space (search) and Ctrl+Alt+Space (Launchpad, `launchpad_hotkey`), woken by `WM_APP+12/+13` from the menu bar and dock. Search is pure code in `lumen-core` (providers, fuzzy, frecency, calculator, units, settings, clipboard, web); Files uses Windows Search over OLE DB and says so when the index is stale or off. **Privacy:** frecency stays in a local file; clipboard history is a setting, keeps text only in memory and skips items marked private; currency rates are opt-in and off by default (the fetch is not built); nothing is sent anywhere by default. Launchpad layout (pages, folders, category overrides) is `%APPDATA%\Lumen\launchpad.json`; categories come from `crates/lumen-core/data/categories.toml`, then keyword heuristics, then Other. Uninstall: packaged apps through `Remove-AppxPackage`, others through the ARP `UninstallString`, always after a confirm | one process idles at 0.00 % CPU and about 20 MB and avoids a second window stack; search logic stays host-testable; a search box that quietly phones home or stores what you copied would break the project's privacy stance |
+| 40 | 2026-12-03 | Window management is one process, `lumen-missioncontrol` (class `LumenWindows`, supervised by the shell). Snapping is pure geometry in `lumen-core::snap` (layouts on a 1/6 grid, repeat-arrow cycles, drag zones, monitor transfer) and the process applies it with `SetWindowPos`, widened by the invisible frame found from `DWMWA_EXTENDED_FRAME_BOUNDS` so neighbours touch. Drag-to-edge uses a WinEvent (`EVENT_SYSTEM_MOVESIZESTART/END`) plus a 16 ms timer that exists only during a drag; **no low-level mouse or keyboard hook**. While drag-to-snap is on, Windows' own edge snapping (`SPI_SETWINARRANGING`) is turned off, not persisted, and put back on exit, because the two fight. Every feature has its own `[windows]` switch | a hook-free design keeps anti-cheat and a Windows update from breaking the basics; snapping must be exact to the pixel or it looks broken; the native snap changes the window size before we see the drop |
+| 41 | 2026-12-03 | The rest of Phase 5 lives in the same process and uses only public surfaces. **Switcher:** Windows refuses `RegisterHotKey` for Alt+Tab and Ctrl+Alt+Tab, so the default is **Alt+`** (hold Alt, press the key to walk the list, let go to switch, Shift reverses); replacing Alt+Tab itself needs a low-level keyboard hook (`takeover_alt_tab`, **off by default**, sees one key, removed on exit). Cards use `PrintWindow(PW_RENDERFULLCONTENT)` pictures taken when it opens — a snapshot, not a live DWM thumbnail. **Spaces:** the desktop list and current desktop come from `HKCU\...\Explorer\VirtualDesktops`, a window's desktop from the documented `IVirtualDesktopManager`, switching/adding from Ctrl+Win shortcuts sent as input; the private `IVirtualDesktopManagerInternal` is **not used**, so moving other programs' windows between desktops is not offered (`spaces::Support::Basic`). **Mission Control / App Exposé / Spaces bar:** a full-screen grid, pictures kept from the last time a window was visible stand in for windows on other desktops (they are cloaked), the bar shows the composite taken when each desktop was last in front. **Chrome:** `DWMWA_CAPTION_COLOR/TEXT_COLOR/BORDER_COLOR/WINDOW_CORNER_PREFERENCE` on other programs' windows, undone on exit. **Traffic lights:** experimental, off, per-program blocklist, Ctrl+Alt+Shift+T kills them for the session; buttons post `WM_SYSCOMMAND`. **Gestures:** precision-touchpad HID reports through `RegisterRawInputDevices` (a copy; no hook), classified by pure code in `lumen-core::gesture`; they do nothing without a precision touchpad. **Hot corners:** a 120 ms cursor check that exists only while a corner action is set (a deliberate exception to the no-polling rule, opt-in) | everything that could break on a Windows update or upset anti-cheat is either avoided (private virtual-desktop interface) or opt-in (keyboard hook, traffic lights, corners); pictures taken at open time are honest about not being live |
+| 42 | 2026-12-03 | **Settings app is native, not Tauri/WebView2** (`lumen-settings`, the same tiny-skia renderer and input window as Spotlight): a table of fields over `config.toml` (`lumen-core::settings_model`, dotted paths through `toml::Value`, a value that would make the file invalid is refused), a page model that is pure and tested (`settings_ui`), and a visible **Restore Windows defaults** button that switches Lumen's look off in the config and runs `lumen-restore`. It writes each change immediately, so the dock and other file watchers show it live; fields marked "next start" say so. A first-run walkthrough (`--onboarding`, started by the shell until `general.onboarded`) covers language, dark/light, dock hiding, notification access, the panic hotkey and the restore tool. **Windows look** (dark/light/sunrise-sunset, accent, Lumen's own cursors, sounds, wallpaper) is opt-in per item, applied by `lumen-winapi::look::sync` (shell at start and every minute, settings on each change), and **every write goes through the restore ledger with its previous typed value first** (`Change::Registry`); `lumen-restore` and a normal Lumen exit put them back. Assets are generated from code (`lumen-core::look`: PNG-in-CUR cursors, synthesized WAVs, a gradient wallpaper), no Apple material. Sunrise/sunset uses a typed-in location, never the OS location. **Backdrop** (`windows.backdrop`: Mica/Acrylic/Mica Alt) and dark frames are set on foreign windows with `DWMWA_SYSTEMBACKDROP_TYPE` where the build has it (`Caps::mica`), and our own surfaces keep drawing their own translucent look (they are layered windows, which DWM cannot give Mica). **Accessibility:** high contrast switches the settings app to an opaque black/white/yellow palette, `animations = auto` follows Windows' "Animation effects" (the dock stops bouncing and magnifying), the whole settings app works from the keyboard. **Localisation:** `lumen-core::i18n` string table with English and Uzbek (Latin; unreviewed by a native speaker), picked from `general.language` or Windows' locale | the project already has one renderer and one input-window pattern, and a web view would add a runtime, a toolchain and a second UI stack for a settings list; a settings app that can silently break the config, or a theme feature that cannot be undone exactly, would break the project's first rule (§11) |
+| 43 | 2026-12-03 | **Release engineering without Velopack or WebView2.** One installer `.exe`: `lumen-setup` with the program files appended by `lumen-pack` (a checksummed flat archive, names that could escape the folder refused). It installs per user (`%LOCALAPPDATA%\Programs\Lumen`, the Apps & features entry, an install marker, a sign-in entry and a Start menu shortcut, all in HKCU), keeps the replaced version in `Lumen.previous`, and `--uninstall` quits Lumen, runs `lumen-restore --quiet`, removes everything it added and asks (default no) before deleting settings. Start-at-sign-in is reconciled by the shell with the `start_at_login` setting **only when the install marker exists**. **Updates:** `lumen-core::update` holds the rules (stable/beta channels, never a downgrade, stable never offered a pre-release, HTTPS and SHA-256 required) and a JSON feed per channel written by `lumen-pack feed`; **the background downloader and delta packages are not built**, and Velopack is not adopted: it brings a .NET packer and its own bootstrapper, and cannot be run or checked from this machine, while a 150-line installer can be tested in the VM. Revisit when a signing certificate and a download host exist. **Crash reports:** every process writes a scrubbed report (paths, program names, window titles, user and PC names removed; Lumen's own source paths kept) to `%APPDATA%\Lumen\crashes`; nothing is ever sent. **No WebView2:** nothing in Lumen uses it (#36, #42), so the installer does not chain it and the shell no longer warns about it. **No self-signed certificates in an installer:** the notification panel needs a signed MSIX, which the installer installs only if the payload carries one | the project's rule is that a stranger can install, use and uninstall it and the PC is fine; an installer that quietly trusts its own certificate, or an updater that cannot be tested, breaks that. A scrubber that is wrong leaks someone's file names, so it is a tested pure function, not a regex someone hopes about |
 
 ---
 
@@ -656,3 +681,285 @@ CI builds x64 + arm64 from one source tree. Manual verification per release runs
 *below* it, so it is the oldest common config), and one 21H2 image for the no-Mica +
 classic-tray path — plus a domain-joined or Intune-enrolled Pro image for the policy
 path. Every phase's exit criteria apply on 21H2 as well as 24H2.
+
+---
+
+## 18. Facts learned on real Windows (first run, 2026-12-01)
+
+Each of these was verified in the test VM (Windows 11 24H2 ARM64). Several overturned what this
+file said before. Details and evidence: `docs/phase1-test-report.md`.
+
+**Shell and taskbar**
+- The shell-hook registration (`RegisterShellHookWindow`) **survives an Explorer restart**;
+  it belongs to the window system. Registering an already-registered window fails. After
+  `TaskbarCreated`: deregister, register, and rebuild the registry from enumeration anyway,
+  because events can be missed while Explorer is down. Tray icons and taskbar settings, by
+  contrast, *are* lost and must be re-applied.
+- `ABS_ALWAYSONTOP` has been neither reported by `ABM_GETSTATE` nor honoured by `ABM_SETSTATE`
+  since Windows 7. Model auto-hide only.
+- Explorer may come back from a restart with auto-hide already on; the ledger must keep the
+  first recorded value, and does.
+- If the machine loses power while the taskbar is auto-hidden, Windows can drop the unsaved
+  setting. The ledger entry then goes stale; restore is idempotent, so that is harmless.
+- An auto-hidden taskbar stays visible while the pointer is on the bottom edge.
+
+**Apps and windows**
+- AppsFolder IDs come in three shapes: package AUMIDs (`pkg_hash!App`), auto-generated ones
+  (`Microsoft.AutoGenerated.{GUID}`), and known-folder paths (`{FOLDERID}\relative\path.exe`).
+  Take the ID from `SIGDN_PARENTRELATIVEPARSING`; never split a parsing name on backslashes.
+- UWP windows report `ApplicationFrameHost.exe` as their process. Map windows to apps by the
+  window's AppUserModelID (property store), not by executable path.
+- `IShellItemImageFactory` can return a 44×44 icon for a Store app when 96 is requested.
+
+**Managed-device detection**
+- A clean, unjoined install has 18 subkeys under `HKLM\SOFTWARE\Policies\Microsoft\Windows`
+  and 32 entries under `HKLM\SOFTWARE\Microsoft\Enrollments`; three of those carry a
+  `ProviderID`: `Local Authority`, `Deploy Authority`, `Cloud Authority`.
+- Managed means: domain-joined (`NetGetJoinInformation`), Entra-joined
+  (`SYSTEM\CurrentControlSet\Control\CloudDomainJoin\JoinInfo` has an entry), or an
+  enrollment whose provider is not one of the built-in authorities (Intune's is `MS DM Server`).
+
+**Driving a Windows VM from the Mac** (all in `scripts/vm/`)
+- The UTM guest agent runs commands as `NT AUTHORITY\SYSTEM` in session 0, which has no
+  desktop. Anything touching the taskbar, tray or windows runs as the user through a one-shot
+  interactive scheduled task: `vmrun.sh`.
+- Two `cmd` traps: everything after `if exist …` on a line belongs to the `if`; and a `)` in an
+  echoed string closes the helper's parenthesised block.
+- Programs started with `start` inherit the redirected stdout handle and keep the file open, so
+  the helper writes a fresh file per run and refuses to report success without a start marker.
+- UTM cannot live-snapshot a VM with an emulated NVMe disk. Shut down cleanly, then snapshot.
+- `winget` is absent from an image built from UUP files; install tools from vendor URLs and
+  verify signatures or published hashes.
+
+**Dock v1 on Windows (2026-12-02)**
+- Window→app matching: own AUMID first; then known hosts (`explorer.exe` → File Explorer, since
+  Explorer windows have no AUMID and the File Explorer app's target is a shell folder); then the
+  executable against shortcut targets **only when unambiguous**: an SDK shortcut targets
+  `explorer.exe` and several VS prompts target `cmd.exe`.
+- Explorer saves taskbar state (`StuckRects3`, byte 8, bit 0 = auto-hide) on its own schedule,
+  not when `ABM_SETSTATE` changes it. A restore must write the saved bit too, or a later Explorer
+  restart or sign-in brings back a stale value.
+- **UIPI:** a higher-integrity (elevated) Lumen does not receive Explorer's `TaskbarCreated`
+  broadcast or appbar notifications unless each window allows them with
+  `ChangeWindowMessageFilterEx`. A window owning a tray icon seems to get `TaskbarCreated` anyway.
+- Appbars must follow `ABN_POSCHANGED`: after an Explorer restart the taskbar is briefly visible,
+  and a dock that reserves during that moment lands above it and stays there.
+- Windows cleans up the appbar of a hard-killed process (Win11 24H2).
+- A per-pixel-alpha layered window passes clicks through transparent pixels, so a full-width
+  dock window costs nothing outside the slab; the auto-hidden taskbar still reveals over it.
+- Idle cost measured: dock 0.00 %, shell 0.10 % of one core over 30 s.
+
+**Following the auto-hidden taskbar (2026-12-02)**
+- Auto-hidden, the taskbar rect is the bar moved down to leave a 2 px sliver on screen; revealed,
+  it sits fully on screen. `lumen_core::dock::taskbar_lift` turns that into how far to rise.
+- `EVENT_OBJECT_LOCATIONCHANGE` from an out-of-context hook on the tray window is **not**
+  delivered promptly: a hide arrived 20+ s late (only when something else woke the thread), and
+  after an Explorer restart a reveal never arrived. Treat it as a hint and poll as a backstop.
+- An appbar that re-sends `ABM_SETPOS` on every `ABN_POSCHANGED` ping-pongs with Windows: after
+  an Explorer restart this logged 57 reservations in milliseconds and spiked CPU to 13 %. Send
+  `ABM_SETPOS` only when the pinned rect differs from what was last granted.
+- Calling `ShowWindow` on every presented frame of a layered appbar window also generates
+  position notifications for nothing; show it once.
+
+**Dock input and app lifecycle (2026-12-02)**
+- Windows sends a synthetic `WM_MOUSEMOVE` whenever the window under a resting pointer is
+  repainted. A surface that repaints in answer to every move renders forever (the dock hit
+  39 % CPU with the pointer parked on it). Ignore moves that do not change the position.
+- Closing a UWP app (Settings) hides or cloaks its `ApplicationFrameWindow`; no
+  `HSHELL_WINDOWDESTROYED` arrives. The registry re-checks tracked windows on every focus
+  change and drops those that no longer count as open.
+- Explorer destroys a closed folder window a few seconds late; its dock dot lingers that long.
+- `ShellExecuteW` on a `shell:AppsFolder\<AUMID>` item blocks until the app has started
+  (5–10 s for File Explorer and Settings in the VM). Launch from a short-lived thread with its
+  own COM apartment (`apps::launch_detached`).
+- `TrackPopupMenu` needs its owner in the foreground to dismiss on an outside click; the dock
+  takes the foreground for the menu and hands it back to the previous window afterwards.
+- VM harness: UTM input arrives with up to a few seconds of lag and can land after a later
+  screenshot; wait 2–3 s after each click before judging, and read the dock log for timing.
+
+**Launch bounce and event-loop hygiene (2026-12-02)**
+- A popup menu's modal loop keeps dispatching the frame timer while the dock cannot drain its
+  queue. Queued `Frame` events must be coalesced, or closing a menu after a minute replays
+  thousands of frames back to back (96 % CPU for a minute). Pointer moves are coalesced too.
+- The dock keeps a busy-loop detector (`LoadWatch` in `lumen-dock`): event counts and its own
+  handling time per 10 s, logged at debug when busy and as a warning when it looks runaway.
+- A debug build spends ~20 ms per dock frame (tiny-skia unoptimised, 1024×136): animations
+  run at about half rate. Judge animation smoothness and CPU only on release builds.
+- In a **debug** build in the VM, each wake of the dock thread cost ~1 ms inside `GetMessageW`
+  while the pointer rested on the dock (thread ~1 % CPU, our code ~0.1 %). A release build
+  does not show it (0.05 %, 1.1 M cycles/s vs 17.5 M), so it is a debug-build effect.
+- Release dock frames take 0.9–1.9 ms on average, slowest 5.9 ms (VM): inside the 8 ms budget.
+  Frames are paced by a 16 ms `SetTimer`, which Windows rounds to its 15.6 ms tick; holding the
+  display refresh exactly needs vsync pacing (`DwmFlush` or a composition clock) later.
+- VM harness: `vmtype.sh -k escape` types the word; use `-k esc`. The panic-hotkey keystroke
+  often also opens Start or Task View in the guest, and a console started by `vmrun.sh` can
+  flash its taskbar button, keeping the auto-hidden taskbar up. Reset the desktop and check a
+  screenshot before measuring anything that depends on the taskbar or the pointer.
+
+**Trash and drag to reorder (2026-12-02)**
+- `SHChangeNotifyRegister` on the Recycle Bin's PIDL (`FOLDERID_RecycleBinFolder`, recursive,
+  shell + interrupt level) reports a recycled file within a second; `SHQueryRecycleBinW` then
+  gives the count. No polling. Re-register after an Explorer restart.
+- The Recycle Bin shell item (`::{645FF040-5081-101B-9F08-00AA002F954E}`) draws whichever icon
+  is current, so the dock caches it per state (`recycle-bin:full` / `recycle-bin:empty`).
+- `SHEmptyRecycleBinW`'s confirmation dialog belongs to the calling process; the dock showed
+  itself as a running app until its own windows were filtered out of the model.
+- A layered window gets pointer moves outside itself during a drag only with `SetCapture`;
+  `WM_CAPTURECHANGED` arrives for our own `ReleaseCapture` too, so the drop is handled first.
+- Drags cannot be drawn outside the dock's window (136 px tall); the dragged icon lifts as far
+  as the window allows and a "Remove" label shows when a drop would take it out.
+- VM harness: UTM scripting only clicks. Drags are injected in the guest with queued absolute
+  `mouse_event` moves (`SetCursorPos` moves can overtake the button events); mid-drag frames are
+  captured in the guest (`CopyFromScreen`) because a concurrent UTM screenshot breaks the
+  running `vmrun.sh`. The `vmrun.sh` console window also shows up in the dock while it runs.
+
+**Importing taskbar pins and receiving dropped files (2026-12-02)**
+- The taskbar's pins are in `HKCU\...\Explorer\Taskband\Favorites` (binary), partly mirrored as
+  `.lnk` files in `%APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar`.
+  The folder holds only classic apps (File Explorer in the VM); Store apps such as Outlook exist
+  only inside the blob, as AppUserModelIDs. The blob has no readable layout, so Lumen finds the
+  UTF-16 strings in order (both byte alignments) and keeps those that match an installed app's
+  ID or a `.lnk` name that matches an app's display name. Tested on the VM's real blob.
+- **UIPI blocks drag and drop** from a medium-integrity Explorer to a high-integrity (elevated)
+  window. Lumen allows `WM_DROPFILES` and `WM_COPYGLOBALDATA` through, but that did not help in
+  the VM, where the test harness runs everything elevated: drops arrived only after relaunching
+  Lumen at medium integrity (`runas /trustlevel:0x20000`), which is how a normal login starts it.
+  A user who runs Lumen as administrator cannot drop from Explorer.
+- Tests that need a drop: inject the drag in the guest (`drag.ps1`), hide the harness console and
+  focus the Explorer window first (the console `vmrun.sh` opens covers it), or post a synthetic
+  `WM_DROPFILES` (`postdrop.ps1`: `GlobalAlloc(GMEM_SHARE)` DROPFILES block, `PostMessage`).
+- A `.lnk` to a Windows-provided packaged app (Notepad) points at a stub `.exe` with no
+  Start-menu target path, so it pins as a `path:` item, not as the packaged app.
+
+**Display changes, full screen, auto-hide, soak (2026-12-02)**
+- Resolution and scale changes need no special code beyond `WM_DISPLAYCHANGE` / `WM_DPICHANGED`:
+  the dock re-reads its monitor, resizes, re-reserves the edge (80 → 100 px at 125 %) and
+  rebuilds scale-dependent icons and labels. Verified 1024×768 ↔ 1280×1024 and 100 % ↔ 125 %.
+- `ShowWindow(SW_HIDE)` is not enough to keep an appbar window hidden: any later repaint
+  (a new window opening) re-showed it over a full-screen app. `LayeredWindow` now keeps a
+  `hidden` flag that `present` respects.
+- A layered window passes the pointer through only where alpha is 0, so an almost invisible
+  (alpha 1) strip catches it. But the auto-hidden Windows taskbar owns the bottom two screen
+  rows and is on top, so the edge strip never gets the pointer there; the dock reveals when the
+  taskbar does.
+- `Config::load_or_create` moves a malformed file to `config.toml.bad` and writes defaults.
+  Correct at start-up, destructive for live reload: `Config::read_existing` never touches the file.
+- Soak (VM, 24 cycles, ~5 min): dock private memory 11.9 MB → 14.5 MB at the first app launch
+  (icons), then flat at 14.4–14.6 MB; handles 328 → 412 → 404; threads 6–7; shell flat at 6.2 MB.
+- VM harness: `ChangeDisplaySettings` with flag 1 (CDS_UPDATEREGISTRY) keeps a resolution; with 0
+  it reverts when the calling process exits. The guest has 26 display modes, so resolution
+  changes are easy to script, but only one display, so multi-monitor is not.
+
+**Menu bar v1 (2026-12-02)**
+- Top appbar: `ABM_SETPOS` on `Edge::Top` works like the bottom one. With the dock the work area
+  in the 1024×768 VM is `0,26 1024×662` (26 top + 80 bottom).
+- The window must be on its monitor **before** the edge is reserved (Windows reserves on the
+  window's monitor): render (which moves it), then `reserve`, as in the dock.
+- `GetSystemPowerStatus`: `BatteryFlag` 128 = no battery (item hidden), 255 = unknown; plugged in
+  and below 100 % counts as charging. The VM has no battery; `LUMEN_FAKE_BATTERY=78c` (percent,
+  `c` = charging) shows one for screenshots.
+- 12/24-hour comes from `HKCU\Control Panel\International\iTime`, not the locale name.
+- Day and month names are English only until the settings window brings localisation.
+
+**Menu bar popovers and status items (2026-12-02)**
+- **Pointer capture does not work for a surface that is never foreground.** `SetCapture` while no
+  button is down is honoured only for the foreground window. It worked intermittently (when a
+  click was still in flight) and failed otherwise, so a popover could not rely on it to see
+  outside clicks. Fix: while the popover is open, a 60 ms timer asks `GetAsyncKeyState` whether a
+  button went down outside the bar and popover, or Escape was pressed. The low "pressed since
+  last call" bit catches clicks shorter than the interval.
+- An `ABM`-style activation event (`Activated`) also fires when the *same* window re-announces
+  itself; dismissing a popover on every activation closed it spuriously. Compare with the window
+  that was in front when it opened.
+- `WM_CAPTURECHANGED` is sent for our own `ReleaseCapture` too (button-up); do not read it as loss.
+- Readers: `NetworkInformation::GetInternetConnectionProfile` gives wired / Wi-Fi + `GetSignalBars`
+  (0–5); Bluetooth via `Radio::GetRadiosAsync` on a short-lived MTA thread (blocking `.get()` on
+  the STA bar thread risks a deadlock); volume via `IAudioEndpointVolume`; layout via
+  `GetKeyboardLayout` of the foreground thread (the item shows only with 2+ layouts); Do Not
+  Disturb from `Notifications\Settings\NOC_GLOBAL_SETTING_TOASTS_ENABLED` = 0 (the value is
+  absent until it has been toggled once, so absent means off). VM readings: wired, no battery, no
+  Bluetooth, no audio, one layout, DND off. `LUMEN_FAKE_STATUS` fills in hardware for screenshots.
+- Release in the VM: menu bar 0.21 % of one core, dock 0.16 %, shell 0.00 % (total 0.37 %, budget
+  0.5 %). The 10 s status refresh (WinRT network read, audio endpoint, a 1.5 s-bounded Bluetooth
+  read every 30 s) is the likely cost; event subscriptions are the fix if it must go lower.
+
+**Privacy indicators (2026-12-02)**
+- `HKCU\...\CapabilityAccessManager\ConsentStore\<microphone|webcam|location>` has one subkey per
+  app: package family names for Store apps, and under `NonPackaged` the executable path with
+  `\` written as `#`. Each has `LastUsedTimeStart` and `LastUsedTimeStop` (QWORD FILETIME). In use
+  means start set and later than stop (Windows zeroes stop when use begins). Names shown to people
+  drop the publisher prefix and hash (`Microsoft.WindowsCamera_8wekyb3d8bbwe` → `WindowsCamera`).
+- These records are written by Windows when an app opens the device, so they cover apps Lumen has
+  never heard of; a classic app that bypasses the capability broker (rare) would not show.
+- A 2 s registry poll (4 key walks) was chosen over `RegNotifyChangeKeyValue`: the notification
+  fires on every write under the store and needs a watcher thread per sensor. If the bar's idle
+  cost must drop, that is the first thing to change (release in the VM: menu bar 0.16 %, whole
+  product 0.37–0.53 % against the 0.5 % budget; the run-to-run spread in the VM is larger than
+  the effect of any one timer).
+- A window that grows to hold a tooltip keeps working because its extra pixels are fully
+  transparent (clicks pass through), and `PointerLeave` is relative to the window, not to the bar.
+
+**Tray mirroring on Windows 11 24H2 (2026-12-02)**
+- Explorer's XAML tray is visible to UI Automation under `Shell_TrayWnd`: other apps' icons are
+  buttons with `AutomationId = NotifyItemIcon` and the tooltip as `Name` (`OneDrive\nNot signed in`);
+  Windows' own (network, volume, clock) are `SystemTrayIcon`. Icons in the overflow are not in
+  that tree: the `Show Hidden Icons` button (Invoke) opens a `TopLevelWindowForOverflowXamlIsland`
+  window holding them.
+- UI Automation gives no icon image and no executable. `NotifyIconSettings` (22H2+) does: per
+  icon `ExecutablePath`, `InitialTooltip`, `UID` and `IconSnapshot` (a PNG). It is never cleaned
+  up, so an old build or a quit app leaves a key: filter by "a process with that file name is
+  running". Windows' own keys use `{KnownFolderGuid}\file.exe` paths.
+- A tray button answers `InvokePattern.Invoke` as a left click. There is no right-click pattern:
+  focus the button (`SetFocus`) after making the taskbar the foreground window (keys go to the
+  foreground window; a console in front received the first attempt), then send the Menu key
+  (`VK_APPS`). The app's context menu appears; OneDrive also opened its flyout as a side effect.
+- Cost: asking each running process for its path (`OpenProcess` + `QueryFullProcessImageName`,
+  ~100 processes every 10 s) raised the menu bar from 0.16 % to 0.52 % of a core. The process
+  snapshot already carries file names; comparing by file name costs nothing measurable.
+- Not handled: an icon whose app changes it at run time (the snapshot is Windows' last saved
+  copy); two apps with the same file name; Windows' own icons are deliberately left out.
+
+**Lumen menu and app menu (2026-12-02)**
+- `TrackPopupMenu` with `TPM_TOPALIGN | TPM_LEFTALIGN` at the bar's bottom edge hangs a menu
+  under the bar; the menu bar window is never foreground, so `menu::popup_placed` makes it
+  foreground for the menu (as the dock's does) and hands focus back.
+- The foreground window changes while a menu is open, so the app menu reads the front window
+  **before** opening it.
+- `MessageBoxW` from a surface that is never in front needs `MB_SETFOREGROUND | MB_TOPMOST` or it
+  can open behind the user's windows; `MB_DEFBUTTON2` with `MB_YESNO` makes No the default.
+- Quit Lumen posts `WM_APP+3` to the `LumenShellHost` window; the shell treats it as the tray's
+  Quit, so the usual order runs (stop dock and bar, release strips, restore the taskbar).
+- Hide/Quit act on every window of the program (same executable), not just the front one. Closing
+  is `WM_CLOSE`, so an app with unsaved work asks, as its own close button would.
+- The Start menu and Search are `StartMenuExperienceHost` / `SearchHost`; closing them announces
+  no focus event, so the front-app name is also re-read on the 10 s tick.
+
+**Bar monitor, auto-hide, Escape (2026-12-02)**
+- An auto-hide top bar needs nothing from the Windows taskbar (unlike the dock): the window is
+  slid up so only `AUTOHIDE_STRIP_PX` rows are on screen, painted alpha 1 so they catch the
+  pointer; a 250 ms timer exists only while a hide is pending. It registers no appbar, so windows
+  use the full height.
+- Escape-to-close was **verified** with a real `keybd_event` sent from a process started *before*
+  the popover opened. Starting the key sender from the test harness opens a console and a
+  scheduled task, whose own input trips the "button went down outside" check first.
+- Empty-after-filter needs an explicit refresh: "the set did not change" compared an empty list
+  with an empty list and left the old icon in the status.
+- At 125 % the bar is 33 px tall and the work area is `0,26`-style physical rows scaled, the
+  calendar and icons scale with it (`docs/phase2/10-…`).
+
+**Phase 3 facts (2026-12-02)**
+- `UserNotification.AppInfo()` fails with `E_NOTIMPL` for toasts posted under another app's
+  AUMID that has no registered display info; real apps are fine. Test toasts therefore use
+  registered test apps (`HKCU\Software\Classes\AppUserModelId\Lumen.Test.*`) or PowerShell's AUMID.
+- Flipping `ConsentStore\userNotificationListener` in the registry does **not** deny the listener
+  (Windows keeps the real grant elsewhere), so the denied state is host-tested only.
+- A never-foreground window gets no keyboard events, so panel keyboard navigation polls
+  `GetAsyncKeyState` on the 60 ms dismiss timer and acts only after Tab or an arrow engages it.
+  The same keys also reach the app that has focus; that is the cost of not stealing focus.
+- The opening click is still "pressed since last call" in `GetAsyncKeyState`: consume it when a
+  panel opens and ignore outside clicks for 300 ms, or the panel closes within 110 ms.
+- WinRT async calls (`RequestAccessAsync`, `GetNotificationsAsync`, media sessions, radios,
+  Bluetooth device queries) block; each runs on a short-lived MTA thread with a time limit.
+- `GlobalSystemMediaTransportControlsSessionManager`, radios, `IAudioSessionManager2`, WMI
+  brightness, DDC/CI, BLE battery and Geolocator could only be written, not run, in the VM
+  (no audio, radio, panel, battery or location hardware). See the Phase 3 report.

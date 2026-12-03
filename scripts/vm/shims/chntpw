@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""A narrow stand-in for `chntpw -e <hive>`, built on libhivex from Homebrew core.
+
+Why it exists: the UUP dump converter needs chntpw to set two registry values in the
+Windows PE boot image, and chntpw is only packaged in a personal third-party Homebrew tap
+that also pulls in end-of-life OpenSSL 1.0. This shim does just that job with a library
+from Homebrew core instead. It is not a general chntpw replacement.
+
+It understands exactly the command script the converter pipes in, and refuses anything
+else rather than guessing:
+
+    cd <key path>        absolute (leading backslash) or relative to the current key
+    nv <type> <name>     declare a new value; only type 1 (REG_SZ) is supported
+    ed <name>            the NEXT line is that value's text
+    q                    quit; chntpw then asks whether to save
+    y                    yes, save (anything else saves nothing)
+
+Because the converter ignores chntpw's exit status, this shim re-reads every value it
+wrote through a separate tool (hivexget) and exits non-zero, loudly, on any mismatch.
+
+Set CHNTPW_SHIM_DRYRUN=1 to parse the script from stdin and print the planned writes
+without opening a hive.
+"""
+import ctypes
+import os
+import subprocess
+import sys
+
+LIBHIVEX = os.environ.get("HIVEX_LIB", "/opt/homebrew/opt/hivex/lib/libhivex.dylib")
+HIVEX_OPEN_WRITE = 4
+REG_SZ = 1
+
+
+def kp(parts):
+    """Registry-style path text. A helper because Python 3.9 f-strings cannot hold a backslash."""
+    return "\\".join(parts)
+
+
+def die(msg, code=1):
+    print(f"chntpw shim: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def parse(lines):
+    """Return [(key_path_parts, name, type, text)] or die on anything unexpected."""
+    cwd = []
+    declared = {}  # (path tuple, name) -> type
+    writes = []
+    pending_edit = None
+    saw_quit = False
+    confirmed = False
+
+    for raw in lines:
+        line = raw.rstrip("\r\n")
+
+        if pending_edit is not None:
+            path, name, vtype = pending_edit
+            writes.append((list(path), name, vtype, line))
+            pending_edit = None
+            continue
+
+        if saw_quit:
+            confirmed = line.strip().lower() == "y"
+            break
+
+        cmd, _, rest = line.partition(" ")
+        if cmd == "cd":
+            target = rest.strip()
+            parts = [p for p in target.split("\\") if p]
+            if target.startswith("\\"):
+                cwd = parts
+            else:
+                cwd = cwd + parts
+        elif cmd == "nv":
+            fields = rest.split(None, 1)
+            if len(fields) != 2:
+                die(f"malformed nv command: {line!r}", 2)
+            vtype, name = int(fields[0]), fields[1].strip()
+            if vtype != REG_SZ:
+                die(f"only REG_SZ (type 1) values are supported, got type {vtype}", 2)
+            declared[(tuple(cwd), name)] = vtype
+        elif cmd == "ed":
+            name = rest.strip()
+            key = (tuple(cwd), name)
+            if key not in declared:
+                die(f"'ed {name}' without a preceding 'nv' at {kp(cwd)}", 2)
+            pending_edit = (cwd, name, declared[key])
+        elif line.strip() == "q":
+            saw_quit = True
+        else:
+            die(f"unsupported command, refusing to guess: {line!r}", 2)
+
+    if pending_edit is not None:
+        die("input ended in the middle of an 'ed' command", 2)
+    if not confirmed:
+        die("changes were not confirmed with 'y'; nothing written", 1)
+    if not writes:
+        die("the script contained no writes", 2)
+    return writes
+
+
+def load_hivex():
+    try:
+        lib = ctypes.CDLL(LIBHIVEX)
+    except OSError as err:
+        die(f"cannot load libhivex ({LIBHIVEX}): {err}. Run: brew install hivex", 3)
+
+    class SetValue(ctypes.Structure):
+        _fields_ = [
+            ("key", ctypes.c_char_p),
+            ("t", ctypes.c_int),
+            ("len", ctypes.c_size_t),
+            ("value", ctypes.c_char_p),
+        ]
+
+    lib.hivex_open.restype = ctypes.c_void_p
+    lib.hivex_open.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    lib.hivex_root.restype = ctypes.c_size_t
+    lib.hivex_root.argtypes = [ctypes.c_void_p]
+    lib.hivex_node_get_child.restype = ctypes.c_size_t
+    lib.hivex_node_get_child.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p]
+    lib.hivex_node_set_value.restype = ctypes.c_int
+    lib.hivex_node_set_value.argtypes = [
+        ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(SetValue), ctypes.c_int,
+    ]
+    lib.hivex_commit.restype = ctypes.c_int
+    lib.hivex_commit.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+    lib.hivex_close.restype = ctypes.c_int
+    lib.hivex_close.argtypes = [ctypes.c_void_p]
+    return lib, SetValue
+
+
+def apply(hive, writes):
+    lib, SetValue = load_hivex()
+    handle = lib.hivex_open(hive.encode(), HIVEX_OPEN_WRITE)
+    if not handle:
+        die(f"hivex could not open {hive} for writing (errno {ctypes.get_errno()})", 3)
+    try:
+        for path, name, vtype, text in writes:
+            node = lib.hivex_root(handle)
+            if not node:
+                die("hive has no root node", 3)
+            for part in path:
+                node = lib.hivex_node_get_child(handle, node, part.encode())
+                if not node:
+                    die(f"key not found in hive: {kp(path)} (stopped at {part!r})", 3)
+            data = (text + "\0").encode("utf-16-le")
+            value = SetValue(name.encode(), vtype, len(data), data)
+            if lib.hivex_node_set_value(handle, node, ctypes.byref(value), 0) != 0:
+                die(f"hivex refused to set {name} at {kp(path)}", 3)
+        if lib.hivex_commit(handle, None, 0) != 0:
+            die("hivex failed to commit the hive", 3)
+    finally:
+        lib.hivex_close(handle)
+
+
+def verify(hive, writes):
+    """Read each value back with a different program than the one that wrote it."""
+    hivexget = os.path.join(os.path.dirname(LIBHIVEX), "..", "bin", "hivexget")
+    for path, name, _vtype, text in writes:
+        out = subprocess.run(
+            [hivexget, hive, "\\" + "\\".join(path), name],
+            capture_output=True, text=True,
+        )
+        got = out.stdout.rstrip("\n")
+        if out.returncode != 0 or got != text:
+            die(
+                f"VERIFY FAILED for {name} at {kp(path)}: wrote {text!r}, "
+                f"read back {got!r} {out.stderr.strip()}",
+                4,
+            )
+        print(f"chntpw shim: {kp(path)}\\{name} = {text}", file=sys.stderr)
+
+
+def main(argv):
+    if len(argv) != 3 or argv[1] != "-e":
+        die("usage: chntpw -e <hive>   (script on stdin). Only this form is supported.", 2)
+    writes = parse(sys.stdin.read().splitlines(keepends=True))
+
+    if os.environ.get("CHNTPW_SHIM_DRYRUN"):
+        for path, name, vtype, text in writes:
+            print(f"DRYRUN set type={vtype} {kp(path)}\\{name} = {text!r}")
+        return
+
+    hive = argv[2]
+    if not os.path.isfile(hive):
+        die(f"hive not found: {hive}", 3)
+    apply(hive, writes)
+    verify(hive, writes)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

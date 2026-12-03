@@ -10,6 +10,7 @@ rust-version = "1.80"
 [workspace.dependencies]
 lumen-core = { path = "crates/lumen-core" }
 lumen-winapi = { path = "crates/lumen-winapi" }
+lumen-ui = { path = "crates/lumen-ui" }
 
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

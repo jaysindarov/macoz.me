@@ -24,8 +24,8 @@ pub fn enable_per_monitor_awareness() -> bool {
 ///
 /// Every size that comes from config or design tokens is in logical pixels and must go
 /// through this before it reaches Windows.
-pub fn scale_for(host: &crate::tray::HostWindow) -> f32 {
-    // SAFETY: the HWND comes from a live `HostWindow` we own.
-    let dpi = unsafe { GetDpiForWindow(host.hwnd()) };
+pub fn scale_for(window: &impl crate::handle::OwnedWindow) -> f32 {
+    // SAFETY: the HWND comes from a live window this process owns (`OwnedWindow`).
+    let dpi = unsafe { GetDpiForWindow(window.raw_hwnd().0) };
     scale_from_dpi(dpi)
 }

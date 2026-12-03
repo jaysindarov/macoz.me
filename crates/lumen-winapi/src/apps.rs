@@ -16,7 +16,7 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName, ShellExecuteW,
-    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
+    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -30,6 +30,10 @@ pub struct AppEntry {
     pub aumid: String,
     /// What the user calls it.
     pub display_name: String,
+    /// The executable it runs, when Windows can tell: a shortcut's target, or a known-folder
+    /// app ID resolved to a real path. `None` for packaged apps, which are matched to their
+    /// windows by AppUserModelID instead.
+    pub target_path: Option<String>,
 }
 
 /// COM apartment guard. COM is per-thread, so whichever thread enumerates apps must hold
@@ -92,20 +96,77 @@ pub fn list() -> Result<Vec<AppEntry>> {
 
 fn describe(item: &IShellItem) -> Option<AppEntry> {
     let display_name = display_name_raw(item, SIGDN_NORMALDISPLAY)?;
-    // Comes back as `shell:AppsFolder\<aumid>`; we want the id itself.
-    let parsing = display_name_raw(item, SIGDN_DESKTOPABSOLUTEPARSING)?;
-    let aumid = parsing
-        .rsplit_once('\\')
-        .map(|(_, id)| id.to_string())
-        .unwrap_or(parsing);
 
-    if aumid.is_empty() || display_name.is_empty() {
+    // The app ID is the item's name relative to the AppsFolder. It may itself contain
+    // backslashes (`{FOLDERID}\relative\path.exe`), so it must never be cut at the last one:
+    // that bug turned `{1AC14E77-...}\LiveCaptions.exe` into `LiveCaptions.exe` on the first
+    // real Windows run. Ask Windows for the relative name; fall back to parsing the absolute one.
+    let aumid = display_name_raw(item, SIGDN_PARENTRELATIVEPARSING)
+        .filter(|id| !id.is_empty())
+        .or_else(|| {
+            display_name_raw(item, SIGDN_DESKTOPABSOLUTEPARSING)
+                .and_then(|abs| lumen_core::app_id::from_absolute_parsing_name(&abs))
+        })?;
+
+    if display_name.is_empty() {
         return None;
     }
+    let target_path = shortcut_target(item).or_else(|| known_folder_target(&aumid));
     Some(AppEntry {
         aumid,
         display_name,
+        target_path,
     })
+}
+
+/// Where a Start-menu shortcut points (`System.Link.TargetParsingPath`).
+fn shortcut_target(item: &IShellItem) -> Option<String> {
+    use windows::core::Interface;
+    use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
+    use windows::Win32::UI::Shell::IShellItem2;
+
+    let item2: IShellItem2 = item.cast().ok()?;
+    // SAFETY: the shell allocates the string; it is freed with CoTaskMemFree.
+    unsafe {
+        let text = item2.GetString(&PKEY_Link_TargetParsingPath).ok()?;
+        let result = text.to_string().ok();
+        CoTaskMemFree(Some(text.0 as *const core::ffi::c_void));
+        result.filter(|s| !s.is_empty())
+    }
+}
+
+/// A program the user dropped on the dock: the `.exe` it points to.
+///
+/// A `.lnk` is resolved to its destination, an `.exe` is itself; anything else (documents,
+/// folders, shortcuts to either) is not an app and gives `None`. The caller must be in a COM
+/// apartment.
+pub fn program_from_dropped_file(path: &str) -> Option<String> {
+    let lower = path.to_ascii_lowercase();
+    let target = if lower.ends_with(".lnk") {
+        let item: IShellItem =
+            unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()? };
+        shortcut_target(&item)?
+    } else {
+        path.to_string()
+    };
+    (target.to_ascii_lowercase().ends_with(".exe") && std::path::Path::new(&target).is_file())
+        .then_some(target)
+}
+
+/// Resolve a path-shaped app ID (`{FOLDERID}\\relative\\path.exe`) to a real path.
+fn known_folder_target(app_id: &str) -> Option<String> {
+    use windows::core::GUID;
+    use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+
+    let (guid, relative) = lumen_core::app_id::split_known_folder(app_id)?;
+    let folder = GUID::try_from(guid).ok()?;
+    // SAFETY: the shell allocates the path; it is freed with CoTaskMemFree.
+    unsafe {
+        let base = SHGetKnownFolderPath(&folder, KF_FLAG_DEFAULT, None).ok()?;
+        let result = base.to_string().ok();
+        CoTaskMemFree(Some(base.0 as *const core::ffi::c_void));
+        Some(format!("{}\\{}", result?, relative))
+    }
 }
 
 fn display_name_raw(item: &IShellItem, kind: windows::Win32::UI::Shell::SIGDN) -> Option<String> {
@@ -119,15 +180,51 @@ fn display_name_raw(item: &IShellItem, kind: windows::Win32::UI::Shell::SIGDN) -
     }
 }
 
-/// Launch an app by its AppUserModelID. Works for Win32 and packaged apps alike.
+/// Launch an app without waiting for it. `ShellExecuteW` on an AppsFolder item returns only
+/// once the app has started, which took 5–10 s for File Explorer and Settings in the test VM;
+/// on the dock's thread that froze magnification, clicks and window tracking meanwhile. The
+/// launch runs on a short-lived thread with its own COM apartment instead; failures are
+/// logged there.
+pub fn launch_detached(aumid: &str) {
+    shell_open_detached(format!("{APPS_FOLDER}\\{aumid}"));
+}
+
+/// Open any shell target (`shell:` folder, file, AppsFolder item) on a short-lived thread.
+pub fn shell_open_detached(target: String) {
+    let spawned = std::thread::Builder::new()
+        .name("lumen-launch".into())
+        .spawn(move || {
+            let _com = match ComApartment::enter() {
+                Ok(com) => com,
+                Err(err) => {
+                    tracing::warn!(%target, error = %err, "open failed");
+                    return;
+                }
+            };
+            if let Err(err) = shell_open(&target) {
+                tracing::warn!(%target, error = %err, "open failed");
+            }
+        });
+    if let Err(err) = spawned {
+        tracing::warn!(error = %err, "could not start a launch thread");
+    }
+}
+
+/// Launch an app by its AppUserModelID and wait until Windows has started it. Works for
+/// Win32 and packaged apps alike. The caller must be in a COM apartment.
 pub fn launch(aumid: &str) -> Result<()> {
-    let target = HSTRING::from(format!("{APPS_FOLDER}\\{aumid}"));
+    shell_open(&format!("{APPS_FOLDER}\\{aumid}"))
+}
+
+/// `ShellExecuteW` a shell target and wait for it. The caller must be in a COM apartment.
+fn shell_open(target: &str) -> Result<()> {
+    let wide = HSTRING::from(target);
     // SAFETY: both strings outlive the call; a failure is reported via the return value.
     let result = unsafe {
         ShellExecuteW(
             None,
             PCWSTR::null(),
-            PCWSTR(target.as_ptr()),
+            PCWSTR(wide.as_ptr()),
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
@@ -135,7 +232,7 @@ pub fn launch(aumid: &str) -> Result<()> {
     };
     // ShellExecuteW returns a fake HINSTANCE; <= 32 means failure.
     if result.0 as isize <= 32 {
-        anyhow::bail!("ShellExecuteW refused to launch {aumid}");
+        anyhow::bail!("ShellExecuteW refused to open {target}");
     }
     Ok(())
 }

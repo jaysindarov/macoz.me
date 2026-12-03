@@ -16,13 +16,16 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetMessageW, LoadIconW, PostQuitMessage, RegisterClassW,
-    SetForegroundWindow, TrackPopupMenu, TranslateMessage, CW_USEDEFAULT, IDI_APPLICATION,
-    MF_SEPARATOR, MF_STRING, MSG, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_DESTROY, WM_HOTKEY,
-    WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+    SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, CW_USEDEFAULT,
+    IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
+    WM_DESTROY, WM_HOTKEY, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
 use crate::hotkey::HOTKEY_PANIC;
 use crate::wide::{copy_into, to_wide};
+
+/// Posted to the shell's host window by another Lumen process (`request_quit`).
+pub const WM_QUIT_LUMEN: u32 = WM_APP + 3;
 
 /// Private window message the tray icon posts back to us.
 const WM_TRAY: u32 = WM_APP + 1;
@@ -44,9 +47,11 @@ pub enum HostEvent {
     /// A shell hook notification: a window was created, destroyed or activated.
     /// Decode with `window_list::ShellEvent::decode`.
     ShellHook { code: u32, handle: isize },
-    /// Explorer restarted. Every tray icon and taskbar tweak we made is gone, and the
-    /// shell hook registration is gone with them — re-apply everything.
+    /// Explorer restarted. Every tray icon and taskbar tweak we made is gone; re-apply them.
+    /// (The shell-hook registration survives, but events may have been missed meanwhile.)
     TaskbarCreated,
+    /// A timer set with `HostWindow::set_timer` fired.
+    Timer(usize),
 }
 
 thread_local! {
@@ -117,10 +122,26 @@ impl HostWindow {
         Ok(Self { hwnd })
     }
 
+    /// Fire `HostEvent::Timer(id)` every `interval_ms` until the window is destroyed.
+    pub fn set_timer(&self, id: usize, interval_ms: u32) {
+        // SAFETY: our own window; re-setting an existing id just changes its interval.
+        unsafe {
+            SetTimer(self.hwnd, id, interval_ms, None);
+        }
+    }
+
     /// Deliberately **not** `pub`: a raw `HWND` never leaves this crate
     /// (`knowledge.md` §4).
     pub(crate) fn hwnd(&self) -> HWND {
         self.hwnd
+    }
+}
+
+impl crate::handle::Sealed for HostWindow {}
+
+impl crate::handle::OwnedWindow for HostWindow {
+    fn raw_hwnd(&self) -> crate::handle::RawHwnd {
+        crate::handle::RawHwnd(self.hwnd)
     }
 }
 
@@ -217,6 +238,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             0
         }
+        WM_TIMER => {
+            push(HostEvent::Timer(wparam));
+            0
+        }
+        WM_QUIT_LUMEN => {
+            push(HostEvent::Quit);
+            0
+        }
         WM_HOTKEY => {
             if wparam as i32 == HOTKEY_PANIC {
                 push(HostEvent::RestoreAndQuit);
@@ -266,5 +295,17 @@ unsafe fn show_menu(hwnd: HWND) {
         MENU_RESTORE_AND_QUIT => push(HostEvent::RestoreAndQuit),
         MENU_ABOUT => push(HostEvent::About),
         _ => {}
+    }
+}
+
+/// Ask the running shell to quit (and restore Windows' own shell state), as its tray menu's
+/// "Quit" does. False if no shell is running.
+pub fn request_quit() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
+    let class = to_wide(lumen_core::ipc::SHELL_WINDOW_CLASS);
+    // SAFETY: `class` is NUL-terminated and outlives the call; a null result is handled.
+    unsafe {
+        let host = FindWindowW(class.as_ptr(), null());
+        !host.is_null() && PostMessageW(host, WM_QUIT_LUMEN, 0, 0) != 0
     }
 }

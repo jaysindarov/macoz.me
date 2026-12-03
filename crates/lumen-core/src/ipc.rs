@@ -9,6 +9,28 @@ use serde::{Deserialize, Serialize};
 /// Bumped on any incompatible change to the messages below.
 pub const SCHEMA: u32 = 1;
 
+/// Window class of the dock's surface. The shell finds it by this name to ask it to close.
+pub const DOCK_WINDOW_CLASS: &str = "LumenDock";
+
+/// Window class of the shell's host window: the menu bar asks it to quit Lumen.
+pub const SHELL_WINDOW_CLASS: &str = "LumenShellHost";
+
+/// Window class of the panels process (Control Center, Notification Center).
+pub const PANELS_WINDOW_CLASS: &str = "LumenPanels";
+
+/// Window class of the search / apps-view process.
+pub const SPOTLIGHT_WINDOW_CLASS: &str = "LumenSpotlight";
+
+/// Messages the menu bar and dock send the Spotlight process (`WM_APP + code`).
+pub const SPOTLIGHT_OPEN_SEARCH: u32 = 12;
+pub const SPOTLIGHT_OPEN_APPS: u32 = 13;
+
+/// Window class of the window-manager process (snapping, switcher, Mission Control).
+pub const WINDOWS_WINDOW_CLASS: &str = "LumenWindows";
+
+/// Window class of the menu bar's surface, found the same way.
+pub const MENUBAR_WINDOW_CLASS: &str = "LumenMenuBar";
+
 /// Named-pipe address. One pipe per user session.
 pub const PIPE_NAME: &str = r"\\.\pipe\lumen-shell";
 

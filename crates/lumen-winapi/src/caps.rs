@@ -7,7 +7,11 @@
 //! Version detection uses `RtlGetVersion` from ntdll, **not** `GetVersionEx` or
 //! `VerifyVersionInfo`, which lie to unmanifested processes and report 6.2 forever.
 
+use lumen_core::managed::ManagementSignals;
 use tracing::{info, warn};
+use windows_sys::Win32::NetworkManagement::NetManagement::{
+    NetApiBufferFree, NetGetJoinInformation, NetSetupDomainName,
+};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
 use crate::registry::{self, Root};
@@ -193,10 +197,45 @@ fn webview2_present() -> bool {
     })
 }
 
-/// Heuristic: are we on a machine where Group Policy or MDM may refuse us?
-/// Deliberately conservative — a false positive only changes a log line and an error
-/// message, never behaviour.
+/// Is this machine domain-joined or MDM-enrolled, so that policy may refuse us?
+///
+/// The decision lives in `lumen_core::managed` (tested with values from a real install);
+/// this only gathers the two signals. The earlier subkey-counting heuristic reported every
+/// clean Windows 11 install as managed.
 fn managed_device() -> bool {
-    registry::subkey_count(Root::LocalMachine, r"SOFTWARE\Policies\Microsoft\Windows") > 0
-        || registry::subkey_count(Root::LocalMachine, r"SOFTWARE\Microsoft\Enrollments") > 0
+    let signals = ManagementSignals {
+        domain_joined: domain_joined(),
+        azure_ad_joined: !registry::subkey_names(
+            Root::LocalMachine,
+            r"SYSTEM\CurrentControlSet\Control\CloudDomainJoin\JoinInfo",
+        )
+        .is_empty(),
+        enrollment_provider_ids: registry::subkey_names(Root::LocalMachine, ENROLLMENTS_KEY)
+            .iter()
+            .map(|guid| {
+                registry::read_string(
+                    Root::LocalMachine,
+                    &format!(r"{ENROLLMENTS_KEY}\{guid}"),
+                    "ProviderID",
+                )
+                .unwrap_or_default()
+            })
+            .collect(),
+    };
+    signals.is_managed()
+}
+
+const ENROLLMENTS_KEY: &str = r"SOFTWARE\Microsoft\Enrollments";
+
+/// Active Directory domain membership, from the API rather than the registry.
+fn domain_joined() -> bool {
+    let mut name: *mut u16 = std::ptr::null_mut();
+    let mut status = 0;
+    // SAFETY: both out-pointers point at locals; the name buffer is freed below.
+    let rc = unsafe { NetGetJoinInformation(std::ptr::null(), &mut name, &mut status) };
+    if !name.is_null() {
+        // SAFETY: allocated by NetGetJoinInformation, freed exactly once.
+        unsafe { NetApiBufferFree(name as *const std::ffi::c_void) };
+    }
+    rc == 0 && status == NetSetupDomainName
 }
