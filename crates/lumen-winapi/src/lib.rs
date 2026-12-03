@@ -26,6 +26,7 @@ pub mod pointer;
 pub mod power;
 pub mod recycle_bin;
 pub mod registry;
+pub mod search_index;
 pub mod status;
 pub mod taskbar;
 pub mod taskbar_watch;

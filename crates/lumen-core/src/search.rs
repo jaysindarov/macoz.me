@@ -647,6 +647,24 @@ fn parent_of(path: &str) -> &str {
     path.rsplit_once(['\\', '/']).map_or("", |(p, _)| p)
 }
 
+/// Build output, caches and dependency trees match almost every name and bury what the user means.
+fn noise_penalty(path: &str) -> i32 {
+    const NOISY: [&str; 6] = [
+        "\\target\\",
+        "\\node_modules\\",
+        "\\.git\\",
+        "\\appdata\\",
+        "\\$recycle.bin\\",
+        "\\windows\\winsxs\\",
+    ];
+    let lower = path.to_lowercase();
+    if NOISY.iter().any(|n| lower.contains(n)) {
+        250
+    } else {
+        0
+    }
+}
+
 /// Add file hits to `results`, keeping the web fallback last and the list within `MAX_RESULTS`.
 pub fn merge_files(
     mut results: Vec<SearchResult>,
@@ -664,7 +682,7 @@ pub fn merge_files(
         let s = fuzzy(query, name).unwrap_or(0);
         let id = format!("file:{}", f.path);
         results.push(SearchResult {
-            score: W_FILE + s + frecency.score(&id, now),
+            score: W_FILE + s - noise_penalty(&f.path) + frecency.score(&id, now),
             id,
             title: name.to_string(),
             subtitle: parent_of(&f.path).to_string(),
@@ -700,7 +718,7 @@ pub fn files_sql(query: &str, limit: usize) -> Option<String> {
         .join(" AND ");
     Some(format!(
         "SELECT TOP {limit} System.ItemPathDisplay, System.ItemType FROM SystemIndex \
-         WHERE {cond} AND System.FileAttributes <> 'hidden' ORDER BY System.DateModified DESC"
+         WHERE {cond} ORDER BY System.DateModified DESC"
     ))
 }
 
@@ -888,6 +906,22 @@ mod tests {
         assert!(!search("zzzz", &s, &Frecency::default(), 0)
             .iter()
             .any(|r| r.kind == Kind::Web));
+    }
+
+    #[test]
+    fn build_output_sinks_below_real_files() {
+        let files = [
+            FileHit {
+                path: "C:\\code\\app\\target\\debug\\notes".into(),
+                is_folder: true,
+            },
+            FileHit {
+                path: "C:\\Users\\me\\Documents\\notes.txt".into(),
+                is_folder: false,
+            },
+        ];
+        let merged = merge_files(Vec::new(), "notes", &files, &Frecency::default(), 0);
+        assert_eq!(merged[0].title, "notes.txt");
     }
 
     #[test]

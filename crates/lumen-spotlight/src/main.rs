@@ -19,13 +19,15 @@ use anyhow::Result;
 use lumen_core::config::Config;
 use lumen_core::ipc::{SPOTLIGHT_OPEN_SEARCH, SPOTLIGHT_WINDOW_CLASS};
 use lumen_core::search::{
-    search, Action, AppItem, ClipItem, Frecency, Kind, SearchResult, Sources,
+    files_sql, merge_files, search, Action, AppItem, ClipItem, FileHit, Frecency, Kind,
+    SearchResult, Sources,
 };
 use lumen_core::text::Fonts;
 use lumen_core::{keys, logging};
 use lumen_winapi::apps::{self, ComApartment};
 use lumen_winapi::layered::{self, Button, LayeredWindow, SurfaceEvent};
 use lumen_winapi::monitor::{self, Monitor};
+use lumen_winapi::search_index::{service_running, IndexQuery};
 use lumen_winapi::{clipboard, dpi, tray};
 use tiny_skia::Pixmap;
 use tracing::{debug, info, warn};
@@ -33,6 +35,12 @@ use tracing::{debug, info, warn};
 const HOTKEY_ID: i32 = 0x5350; // 'SP'
 /// Posted by the app-loading thread so the loop wakes and picks up the result.
 const APPS_READY: u32 = 14;
+/// Posted by the file-search thread when hits are ready.
+const FILES_READY: u32 = 15;
+/// How many file rows to ask Windows Search for.
+const FILE_LIMIT: usize = 24;
+/// Wait this long after the last keystroke before asking Windows Search.
+const FILE_DEBOUNCE: Duration = Duration::from_millis(90);
 /// Checks that the window really got the keyboard shortly after opening.
 const FOCUS_TIMER: usize = 2;
 /// Window messages and keys.
@@ -50,6 +58,11 @@ const CLIPBOARD_MAX_CHARS: usize = 20_000;
 
 enum Msg {
     Apps(Vec<AppItem>),
+    Files {
+        query: String,
+        hits: Vec<FileHit>,
+        index_ok: bool,
+    },
 }
 
 struct Spotlight {
@@ -72,6 +85,12 @@ struct Spotlight {
     apps_loaded: Option<Instant>,
     loading_apps: bool,
     tx: Sender<Msg>,
+    files_tx: Sender<String>,
+    files: Vec<FileHit>,
+    files_query: String,
+    index_ok: bool,
+    /// The user moved the highlight; late results then must not take it away.
+    moved: bool,
 }
 
 fn now_unix() -> i64 {
@@ -89,6 +108,8 @@ fn frecency_file() -> Option<std::path::PathBuf> {
 impl Spotlight {
     fn new(window: LayeredWindow, config: Config) -> Result<Self> {
         let (tx, rx) = channel();
+        let (files_tx, files_rx) = channel();
+        spawn_file_search(files_rx, tx.clone());
         let monitor = monitor::choose(false)?;
         let frecency = if config.spotlight.learn_from_usage {
             frecency_file()
@@ -122,6 +143,11 @@ impl Spotlight {
             apps_loaded: None,
             loading_apps: false,
             tx,
+            files_tx,
+            files: Vec::new(),
+            files_query: String::new(),
+            index_ok: true,
+            moved: false,
         })
     }
 
@@ -166,7 +192,20 @@ impl Spotlight {
                     self.apps_loaded = Some(Instant::now());
                     self.loading_apps = false;
                     if self.open {
-                        self.update_results();
+                        self.refresh(true);
+                        self.render();
+                    }
+                }
+                Msg::Files {
+                    query,
+                    hits,
+                    index_ok,
+                } => {
+                    self.index_ok = index_ok;
+                    if self.open && query == self.query {
+                        self.files = hits;
+                        self.files_query = query;
+                        self.refresh(true);
                         self.render();
                     }
                 }
@@ -188,6 +227,8 @@ impl Spotlight {
         self.scale = self.monitor.scale();
         self.query.clear();
         self.results.clear();
+        self.files.clear();
+        self.files_query.clear();
         self.selected = 0;
         self.open = true;
         self.opened_at = Instant::now();
@@ -219,9 +260,45 @@ impl Spotlight {
         self.results.clear();
     }
 
+    /// The query changed: search what is in memory now, and ask Windows Search for files.
     fn update_results(&mut self) {
-        self.results = search(&self.query, &self.sources, &self.frecency, now_unix());
-        self.selected = 0;
+        if files_sql(&self.query, FILE_LIMIT).is_some() {
+            let _ = self.files_tx.send(self.query.clone());
+        } else {
+            self.files.clear();
+        }
+        self.moved = false;
+        self.refresh(false);
+    }
+
+    /// Rebuild the list from the in-memory sources plus the latest file hits. `keep` keeps the
+    /// highlighted row on the same result (late file hits must not steal the selection).
+    fn refresh(&mut self, keep: bool) {
+        let previous = (keep && self.moved)
+            .then(|| self.results.get(self.selected).map(|r| r.id.clone()))
+            .flatten();
+        let now = now_unix();
+        let mut results = search(&self.query, &self.sources, &self.frecency, now);
+        if self.files_query == self.query && !self.files.is_empty() {
+            results = merge_files(results, &self.query, &self.files, &self.frecency, now);
+        } else if !self.index_ok && files_sql(&self.query, 1).is_some() {
+            results.insert(
+                results.len().saturating_sub(1),
+                SearchResult {
+                    id: "notice:indexing".into(),
+                    title: "File search is off".into(),
+                    subtitle: "Windows Search is not running. Enter opens Indexing Options.".into(),
+                    kind: Kind::Setting,
+                    action: Action::Run("control.exe srchadmin.dll".into()),
+                    score: 0,
+                },
+            );
+            results.truncate(lumen_core::search::MAX_RESULTS);
+        }
+        self.selected = previous
+            .and_then(|id| results.iter().position(|r| r.id == id))
+            .unwrap_or(0);
+        self.results = results;
         self.load_icons();
     }
 
@@ -374,6 +451,7 @@ impl Spotlight {
             return;
         }
         self.selected = (self.selected as i32 + delta).rem_euclid(n) as usize;
+        self.moved = true;
         self.render();
     }
 
@@ -481,6 +559,70 @@ fn to_pixmap(icon: &lumen_core::CachedIcon) -> Option<Pixmap> {
         dst[3] = src[3];
     }
     Some(pm)
+}
+
+/// The thread that talks to Windows Search. It keeps one session open, waits out typing bursts,
+/// and only ever answers for the newest query.
+fn spawn_file_search(rx: Receiver<String>, tx: Sender<Msg>) {
+    let spawned = std::thread::Builder::new()
+        .name("lumen-files".into())
+        .spawn(move || {
+            let Ok(_com) = ComApartment::enter() else {
+                return;
+            };
+            let mut index: Option<IndexQuery> = None;
+            let mut last_try: Option<Instant> = None;
+            while let Ok(mut query) = rx.recv() {
+                // Typing bursts: keep only the newest.
+                while let Ok(newer) = rx.recv_timeout(FILE_DEBOUNCE) {
+                    query = newer;
+                }
+                if index.is_none()
+                    && last_try.map_or(true, |t| t.elapsed() > Duration::from_secs(5))
+                {
+                    last_try = Some(Instant::now());
+                    match IndexQuery::open() {
+                        Ok(i) => index = Some(i),
+                        Err(err) => warn!(error = %err, "Windows Search is not available"),
+                    }
+                }
+                let started = Instant::now();
+                let (hits, ok) = match (&index, files_sql(&query, FILE_LIMIT)) {
+                    (Some(i), Some(sql)) => match i.run(&sql, FILE_LIMIT) {
+                        Ok(rows) => (
+                            rows.into_iter()
+                                .map(|(path, kind)| FileHit {
+                                    is_folder: kind.eq_ignore_ascii_case("directory"),
+                                    path,
+                                })
+                                .collect(),
+                            true,
+                        ),
+                        Err(err) => {
+                            warn!(error = %err, "file search failed");
+                            index = None;
+                            (Vec::new(), false)
+                        }
+                    },
+                    (None, _) => (Vec::new(), service_running()),
+                    (_, None) => (Vec::new(), true),
+                };
+                info!(
+                    ms = started.elapsed().as_millis() as u64,
+                    hits = hits.len(),
+                    "file search"
+                );
+                let _ = tx.send(Msg::Files {
+                    query,
+                    hits,
+                    index_ok: ok,
+                });
+                layered::post_to_surface(SPOTLIGHT_WINDOW_CLASS, FILES_READY);
+            }
+        });
+    if let Err(err) = spawned {
+        warn!(error = %err, "could not start the file search thread");
+    }
 }
 
 fn reveal_in_explorer(path: &str) {
