@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod auto;
 mod chrome;
 mod gfx;
 mod ghost;
@@ -60,6 +61,7 @@ struct Manager {
     recog: Recognizer,
     dwell: Dwell,
     started: std::time::Instant,
+    automations: auto::Runner,
 }
 
 const SWITCH_BACK_ID: i32 = 41;
@@ -358,6 +360,11 @@ impl Manager {
 
     fn shell_event(&mut self, code: u32, handle: isize) {
         let id = WindowId(handle);
+        if code == SHELL_CREATED {
+            if let Some(program) = wm::program_name(id) {
+                self.automation_opened(&program);
+            }
+        }
         if SHELL_ACTIVATED.contains(&code) {
             self.state.recent.touch(id);
             if self.cfg.recolor_titlebars {
@@ -391,6 +398,97 @@ impl Manager {
             .and_then(monitor_of)
             .map_or(1.0, |m| m.scale());
         self.lights.show_on(fg, scale);
+    }
+
+    // ---- automations ------------------------------------------------------------------------
+
+    fn automations_start(&mut self) {
+        self.automations.reload(&self.host);
+        // Once a minute: re-read the file if it changed, and run what is due.
+        self.host.set_timer(auto::CHECK_TIMER, 60_000);
+    }
+
+    fn automation_check(&mut self) {
+        self.automations.reload(&self.host);
+        let due = self.automations.due_now();
+        for rule in due {
+            self.automations.start(rule);
+        }
+        self.automation_arm();
+    }
+
+    fn run_automation_hotkey(&mut self, id: i32) {
+        if let Some(rule) = self.automations.by_hotkey(id) {
+            self.automations.start(rule);
+            self.automation_arm();
+        }
+    }
+
+    fn automation_opened(&mut self, program: &str) {
+        for rule in self.automations.opened(program) {
+            self.automations.start(rule);
+        }
+        self.automation_arm();
+    }
+
+    /// Run steps (and keep a short timer going while there are waits to honour).
+    fn automation_arm(&mut self) {
+        if self.automations.busy() {
+            self.host.set_timer(auto::STEP_TIMER, 100);
+            self.automation_step();
+        }
+    }
+
+    fn automation_step(&mut self) {
+        while let Some(action) = self.automations.next_action() {
+            use lumen_core::automation::{Action, Show};
+            use lumen_core::ipc::{
+                SPOTLIGHT_OPEN_APPS, SPOTLIGHT_OPEN_SEARCH, SPOTLIGHT_WINDOW_CLASS,
+            };
+            info!(?action, "automation step");
+            match action {
+                Action::Open(target) => lumen_winapi::apps::shell_open_detached(target),
+                Action::Snap(layout) => self.snap_front(layout),
+                Action::Appearance { dark } => {
+                    if let Ok(mut c) = Config::load_or_create() {
+                        c.general.appearance = if dark {
+                            lumen_core::config::Appearance::Dark
+                        } else {
+                            lumen_core::config::Appearance::Light
+                        };
+                        if c.save().is_ok() {
+                            // Apply to Windows now (it only does anything if "Apply to Windows" is on).
+                            lumen_core::paths::spawn_sibling("lumen-settings.exe", &["--sync"]);
+                        }
+                    }
+                }
+                Action::Show(Show::MissionControl) => self.open_mission(false),
+                Action::Show(Show::Expose) => self.open_mission(true),
+                Action::Show(Show::Launchpad) => {
+                    layered::post_to_surface(SPOTLIGHT_WINDOW_CLASS, SPOTLIGHT_OPEN_APPS);
+                }
+                Action::Show(Show::Search) => {
+                    layered::post_to_surface(SPOTLIGHT_WINDOW_CLASS, SPOTLIGHT_OPEN_SEARCH);
+                }
+                Action::Wait(ms) => self.automations.wait(ms),
+            }
+        }
+        if !self.automations.busy() {
+            self.host.kill_timer(auto::STEP_TIMER);
+        }
+    }
+
+    /// Snap the window in front into `layout` (the same as the Layout hotkeys).
+    fn snap_front(&mut self, layout: Layout) {
+        let Some(window) = wm::foreground_snappable() else {
+            return;
+        };
+        let Some(now) = wm::visible_rect(window) else {
+            return;
+        };
+        let Some(mon) = monitor_of(now) else { return };
+        let original = self.placed.get(&window).map_or(now, |p| p.original);
+        self.apply(window, layout, mon, original);
     }
 
     // ---- drag to edge --------------------------------------------------------------------
@@ -545,6 +643,7 @@ fn main() -> Result<()> {
         recog: Recognizer::default(),
         dwell: Dwell::default(),
         started: std::time::Instant::now(),
+        automations: auto::Runner::default(),
     };
     mgr.bars
         .set_backdrop(mgr.cfg.backdrop, &lumen_winapi::Caps::detect());
@@ -575,6 +674,7 @@ fn main() -> Result<()> {
     if corners.iter().any(|c| *c != CornerAction::None) {
         mgr.host.set_timer(CORNER_TIMER, 120);
     }
+    mgr.automations_start();
     mgr.refresh_lights();
     info!(
         hotkeys = mgr.bindings.len(),
@@ -595,7 +695,14 @@ fn main() -> Result<()> {
                     mgr.lights.hide();
                     info!("window buttons turned off for this session");
                 }
+                SurfaceEvent::Hotkey(id)
+                    if (auto::HOTKEY_BASE..auto::HOTKEY_BASE + 100).contains(&id) =>
+                {
+                    mgr.run_automation_hotkey(id)
+                }
                 SurfaceEvent::Hotkey(id) => mgr.on_hotkey(id),
+                SurfaceEvent::Timer(auto::CHECK_TIMER) => mgr.automation_check(),
+                SurfaceEvent::Timer(auto::STEP_TIMER) => mgr.automation_step(),
                 SurfaceEvent::AppMessage(wm::ALT_TAB) => {
                     mgr.switcher_mods = lumen_core::keys::MOD_ALT;
                     mgr.open_switcher(false);

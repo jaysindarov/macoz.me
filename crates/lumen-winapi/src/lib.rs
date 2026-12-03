@@ -29,6 +29,7 @@ pub mod monitor;
 pub mod notifications;
 pub mod package;
 pub mod pdf;
+pub mod pipe;
 pub mod pointer;
 pub mod power;
 pub mod recycle_bin;

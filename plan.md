@@ -416,11 +416,15 @@ without reading anything, and the machine is fine afterwards.
 ## Phase 8 — Later / optional (post-1.0)
 
 - [ ] Finder-equivalent file manager (column view, tags, Quick Look) — a project of its own
-- [ ] Third-party widget + status-item SDK, published, with a gallery
+- [~] Third-party widget + status-item SDK, published, with a gallery  (status-item SDK built and run; widget host not built; no gallery)
 - [ ] Calendar/mail account integrations for the widgets (Graph, Google)
-- [ ] Stage-Manager-style layouts, Shortcuts-equivalent automation
-- [ ] "Lumen Menu SDK" so apps can publish a real menu to our menu bar
+- [~] Stage-Manager-style layouts, Shortcuts-equivalent automation  (automations built and run; Stage Manager layouts not built)
+- [x] "Lumen Menu SDK" so apps can publish a real menu to our menu bar  (protocol, bar side and client built; the live app-menu path is unit-tested only)
 - [ ] Continuity-style phone pairing
+
+Phase 8 status (2026-12-03): the bar SDK (`docs/sdk.md`) and automations (`docs/automations.md`) are built and were run in the
+VM. Not built, with reasons in `knowledge.md` #44: file manager, calendar/mail integrations, phone pairing,
+Stage Manager layouts, widget host.
 
 ---
 

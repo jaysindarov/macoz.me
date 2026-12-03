@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod app_id;
+pub mod automation;
 pub mod bundle;
 pub mod calc;
 pub mod config;
@@ -29,6 +30,7 @@ pub mod pins;
 pub mod pixels;
 pub mod preview;
 pub mod restore;
+pub mod sdk;
 pub mod search;
 pub mod settings_model;
 pub mod settings_ui;

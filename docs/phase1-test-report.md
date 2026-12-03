@@ -749,3 +749,39 @@ title: "<hidden>"`, with `crates\lumen-settings\src\main.rs:423` as the location
 3. A user called "lumen" turned Lumen's own crate names into `<private>`; the name "lumen" is no longer treated
    as private.
 4. `guest-zoo.ps1` counted a log line that says "panic hotkey registered" as a panic; the match is now case-sensitive.
+
+
+# Phase 8 — bar SDK and automations (2026-12-03)
+
+Same VM (Windows 11 Pro 24H2 arm64). Host tests: 323 in `lumen-core` (the SDK hub and frame codec, base64, the
+automation parser and scheduler) and 3 in `lumen-sdk` (client against a fake stream).
+
+| Check | Result | Evidence |
+|---|---|---|
+| Demo plugin connects to the bar's pipe | `Welcome { approved: false }` | `demo.log` |
+| Approval question names the program's real file path | shown, nothing drawn until answered | [01](phase8/01-approval-prompt.png) |
+| After **Yes**: the plugin's item (a blue dot) appears in the bar and the plugin hears `Approved` | works | [02](phase8/02-plugin-item-in-bar.png) |
+| Click the item: its menu opens as a native menu under the bar | works | [03](phase8/03-plugin-menu.png) |
+| Choose *Say hello*: the plugin receives `MenuCommand("hello")`; choose *Quit the demo*: it receives `quit`, exits, and its item leaves the bar | works | `demo.log`, screen |
+| Automation hotkey rule (`ctrl+alt+9`: open Notepad, wait, snap left) | ran; Notepad opened and was snapped | [04](phase8/04-automation-hotkey-and-opened.png) |
+| `when_opened = "notepad.exe"` rule | ran when Notepad's window appeared | `windows.log` |
+| Timed rule (`at`, a minute or two ahead) | ran once at its time (`Show(Search)`) | `windows.log` |
+| File re-read when it changes | rules reloaded each minute (`automations loaded rules=3`) | `windows.log` |
+
+In the hotkey test both rules snapped the same window, left then right: a rule that starts while another is
+running queues behind it (documented), and the later snap wins.
+
+**Not built:** the file manager, calendar and mail integrations, phone pairing, Stage Manager layouts, the widget host,
+a widget/plugin gallery, `label` drawing on plugin items, non-Rust bindings.
+
+**Not verified:** the app-menu path with a real window (the bar finds an app menu by the connecting process's id; the
+demo has no window, so only the hub's lookup is unit-tested); two plugins at once; a plugin that stops reading; a plugin
+from a different user or over the network (the pipe's access list says no; not attempted); `appearance` steps and
+`open` steps with web addresses; day-of-week limits; a PC sleeping through a timed rule.
+
+**Findings**
+1. PowerShell's `Set-Content -Encoding UTF8` writes a byte-order mark; the first automations parser rejected it. The parser
+   now ignores a leading BOM (a test pins it). Notepad does the same, so real users would have hit it.
+2. `cargo build --workspace --examples` builds *only* the examples, not the programs, so the VM kept running stale
+   binaries until `--bins` was added; the test scripts now pass both.
+3. A synchronous pipe handle serialises reads and writes, so the pipe uses overlapped I/O and one wait for either.

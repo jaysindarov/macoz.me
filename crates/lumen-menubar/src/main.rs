@@ -14,6 +14,7 @@
 // A GUI program: no console window.
 #![windows_subsystem = "windows"]
 
+mod plugins;
 mod render;
 
 use anyhow::{Context, Result};
@@ -97,6 +98,10 @@ struct Bar {
     hide_at: Option<std::time::Instant>,
     config_mtime: Option<std::time::SystemTime>,
     tray_icons: Vec<lumen_core::tray_items::TrayIcon>,
+    /// Apps that connected through the SDK pipe (`lumen_core::sdk`), if plugins are on.
+    plugins: Option<plugins::Host>,
+    /// The plugin items behind the `plugin:` keys in `tray_icons`.
+    plugin_by_key: HashMap<String, lumen_core::sdk::Item>,
     tray_pixmaps: HashMap<String, tiny_skia::Pixmap>,
     calendar_metrics: CalendarMetrics,
     first_weekday: u8,
@@ -160,6 +165,8 @@ impl Bar {
             hide_at: None,
             config_mtime: None,
             tray_icons: Vec::new(),
+            plugins: None,
+            plugin_by_key: HashMap::new(),
             tray_pixmaps: HashMap::new(),
             calendar_metrics: CalendarMetrics::default(),
             first_weekday: clock_power::first_weekday(),
@@ -254,13 +261,37 @@ impl Bar {
     /// Re-read which other apps have notification-area icons. The icons are decoded once per
     /// registry key. Returns true if the set changed.
     fn refresh_tray(&mut self) -> bool {
-        if !self.tray_mirror {
-            return false;
+        let mut icons = if self.tray_mirror {
+            lumen_core::tray_items::without_hidden(
+                tray_mirror::current_icons(&["lumen-shell", "lumen-dock", "lumen-menubar"]),
+                &self.hidden_tray,
+            )
+        } else {
+            Vec::new()
+        };
+        // Apps that asked to be here come after the mirrored ones. The key carries a short hash of
+        // the icon, so a plugin that changes its picture gets a fresh decode.
+        let items = self.plugins.as_ref().map(|p| p.items()).unwrap_or_default();
+        self.plugin_by_key.clear();
+        for it in items {
+            let key = format!(
+                "plugin:{}:{}",
+                it.id,
+                &lumen_core::sha256::hex(&it.icon_png)[..8]
+            );
+            let name = if it.tooltip.is_empty() {
+                it.name.clone()
+            } else {
+                it.tooltip.clone()
+            };
+            icons.push(lumen_core::tray_items::TrayIcon {
+                key: key.clone(),
+                executable: String::new(),
+                name,
+                icon_png: it.icon_png.clone(),
+            });
+            self.plugin_by_key.insert(key, it);
         }
-        let icons = lumen_core::tray_items::without_hidden(
-            tray_mirror::current_icons(&["lumen-shell", "lumen-dock", "lumen-menubar"]),
-            &self.hidden_tray,
-        );
         if icons == self.tray_icons {
             return false;
         }
@@ -278,6 +309,61 @@ impl Bar {
         true
     }
 
+    /// A click on a plugin's item: its menu if it published one, else a plain click message.
+    fn plugin_click(&mut self, key: &str, left: f32, button: ClickButton) {
+        let Some(item) = self.plugin_by_key.get(key).cloned() else {
+            return;
+        };
+        let Some(host) = self.plugins.as_ref() else {
+            return;
+        };
+        if item.menu.is_empty() {
+            host.click(
+                &item.id,
+                if button == ClickButton::Right {
+                    "right"
+                } else {
+                    "left"
+                },
+            );
+            return;
+        }
+        let entries: Vec<MenuEntry> = item
+            .menu
+            .iter()
+            .map(|e| match e {
+                lumen_core::sdk::MenuEntry::Item {
+                    text,
+                    enabled,
+                    checked,
+                    ..
+                } => MenuEntry::Item {
+                    text: text.clone(),
+                    checked: *checked,
+                    enabled: *enabled,
+                },
+                lumen_core::sdk::MenuEntry::Separator => MenuEntry::Separator,
+            })
+            .collect();
+        let x = self.monitor.rect.left + left.round() as i32;
+        let y = self.monitor.rect.top + self.bar_height as i32;
+        let Some(chosen) = menu::popup_placed(&self.window, &entries, x, y, Placement::BelowLeft)
+        else {
+            return;
+        };
+        if let Some(lumen_core::sdk::MenuEntry::Item {
+            command,
+            enabled: true,
+            ..
+        }) = item.menu.get(chosen)
+        {
+            info!(plugin = %item.id, %command, "plugin menu command");
+            if let Some(host) = self.plugins.as_ref() {
+                host.menu_command(&item.id, command);
+            }
+        }
+    }
+
     /// A click on a mirrored icon goes to the real one. The worker thread does the waiting.
     fn tray_click(&mut self, x: f32, button: ClickButton) -> bool {
         let slack = self.metrics.item_gap * self.scale / 2.0;
@@ -286,11 +372,20 @@ impl Bar {
             .tray
             .iter()
             .find(|(_, x0, x1)| x >= x0 - slack && x < x1 + slack)
-            .map(|(k, _, _)| k.clone());
-        let Some(icon) = key.and_then(|k| self.tray_icons.iter().find(|i| i.key == k).cloned())
-        else {
+            .map(|(k, x0, _)| (k.clone(), *x0));
+        let Some((icon, left)) = key.and_then(|(k, x0)| {
+            self.tray_icons
+                .iter()
+                .find(|i| i.key == k)
+                .cloned()
+                .map(|i| (i, x0))
+        }) else {
             return false;
         };
+        if icon.key.starts_with("plugin:") {
+            self.plugin_click(&icon.key.clone(), left, button);
+            return true;
+        }
         info!(name = %icon.name, ?button, "proxying a click to a tray icon");
         tray_mirror::proxy_click_detached(icon, button);
         true
@@ -541,9 +636,70 @@ impl Bar {
         let Some(front) = window_list::foreground() else {
             return;
         };
+        // The app's own menu (SDK), when it published one, comes first.
+        let theirs = self.plugins.as_ref().and_then(|p| p.app_menu_for_front());
+        if let Some((conn, entries)) = theirs {
+            let mut shown: Vec<MenuEntry> = entries
+                .iter()
+                .map(|e| match e {
+                    lumen_core::sdk::MenuEntry::Item {
+                        text,
+                        enabled,
+                        checked,
+                        ..
+                    } => MenuEntry::Item {
+                        text: text.clone(),
+                        checked: *checked,
+                        enabled: *enabled,
+                    },
+                    lumen_core::sdk::MenuEntry::Separator => MenuEntry::Separator,
+                })
+                .collect();
+            shown.push(MenuEntry::Separator);
+            for l in &lines {
+                shown.push(match l {
+                    MenuItemSpec::Command { text, enabled, .. } => MenuEntry::Item {
+                        text: text.clone(),
+                        checked: false,
+                        enabled: *enabled,
+                    },
+                    MenuItemSpec::Separator => MenuEntry::Separator,
+                });
+            }
+            let x = self.monitor.rect.left + left.round() as i32;
+            let y = self.monitor.rect.top + self.bar_height as i32;
+            let Some(chosen) = menu::popup_placed(&self.window, &shown, x, y, Placement::BelowLeft)
+            else {
+                return;
+            };
+            if chosen < entries.len() {
+                if let lumen_core::sdk::MenuEntry::Item {
+                    command,
+                    enabled: true,
+                    ..
+                } = &entries[chosen]
+                {
+                    info!(%command, app = %self.app_name, "app menu command sent to the app");
+                    if let Some(p) = self.plugins.as_ref() {
+                        p.app_menu_command(conn, command);
+                    }
+                }
+                return;
+            }
+            let Some(MenuItemSpec::Command { command, .. }) = lines.get(chosen - entries.len() - 1)
+            else {
+                return;
+            };
+            self.run_app_command(*command, front);
+            return;
+        }
         let Some(command) = self.show_menu(&lines, left) else {
             return;
         };
+        self.run_app_command(command, front);
+    }
+
+    fn run_app_command(&mut self, command: AppCommand, front: lumen_core::WindowId) {
         let windows = window_list::windows_of_same_program(front);
         info!(?command, windows = windows.len(), app = %self.app_name, "running an app menu command");
         match command {
@@ -881,6 +1037,17 @@ fn main() -> Result<()> {
     lumen_winapi::handle::allow_message_from_lower_privilege(&window, taskbar_created);
 
     let mut bar = Bar::new(window, &config)?;
+    info!(
+        plugins = config.menubar.plugins,
+        approved = config.menubar.approved_plugins.len(),
+        "bar plugins setting"
+    );
+    if config.menubar.plugins {
+        let class = MENUBAR_WINDOW_CLASS;
+        bar.plugins = plugins::Host::start(config.menubar.approved_plugins.clone(), move || {
+            layered::post_to_surface(class, plugins::CHANGED);
+        });
+    }
     bar.refresh_clock();
     bar.refresh_status();
     bar.refresh_app();
@@ -911,6 +1078,11 @@ fn main() -> Result<()> {
             match event {
                 SurfaceEvent::Timer(CLOCK_TIMER) => {
                     if bar.refresh_clock() {
+                        bar.render();
+                    }
+                }
+                SurfaceEvent::AppMessage(plugins::CHANGED) => {
+                    if bar.refresh_tray() {
                         bar.render();
                     }
                 }

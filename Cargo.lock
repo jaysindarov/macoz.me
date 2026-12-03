@@ -301,6 +301,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "lumen-sdk"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "lumen-core",
+]
+
+[[package]]
 name = "lumen-settings"
 version = "0.1.0"
 dependencies = [

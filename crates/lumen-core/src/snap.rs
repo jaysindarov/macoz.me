@@ -103,6 +103,51 @@ impl Layout {
     }
 }
 
+impl Layout {
+    /// The name used in config and automations (`left_half`, `maximize`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Layout::LeftHalf => "left_half",
+            Layout::RightHalf => "right_half",
+            Layout::TopHalf => "top_half",
+            Layout::BottomHalf => "bottom_half",
+            Layout::TopLeft => "top_left",
+            Layout::TopRight => "top_right",
+            Layout::BottomLeft => "bottom_left",
+            Layout::BottomRight => "bottom_right",
+            Layout::LeftThird => "left_third",
+            Layout::CenterThird => "center_third",
+            Layout::RightThird => "right_third",
+            Layout::LeftTwoThirds => "left_two_thirds",
+            Layout::RightTwoThirds => "right_two_thirds",
+            Layout::Center => "center",
+            Layout::Maximize => "maximize",
+        }
+    }
+
+    pub const ALL: [Layout; 15] = [
+        Layout::LeftHalf,
+        Layout::RightHalf,
+        Layout::TopHalf,
+        Layout::BottomHalf,
+        Layout::TopLeft,
+        Layout::TopRight,
+        Layout::BottomLeft,
+        Layout::BottomRight,
+        Layout::LeftThird,
+        Layout::CenterThird,
+        Layout::RightThird,
+        Layout::LeftTwoThirds,
+        Layout::RightTwoThirds,
+        Layout::Center,
+        Layout::Maximize,
+    ];
+
+    pub fn from_name(name: &str) -> Option<Layout> {
+        Layout::ALL.into_iter().find(|l| l.name() == name)
+    }
+}
+
 impl Direction {
     /// The layouts this arrow cycles through, in order.
     pub fn cycle(self) -> &'static [Layout] {
@@ -232,6 +277,14 @@ mod tests {
     use super::*;
 
     const WORK: Rect = Rect::new(0, 0, 1200, 720);
+
+    #[test]
+    fn layout_names_round_trip() {
+        for l in Layout::ALL {
+            assert_eq!(Layout::from_name(l.name()), Some(l));
+        }
+        assert_eq!(Layout::from_name("nope"), None);
+    }
 
     #[test]
     fn halves_tile_exactly() {

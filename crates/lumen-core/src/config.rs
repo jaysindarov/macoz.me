@@ -172,6 +172,10 @@ pub struct MenuBar {
     pub tray_mirror: bool,
     /// Programs whose tray icon is not mirrored, by file name (`"OneDrive.exe"`).
     pub hidden_tray_icons: Vec<String>,
+    /// Let apps add status items and menus to the bar through the SDK pipe (`lumen_core::sdk`).
+    pub plugins: bool,
+    /// Plugins the person has allowed, as `id|program path` (see `sdk::approval_key`).
+    pub approved_plugins: Vec<String>,
     /// Which monitor the bar is on (`primary`, or `focused` to follow the window in front).
     pub monitor: DockMonitor,
     /// Slide the bar away until the pointer touches the top edge.
@@ -185,6 +189,8 @@ impl Default for MenuBar {
             clock_24h: None,
             tray_mirror: true,
             hidden_tray_icons: Vec::new(),
+            plugins: true,
+            approved_plugins: Vec::new(),
             monitor: DockMonitor::Primary,
             autohide: false,
         }
