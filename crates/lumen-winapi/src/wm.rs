@@ -340,3 +340,222 @@ impl Drop for NativeSnap {
         }
     }
 }
+
+/// `WM_APP + LOCATION_CHANGED`: the tracked window moved or resized (see [`LocationWatch`]).
+pub const LOCATION_CHANGED: u32 = 16;
+
+/// The three buttons of a window's title bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SysCommand {
+    Close,
+    Minimize,
+    /// Maximize, or restore if it already is.
+    Zoom,
+}
+
+/// Do what the title-bar button does, by asking the window (`WM_SYSCOMMAND`), the way every
+/// program expects. No injection.
+pub fn sys_command(id: WindowId, cmd: SysCommand) -> bool {
+    const SC_CLOSE: usize = 0xF060;
+    const SC_MINIMIZE: usize = 0xF020;
+    const SC_MAXIMIZE: usize = 0xF030;
+    const SC_RESTORE: usize = 0xF120;
+    let code = match cmd {
+        SysCommand::Close => SC_CLOSE,
+        SysCommand::Minimize => SC_MINIMIZE,
+        SysCommand::Zoom if is_maximized(id) => SC_RESTORE,
+        SysCommand::Zoom => SC_MAXIMIZE,
+    };
+    // SAFETY: a stale HWND makes the post fail harmlessly.
+    unsafe {
+        PostMessageW(
+            hwnd_of(id),
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_SYSCOMMAND,
+            code,
+            0,
+        ) != 0
+    }
+}
+
+/// Height of the title bar in physical pixels for this window's monitor.
+pub fn caption_height(id: WindowId) -> i32 {
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SM_CXPADDEDBORDER, SM_CYCAPTION, SM_CYSIZEFRAME,
+    };
+    // SAFETY: plain value calls; a stale HWND gives 0 dpi, handled.
+    unsafe {
+        let mut dpi = GetDpiForWindow(hwnd_of(id));
+        if dpi == 0 {
+            dpi = 96;
+        }
+        GetSystemMetricsForDpi(SM_CYCAPTION, dpi)
+            + GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
+            + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+    }
+}
+
+thread_local! {
+    static TRACKED: Cell<isize> = const { Cell::new(0) };
+}
+
+/// Posts `WM_APP + LOCATION_CHANGED` to the host whenever the tracked window moves or resizes.
+/// Every window's move fires the underlying event; the callback drops all but one window with a
+/// single integer compare.
+pub struct LocationWatch {
+    hook: HWINEVENTHOOK,
+}
+
+impl LocationWatch {
+    pub fn start(host: &impl OwnedWindow) -> Result<Self> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_LOCATIONCHANGE;
+        LOC_HOST.with(|h| h.set(host.raw_hwnd().0 as isize));
+        // SAFETY: the callback reads thread-locals and posts a message; removed on drop.
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_OBJECT_LOCATIONCHANGE,
+                EVENT_OBJECT_LOCATIONCHANGE,
+                std::ptr::null_mut(),
+                Some(on_location),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            )
+        };
+        if hook.is_null() {
+            bail!("SetWinEventHook failed for window locations");
+        }
+        Ok(Self { hook })
+    }
+
+    /// Which window to report on (`None` stops reports).
+    pub fn track(&self, id: Option<WindowId>) {
+        TRACKED.with(|t| t.set(id.map_or(0, |i| i.0)));
+    }
+}
+
+impl Drop for LocationWatch {
+    fn drop(&mut self) {
+        // SAFETY: our own hook, removed once.
+        unsafe {
+            UnhookWinEvent(self.hook);
+        }
+    }
+}
+
+thread_local! {
+    static LOC_HOST: Cell<isize> = const { Cell::new(0) };
+}
+
+unsafe extern "system" fn on_location(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    // OBJID_WINDOW is 0; carets and cursors report other objects.
+    if id_object != 0 || hwnd as isize != TRACKED.with(|t| t.get()) {
+        return;
+    }
+    let host = LOC_HOST.with(|h| h.get()) as HWND;
+    if !host.is_null() {
+        PostMessageW(host, WM_APP + LOCATION_CHANGED, 0, 0);
+    }
+}
+
+/// Is Windows set to light app colours?
+pub fn system_prefers_light() -> bool {
+    crate::registry::read_u32(
+        crate::registry::Root::CurrentUser,
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "AppsUseLightTheme",
+    )
+    .unwrap_or(1)
+        != 0
+}
+
+/// The executable file name of a window's program, lower-case (`notepad.exe`), for blocklists.
+pub fn program_name(id: WindowId) -> Option<String> {
+    let pid = {
+        let mut pid = 0u32;
+        // SAFETY: local out-parameter; a stale HWND leaves it 0.
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                hwnd_of(id),
+                &mut pid,
+            );
+        }
+        pid
+    };
+    let path = crate::window_list::executable_of(pid)?;
+    path.rsplit(['\\', '/']).next().map(str::to_ascii_lowercase)
+}
+
+/// `WM_APP + ALT_TAB` / `+ ALT_SHIFT_TAB`: the user pressed Alt+Tab (see [`AltTabHook`]).
+pub const ALT_TAB: u32 = 15;
+pub const ALT_SHIFT_TAB: u32 = 17;
+
+thread_local! {
+    static TAB_HOST: Cell<isize> = const { Cell::new(0) };
+}
+
+/// **Opt-in.** Takes Alt+Tab away from Windows so the Lumen switcher can answer it.
+///
+/// Windows refuses `RegisterHotKey` for Alt+Tab, so the only way is a low-level keyboard hook,
+/// which some anti-cheat software treats as suspicious. It therefore exists only when the user
+/// turns `takeover_alt_tab` on; it sees one key (Tab with Alt held), keeps nothing, and the
+/// hook is removed on drop. A hook that stalls is dropped by Windows after its timeout.
+pub struct AltTabHook {
+    hook: windows_sys::Win32::UI::WindowsAndMessaging::HHOOK,
+}
+
+impl AltTabHook {
+    pub fn start(host: &impl OwnedWindow) -> Result<Self> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowsHookExW, WH_KEYBOARD_LL};
+        TAB_HOST.with(|h| h.set(host.raw_hwnd().0 as isize));
+        // SAFETY: a low-level hook with a callback that only reads its argument and posts a
+        // message; removed on drop.
+        let hook =
+            unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), std::ptr::null_mut(), 0) };
+        if hook.is_null() {
+            bail!("SetWindowsHookExW failed");
+        }
+        Ok(Self { hook })
+    }
+}
+
+impl Drop for AltTabHook {
+    fn drop(&mut self) {
+        // SAFETY: our own hook, removed once.
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::UnhookWindowsHookEx(self.hook);
+        }
+    }
+}
+
+unsafe extern "system" fn on_key(code: i32, wparam: usize, lparam: isize) -> isize {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT, VK_TAB};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, WM_SYSKEYDOWN,
+    };
+    if code >= 0 && wparam == WM_SYSKEYDOWN as usize {
+        let k = &*(lparam as *const KBDLLHOOKSTRUCT);
+        if k.vkCode == u32::from(VK_TAB) && k.flags & LLKHF_ALTDOWN != 0 {
+            let host = TAB_HOST.with(|h| h.get()) as HWND;
+            if !host.is_null() {
+                let shift = GetAsyncKeyState(i32::from(VK_SHIFT)) < 0;
+                PostMessageW(
+                    host,
+                    WM_APP + if shift { ALT_SHIFT_TAB } else { ALT_TAB },
+                    0,
+                    0,
+                );
+                return 1; // swallow: Windows' own switcher must not also open
+            }
+        }
+    }
+    CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
+}

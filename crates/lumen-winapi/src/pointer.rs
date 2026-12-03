@@ -74,3 +74,9 @@ pub fn cursor() -> Option<(i32, i32)> {
         (GetCursorPos(&mut p) != 0).then_some((p.x, p.y))
     }
 }
+
+/// Is this virtual key down right now (physical state, whichever window has focus)?
+pub fn key_down(vk: u16) -> bool {
+    // SAFETY: plain value call; the high bit means "down now".
+    unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }
+}

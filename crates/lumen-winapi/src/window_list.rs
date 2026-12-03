@@ -43,6 +43,28 @@ pub fn list() -> Vec<WindowInfo> {
     found.into_iter().filter_map(describe).collect()
 }
 
+/// Like [`list`], but also windows on *other virtual desktops*. DWM cloaks those with the
+/// "shell" reason (`DWM_CLOAKED_SHELL`, 2); a cloak for any other reason is a ghost.
+pub fn list_all_desktops() -> Vec<WindowInfo> {
+    let mut found: Vec<WindowId> = Vec::new();
+    // SAFETY: as in `list`.
+    unsafe {
+        EnumWindows(
+            Some(collect_any_desktop),
+            &mut found as *mut Vec<WindowId> as LPARAM,
+        );
+    }
+    found.into_iter().filter_map(describe).collect()
+}
+
+unsafe extern "system" fn collect_any_desktop(hwnd: HWND, lparam: LPARAM) -> i32 {
+    let found = &mut *(lparam as *mut Vec<WindowId>);
+    if is_user_window_filtered(hwnd, true) {
+        found.push(WindowId(hwnd as isize));
+    }
+    1
+}
+
 unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> i32 {
     let found = &mut *(lparam as *mut Vec<WindowId>);
     if is_user_window(hwnd) {
@@ -54,6 +76,12 @@ unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> i32 {
 /// The filter that separates "a window the user sees" from the hundreds of top-level
 /// HWNDs Windows actually has open.
 unsafe fn is_user_window(hwnd: HWND) -> bool {
+    is_user_window_filtered(hwnd, false)
+}
+
+unsafe fn is_user_window_filtered(hwnd: HWND, other_desktops: bool) -> bool {
+    // A window on another desktop is not "visible" to IsWindowVisible's cloaking rules the
+    // same way; it still has WS_VISIBLE, which is what this tests.
     if IsWindowVisible(hwnd) == 0 {
         return false;
     }
@@ -68,7 +96,21 @@ unsafe fn is_user_window(hwnd: HWND) -> bool {
     if GetWindowTextLengthW(hwnd) == 0 {
         return false;
     }
+    if other_desktops {
+        return cloak_reason(hwnd) & !2 == 0;
+    }
     !is_cloaked(hwnd)
+}
+
+unsafe fn cloak_reason(hwnd: HWND) -> u32 {
+    let mut cloaked: u32 = 0;
+    DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED as u32,
+        &mut cloaked as *mut u32 as *mut std::ffi::c_void,
+        std::mem::size_of::<u32>() as u32,
+    );
+    cloaked
 }
 
 /// DWM-cloaked windows are invisible even though every classic test says otherwise.

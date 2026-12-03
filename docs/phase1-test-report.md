@@ -623,3 +623,45 @@ Windows' native snap after a crash (non-persisted, so next sign-in); apps runnin
 
 **Finding:** the test console sits over the screen, so `drag.ps1` needs `-focus Notepad` to hide it
 or the drag lands on the console.
+
+
+# Phase 5, remaining items (2026-12-03)
+
+Same VM (Windows 11 24H2 ARM64, one display, no touchpad). Host tests: 253 in `lumen-core` (mission grid,
+MRU order, gestures, hot-corner dwell, desktop-list parsing).
+
+| Check | Result | Evidence |
+|---|---|---|
+| Ctrl+Alt+M Mission Control: Spaces bar with desktop picture, "+" button, window grid, titles, selection ring | works, opens in about 0.9 s (captures dominate) | [04](phase5/04-mission-control.png) |
+| Ctrl+Alt+E App Exposé: only the front program's windows | works | [05](phase5/05-app-expose.png) |
+| Click a tile closes Mission Control and brings that window forward | works | log + screen |
+| Esc closes it | works | screen |
+| Hot corner (top-right = Mission Control, 300 ms dwell) | opened Mission Control | log |
+| Switcher: Alt+Tab taken over (opt-in hook), Tab press opens, 7 cards laid out, releasing Alt commits the second window | open/render/commit logged | log (no screenshot, see below) |
+| Traffic lights over the front window's title bar | drawn at the right place; click not tested | earlier screenshots |
+| More than one desktop on 24H2: Spaces turns itself off, bar hidden, grid still works | works | [06](phase5/06-mission-control-no-spaces.png) |
+| Snap, ghost, hotkeys | see slice 1 above | |
+
+**Not verified:** the switcher on screen (the guest test harness stalled whenever Alt was held while it
+took a screenshot, so there is a log trail but no picture); touchpad gestures (no precision touchpad, so
+the HID reading code in `touchpad.rs` has never run); title-bar recolouring (enabled once; no visible
+difference on a light-theme VM, dark theme untested); traffic-light buttons' close/minimize/zoom clicks;
+Ctrl+Win desktop switching and "+" (Windows 24H2 made the count uncheckable, see finding 2); switching
+Windows' own snap back on a crash; any non-ARM64 build; gestures on 3 touchpads (the plan's bar).
+
+**Findings**
+1. `PrintWindow` waits for the target. A stalled window froze the window manager, and with the Alt+Tab
+   keyboard hook installed that stalled typing system-wide and left the VM's guest agent unreachable
+   (two forced restarts). Captures now run on a helper thread with a time budget and skip windows
+   `IsHungAppWindow` reports.
+2. Windows 11 24H2 no longer writes `VirtualDesktopIDs` under `HKCU\...\Explorer\VirtualDesktops`, only
+   unordered `Desktops\{guid}` keys. With more than one desktop Lumen cannot map an index to a desktop
+   from public data, so Spaces reports `Support::None` and hides its UI.
+3. Alt+Tab and Ctrl+Alt+Tab cannot be registered with `RegisterHotKey`; the default is Alt+` and an
+   opt-in keyboard hook handles Alt+Tab itself.
+4. The package-installed `lumen-panels.exe` in the VM is an old build; it rejects any newer config section
+   (`deny_unknown_fields`) and resets `config.toml` to defaults. Panels are disabled in the VM config
+   while testing; the package needs rebuilding for a full run.
+5. `utmctl file push` leaves a file locked in the guest if interrupted; `sync-to-vm.sh` now uses a fresh
+   file name each time.
+6. Test debris left in the VM: two extra virtual desktops (from clicking "+"), config with panels off.

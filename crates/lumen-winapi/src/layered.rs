@@ -122,6 +122,8 @@ pub enum SurfaceEvent {
     Hotkey(i32),
     /// The clipboard's contents changed (`watch_clipboard`).
     ClipboardChanged,
+    /// Precision-touchpad reports arrived (`touchpad::take_frames`).
+    Touchpad,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -650,6 +652,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         m if (WM_APP + 10..WM_APP + 20).contains(&m) => {
             push(SurfaceEvent::AppMessage(m - WM_APP));
             0
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_INPUT => {
+            crate::touchpad::on_input(lparam);
+            push(SurfaceEvent::Touchpad);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_CAPTURECHANGED => {
             push(SurfaceEvent::CaptureLost);

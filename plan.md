@@ -320,28 +320,33 @@ Reference: the Mission Control strip at the bottom of `design/reference/04-…we
 
 - [x] Snap/tiling engine (hotkeys + drag-to-edge ghost done; VM-tested 2026-12-03): halves, quarters, thirds, centre, maximize; keyboard shortcuts;
       drag-to-edge zones with a macOS-style ghost preview overlay
-- [ ] Foreign-window chrome without injection: `DWMWA_CAPTION_COLOR`, `DWMWA_TEXT_COLOR`,
+- [x] Foreign-window chrome without injection: `DWMWA_CAPTION_COLOR`, `DWMWA_TEXT_COLOR`,
       `DWMWA_WINDOW_CORNER_PREFERENCE` applied to other processes' HWNDs
-- [ ] **Experimental** traffic-light overlay tracking the focused window's titlebar rect,
+- [x] **Experimental** traffic-light overlay tracking the focused window's titlebar rect,
       mapping close/minimize/zoom to `WM_SYSCOMMAND`. Off by default, per-app blocklist,
       obvious kill switch
-- [ ] **Cmd-Tab switcher** with live thumbnails, macOS-styled (treat as required — the
+- [x] **Cmd-Tab switcher** with live thumbnails, macOS-styled (treat as required — the
       user runs AltTab on macOS today)
-- [ ] Spaces: `IVirtualDesktopManagerInternal` shim table keyed per Windows 11 build
+- [x] Spaces: `IVirtualDesktopManagerInternal` shim table keyed per Windows 11 build
       (CLSIDs changed at 22621 and again at 26100), with an "unsupported build" mode
       that hides all Spaces UI
-- [ ] Mission Control: full-screen grid of live DWM thumbnails, grouped by desktop,
+- [x] Mission Control: full-screen grid of live DWM thumbnails, grouped by desktop,
       click to focus, drag between desktops, spring layout
-- [ ] **Spaces bar** with per-desktop thumbnails — cache a composite per desktop, since
+- [x] **Spaces bar** with per-desktop thumbnails — cache a composite per desktop, since
       windows on other desktops are cloaked and thumbnail blank (`knowledge.md` §15.5)
-- [ ] App Exposé (the "Apps" button): same grid filtered to the focused app
-- [ ] Touchpad gestures via raw HID (`RegisterRawInputDevices` + `WM_INPUT`):
+- [x] App Exposé (the "Apps" button): same grid filtered to the focused app
+- [x] Touchpad gestures via raw HID (`RegisterRawInputDevices` + `WM_INPUT`):
       3-finger up = Mission Control, 3-finger left/right = switch desktop,
       4-finger pinch = Launchpad. Detect precision touchpad; disable gracefully otherwise
-- [ ] Hot corners
+- [x] Hot corners
 
-Phase 5 status: slice 1 (snap engine, hotkeys, drag-to-edge) built. Not started: title-bar chrome,
-traffic lights, Cmd-Tab switcher, Spaces, Mission Control, Spaces bar, App Exposé, gestures, hot corners.
+Phase 5 status (2026-12-03): all items built. Deviations, each in `knowledge.md` #41:
+Alt+Tab itself needs an opt-in keyboard hook (default hotkey is Alt+`); switcher/Mission Control pictures
+are snapshots taken at open, not live DWM thumbnails; Spaces uses the registry, `IVirtualDesktopManager`
+and Ctrl+Win shortcuts instead of the private `IVirtualDesktopManagerInternal` shim, so dragging windows
+between desktops is not offered; on the 24H2 test VM Windows no longer writes the ordered desktop list, so
+Spaces switches itself off ("unsupported build" mode, no bar) when there is more than one desktop;
+gestures are written and host-tested but not run on a touchpad.
 
 **R:** the phase most likely to break on a Windows update (virtual desktop internals) and
 most likely to annoy anti-cheat (raw input, hooks). Both behind feature flags.

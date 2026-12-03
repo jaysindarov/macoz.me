@@ -68,6 +68,41 @@ pub struct Windows {
     pub edge: i32,
     /// Paint other programs' title bars to match Lumen's appearance (Windows 11, no injection).
     pub recolor_titlebars: bool,
+    /// **Experimental.** Red/yellow/green buttons over the focused window's title bar.
+    pub traffic_lights: bool,
+    /// Programs that never get traffic lights or recoloured title bars (`"game.exe"`).
+    pub blocklist: Vec<String>,
+    /// The window switcher. Windows keeps Alt+Tab for itself, so the default is Alt+`;
+    /// hold the modifier and press the key to cycle, let go to switch.
+    pub switcher: bool,
+    pub switcher_hotkey: String,
+    /// Answer Alt+Tab itself instead of Windows. Needs a low-level keyboard hook, which some
+    /// anti-cheat software dislikes, so it is off unless you turn it on.
+    pub takeover_alt_tab: bool,
+    /// Mission Control (all windows) and App Exposé (the front program's windows).
+    pub mission_hotkey: String,
+    pub expose_hotkey: String,
+    /// Touchpad gestures from a precision touchpad. Does nothing when there is none.
+    pub gestures: bool,
+    /// What each screen corner does when the pointer rests there. Off unless set.
+    pub corner_top_left: CornerAction,
+    pub corner_top_right: CornerAction,
+    pub corner_bottom_left: CornerAction,
+    pub corner_bottom_right: CornerAction,
+    /// How long the pointer must rest in a corner, in milliseconds.
+    pub corner_dwell_ms: u32,
+}
+
+/// What a hot corner does.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CornerAction {
+    #[default]
+    None,
+    MissionControl,
+    Expose,
+    Launchpad,
+    Search,
 }
 
 impl Default for Windows {
@@ -79,6 +114,19 @@ impl Default for Windows {
             gap: 0,
             edge: 8,
             recolor_titlebars: false,
+            traffic_lights: false,
+            blocklist: Vec::new(),
+            switcher: true,
+            switcher_hotkey: "alt+grave".to_string(),
+            takeover_alt_tab: false,
+            mission_hotkey: "ctrl+alt+m".to_string(),
+            expose_hotkey: "ctrl+alt+e".to_string(),
+            gestures: true,
+            corner_top_left: CornerAction::None,
+            corner_top_right: CornerAction::None,
+            corner_bottom_left: CornerAction::None,
+            corner_bottom_right: CornerAction::None,
+            corner_dwell_ms: 300,
         }
     }
 }

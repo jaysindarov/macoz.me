@@ -47,6 +47,10 @@ fn virtual_key(name: &str) -> Option<u32> {
     }
     Some(match name {
         "space" => 0x20,
+        "pageup" => 0x21,
+        "pagedown" => 0x22,
+        "end" => 0x23,
+        "home" => 0x24,
         "left" => 0x25,
         "up" => 0x26,
         "right" => 0x27,
