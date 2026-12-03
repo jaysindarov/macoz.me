@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod app_id;
+pub mod calc;
 pub mod config;
 pub mod dock;
 pub mod geometry;
@@ -19,6 +20,7 @@ pub mod paths;
 pub mod pins;
 pub mod pixels;
 pub mod restore;
+pub mod search;
 pub mod stuck_rects;
 pub mod text;
 pub mod tray_items;
