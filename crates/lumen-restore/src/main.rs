@@ -14,12 +14,16 @@ use lumen_core::RestoreLedger;
 use lumen_winapi::taskbar;
 
 fn main() -> Result<()> {
+    // `--quiet`: no message boxes (the uninstaller runs us and shows its own).
+    let quiet = std::env::args().any(|a| a == "--quiet");
     let mut ledger = RestoreLedger::load()?;
 
     if ledger.is_empty() {
         let message = "Lumen has not changed anything on this system.\nNothing to restore.";
         println!("{message}");
-        lumen_winapi::dialog::info("Lumen restore", message);
+        if !quiet {
+            lumen_winapi::dialog::info("Lumen restore", message);
+        }
         return Ok(());
     }
 
@@ -82,6 +86,8 @@ fn main() -> Result<()> {
     }
 
     println!("{summary}");
-    lumen_winapi::dialog::info("Lumen restore", &summary);
+    if !quiet {
+        lumen_winapi::dialog::info("Lumen restore", &summary);
+    }
     Ok(())
 }

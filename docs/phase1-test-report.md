@@ -704,3 +704,48 @@ settings model, page model, i18n completeness, look assets, typed restore ledger
    panels with the new config.
 4. `RegisterHotKey` cannot take the settings app's close key, and Esc closes the walkthrough, which marks it done:
    closing early is treated as "seen" so it does not come back every start.
+
+
+# Phase 7 — release engineering (2026-12-03)
+
+Same VM (Windows 11 Pro 24H2 arm64). Host tests: 304 in `lumen-core` (SHA-256 vectors, installer payload,
+update rules, crash-report scrubber).
+
+| Check | Result | Evidence |
+|---|---|---|
+| Release build of the whole workspace and one packed installer (8 programs, 20.5 MB) | built in the VM | `install-test.sh` |
+| `Lumen-setup.exe --silent` on a PC with no Lumen files and no settings | installs per user, no prompt; adds 9 files, the Apps & features entry, the install marker, the sign-in entry and a Start menu shortcut; Lumen starts and the first-run walkthrough opens | [01](phase7/01-installed-and-running.png) |
+| All Lumen programs running after install | 7 of 7 | `tasklist` |
+| `lumen-setup.exe --uninstall --silent --purge` | everything quit; restore tool ran; nothing left running; shortcut, registry entries and folder removed | `guest-install-state.ps1` diff |
+| **Registry keys and folders before install vs after uninstall** (Run, Uninstall, `Software\Lumen`, `Programs`, Start menu, `%APPDATA%\Lumen`) | **identical** (the second run, after the folder-removal fix) | `guest-regdiff.ps1` |
+| Panic report from a deliberate panic with a fake path, program and window title | written to `crashes\`; path, program, title removed; Lumen source paths kept | below |
+| App zoo (Notepad, Calculator, Explorer, Command Prompt, PowerShell, Control Panel, Task Manager, Character Map) opened with Lumen running | no Lumen process lost, no panic, no crash report | `guest-zoo.ps1`, [02](phase7/02-app-zoo.png) |
+
+The scrubbed report from the deliberate panic read: `message: test panic while opening <path> in <program>,
+title: "<hidden>"`, with `crates\lumen-settings\src\main.rs:423` as the location.
+
+**Not done, and why**
+- **Code signing, SmartScreen reputation, Defender submission:** need a certificate and a publisher identity.
+  The plan is in `docs/release.md`; `scripts/package.ps1 -Sign` and `release.yml` are written and **have never run**.
+- **Velopack, delta updates, the update downloader:** not adopted / not built (`knowledge.md` #43). The decision
+  rules and feed format are built and tested.
+- **Crash-report upload:** deliberately absent; there is no server and reports stay on disk.
+- **Compatibility matrix:** one row run (Windows 11 Pro 24H2 arm64, 100 % DPI, one monitor, no touchpad). The rest
+  are listed with honest status in `docs/compatibility.md`.
+- **Fresh image, WebView2 removed:** the VM was not re-imaged. WebView2 is not used by Lumen, so the question
+  no longer applies; "clean machine" here means no Lumen files or settings.
+- **App zoo:** Chrome, Firefox, Edge, Telegram, Discord, Office, Spotify, Steam, a full-screen game, VS Code and a
+  UWP/MSIX app are not installed in the VM, and Edge, Paint and WordPad were missing; only Windows' own programs ran.
+- **Signed MSIX / notification panel through the installer:** the installer installs a `Lumen.Shell.msix` only if
+  the payload carries one; none was built (no certificate), so that path never ran.
+- **Licensing:** undecided.
+- **A stranger without instructions:** nobody but the test harness has done this; the VM run is the nearest check.
+
+**Findings**
+1. The first self-delete of the install folder failed: Rust quoted the `cmd /C` command line and `cmd` rejected it.
+   `raw_arg` fixed it; the second run left nothing behind.
+2. A path with spaces ("secret plan.docx") leaked its tail through the scrubber; it now absorbs up to four words
+   until one with a file extension, and a test pins it.
+3. A user called "lumen" turned Lumen's own crate names into `<private>`; the name "lumen" is no longer treated
+   as private.
+4. `guest-zoo.ps1` counted a log line that says "panic hotkey registered" as a panic; the match is now case-sensitive.

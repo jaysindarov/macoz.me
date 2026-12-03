@@ -157,3 +157,12 @@ pub fn delete_value(key: &str, value: &str) -> anyhow::Result<()> {
         Err(e) => Err(anyhow::anyhow!("deleting HKCU\\{key}\\{value}: {e}")),
     }
 }
+
+/// Delete a whole key (and everything under it) in HKCU. A missing key counts as done.
+pub fn delete_key_tree(key: &str) -> anyhow::Result<()> {
+    match RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(key) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(anyhow::anyhow!("deleting HKCU\\{key}: {e}")),
+    }
+}

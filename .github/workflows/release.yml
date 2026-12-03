@@ -1,0 +1,33 @@
+# Builds, signs and publishes the installer. NOT RUN YET: it needs a code-signing certificate
+# (stored as the secrets below) and a place to host the files; neither exists today.
+name: release
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  windows:
+    strategy:
+      matrix:
+        include:
+          - { arch: x64, runs-on: windows-latest }
+          - { arch: arm64, runs-on: windows-11-arm }
+    runs-on: ${{ matrix.runs-on }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Import the signing certificate
+        shell: pwsh
+        run: |
+          $bytes = [Convert]::FromBase64String($env:CERT_PFX_BASE64)
+          [IO.File]::WriteAllBytes("cert.pfx", $bytes)
+          $cert = Import-PfxCertificate -FilePath cert.pfx -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:CERT_PASSWORD -AsPlainText -Force)
+          "LUMEN_SIGN_CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File -Append $env:GITHUB_ENV
+        env:
+          CERT_PFX_BASE64: ${{ secrets.CERT_PFX_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.CERT_PASSWORD }}
+      - name: Build, sign, pack
+        shell: pwsh
+        run: scripts\package.ps1 -Arch ${{ matrix.arch }} -Sign -Channel ${{ contains(github.ref_name, '-') && 'beta' || 'stable' }} -BaseUrl https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*

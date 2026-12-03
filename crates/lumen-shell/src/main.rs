@@ -61,9 +61,6 @@ fn main() -> Result<()> {
     if caps.managed_device {
         warn!("managed device: Group Policy may refuse notification access or startup tasks");
     }
-    if !caps.webview2 {
-        warn!("WebView2 runtime not found; panel surfaces will not start until it is installed");
-    }
 
     let config = Config::load_or_create()?;
     info!(config_file = %paths::config_file()?.display(), "config loaded");
@@ -101,6 +98,7 @@ fn main() -> Result<()> {
     if let Err(err) = lumen_winapi::look::sync(&config) {
         warn!(error = %err, "could not apply the Windows look");
     }
+    sync_start_at_login(&config);
     host.set_timer(supervisor::LOOK_TIMER, 60_000);
     if !config.general.onboarded
         && lumen_core::paths::spawn_sibling("lumen-settings.exe", &["--onboarding"])
@@ -269,6 +267,7 @@ impl Shell<'_> {
                             if let Err(err) = lumen_winapi::look::sync(&config) {
                                 warn!(error = %err, "could not apply the Windows look");
                             }
+                            sync_start_at_login(&config);
                         }
                     }
                     HostEvent::Timer(_) => {}
@@ -331,6 +330,19 @@ impl Shell<'_> {
             if let Err(err) = apply_taskbar_autohide(self.ledger) {
                 error!(error = %err, "could not re-apply taskbar auto-hide");
             }
+        }
+    }
+}
+
+/// Keep "start when I sign in" in step with the setting. Only for an installed Lumen: a copy run
+/// from a build folder must not register itself to start at sign-in.
+fn sync_start_at_login(config: &Config) {
+    if let Some(dir) = lumen_winapi::install::installed_dir() {
+        if let Err(err) = lumen_winapi::install::set_start_at_login(
+            config.general.start_at_login,
+            &dir.join("lumen-shell.exe"),
+        ) {
+            warn!(error = %err, "could not update start at sign-in");
         }
     }
 }

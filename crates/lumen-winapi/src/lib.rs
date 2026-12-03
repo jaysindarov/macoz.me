@@ -20,6 +20,7 @@ pub mod dpi;
 pub mod handle;
 pub mod hotkey;
 pub mod icons;
+pub mod install;
 pub mod layered;
 pub mod look;
 pub mod media;

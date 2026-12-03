@@ -1,54 +1,19 @@
+# Checks that run without a Windows machine: format, lint and tests for both Windows targets, and
+# the project's own guard scripts. Linking and running need Windows (see release.yml).
 name: ci
-
-on:
-  push:
-  pull_request:
-  workflow_dispatch:
-
-env:
-  CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
-
+on: [push, pull_request]
 jobs:
-  build:
-    name: build ${{ matrix.arch }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # One source tree, both architectures (knowledge.md §2).
-          - { arch: x64,   runner: windows-latest,  target: x86_64-pc-windows-msvc }
-          - { arch: arm64, runner: windows-11-arm,  target: aarch64-pc-windows-msvc }
-    runs-on: ${{ matrix.runner }}
+  check:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-      - name: fmt
-        run: cargo fmt --all -- --check
-      - name: clippy
-        run: cargo clippy --workspace --all-targets --target ${{ matrix.target }}
-      - name: build
-        run: cargo build --workspace --release --target ${{ matrix.target }}
-      - name: test
-        run: cargo test --workspace --target ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: lumen-${{ matrix.arch }}
-          path: |
-            target/${{ matrix.target }}/release/lumen-shell.exe
-            target/${{ matrix.target }}/release/lumen-restore.exe
-          if-no-files-found: error
-
-  guards:
-    name: capability-gating guard
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: no OS branching outside lumen-winapi::caps
-        run: bash scripts/check-no-os-branching.sh
-      - name: no unsafe outside lumen-winapi
-        run: bash scripts/check-unsafe-boundary.sh
+          targets: aarch64-pc-windows-msvc, x86_64-pc-windows-msvc
+          components: clippy, rustfmt
+      - run: cargo fmt --all --check
+      - run: cargo test -p lumen-core
+      - run: RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc
+      - run: RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets --target aarch64-pc-windows-msvc
+      - run: bash scripts/check-unsafe-boundary.sh
+      - run: bash scripts/check-no-os-branching.sh

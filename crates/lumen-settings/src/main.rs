@@ -418,6 +418,12 @@ fn main() -> Result<()> {
     dpi::enable_per_monitor_awareness();
     let _log = logging::init("settings")?;
     let onboarding = std::env::args().any(|a| a == "--onboarding");
+    // `--crash-test`: panic on purpose, to see the scrubbed report it leaves in the crashes folder.
+    if std::env::args().any(|a| a == "--crash-test") {
+        panic!(
+            r#"test panic while opening C:\Users\someone\Documents\secret plan.docx in chrome.exe, title: "Bank statement""#
+        );
+    }
     // `--sync`: apply the Windows look the config asks for, then exit (for scripts and tests).
     if std::env::args().any(|a| a == "--sync") {
         return look::sync(&Config::load_or_create()?);

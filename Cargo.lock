@@ -269,6 +269,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lumen-pack"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "lumen-core",
+ "serde_json",
+]
+
+[[package]]
 name = "lumen-panels"
 version = "0.1.0"
 dependencies = [
@@ -300,6 +309,16 @@ dependencies = [
  "lumen-ui",
  "lumen-winapi",
  "tiny-skia",
+ "tracing",
+]
+
+[[package]]
+name = "lumen-setup"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "lumen-core",
+ "lumen-winapi",
  "tracing",
 ]
 

@@ -5,8 +5,10 @@
 #![forbid(unsafe_code)]
 
 pub mod app_id;
+pub mod bundle;
 pub mod calc;
 pub mod config;
+pub mod crash;
 pub mod dock;
 pub mod geometry;
 pub mod gesture;
@@ -30,12 +32,14 @@ pub mod restore;
 pub mod search;
 pub mod settings_model;
 pub mod settings_ui;
+pub mod sha256;
 pub mod snap;
 pub mod spaces;
 pub mod stuck_rects;
 pub mod text;
 pub mod theme;
 pub mod tray_items;
+pub mod update;
 pub mod weather;
 pub mod widgets;
 pub mod window;

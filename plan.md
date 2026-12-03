@@ -388,18 +388,25 @@ defaults, verified by registry diff.
 
 - [ ] Code-signing certificate; all binaries + MSIX signed
 - [ ] Velopack update channels (stable/beta), delta updates, rollback
-- [ ] Opt-in crash reporting that strips window titles, file paths and app names
-- [ ] Installer UX: single `.exe` bootstrapper → MSIX, restore tool documented
-- [ ] Defender / SmartScreen reputation plan
-- [ ] Compatibility matrix, every row green before release:
+- [~] Opt-in crash reporting that strips window titles, file paths and app names
+- [~] Installer UX: single `.exe` bootstrapper → MSIX, restore tool documented
+- [~] Defender / SmartScreen reputation plan
+- [~] Compatibility matrix, every row green before release:
       Win11 Home 24H2 · Win11 Pro 24H2 · Win11 Pro domain-joined · 23H2 · 22H2 ·
       21H2 · x64 + arm64 · 100–200% DPI · 1–3 monitors · laptop + desktop ·
       with/without precision touchpad
-- [ ] Clean-machine install test on a freshly imaged Win11 box with WebView2 removed
-- [ ] App-zoo smoke test (`knowledge.md` §15.7)
-- [ ] Docs site: what Lumen does, **what Windows will not let it do** (explicit),
+- [~] Clean-machine install test on a freshly imaged Win11 box with WebView2 removed
+- [~] App-zoo smoke test (`knowledge.md` §15.7)
+- [~] Docs site: what Lumen does, **what Windows will not let it do** (explicit),
       FAQ, uninstall guide
 - [ ] Licensing/trial mechanics if paid
+
+Phase 7 status (2026-12-03), `[~]` = partly, honest list in `docs/release.md` and `docs/compatibility.md`:
+built and run: single-file installer and uninstaller (VM install, run, uninstall, registry and folder diff), scrubbed
+local crash reports, update rules and feed, release script and CI files, docs pages. **Not possible from here and not
+done:** code-signing certificate and signing, Velopack (deliberately not adopted, #43), the update downloader and
+deltas, SmartScreen reputation, every compatibility row except Windows 11 Pro 24H2 arm64, a freshly imaged machine,
+the app zoo beyond a few Windows programs, licensing (undecided). Reports/crash upload: none.
 
 **X:** a stranger on a clean Windows 11 laptop installs, uses and uninstalls Lumen
 without reading anything, and the machine is fine afterwards.

@@ -26,5 +26,7 @@ pub fn init(component: &str) -> Result<WorkerGuard> {
         .init();
 
     tracing::info!(component, version = crate::VERSION, "starting");
+    // Panics leave a scrubbed report on disk (never sent anywhere).
+    crate::crash::install(Box::leak(component.to_string().into_boxed_str()));
     Ok(guard)
 }
