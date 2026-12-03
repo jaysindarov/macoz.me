@@ -401,6 +401,36 @@ impl LayeredWindow {
         UI_TREE.with(|t| *t.borrow_mut() = Some(tree));
     }
 
+    /// Put the window at the very bottom of the stacking order and out of the topmost band, so every
+    /// program's window sits above it (the desktop surface). Call after each `present`, since showing
+    /// a window can raise it.
+    pub fn send_to_bottom(&self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_BOTTOM, HWND_NOTOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        // SAFETY: our own live window.
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+            SetWindowPos(
+                self.hwnd,
+                HWND_BOTTOM,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+
     /// Let mouse clicks fall through the surface to whatever is under it (the snap ghost).
     pub fn set_click_through(&self) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{

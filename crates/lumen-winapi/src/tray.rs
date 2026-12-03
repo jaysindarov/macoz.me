@@ -26,6 +26,8 @@ use crate::wide::{copy_into, to_wide};
 
 /// Posted to the shell's host window by another Lumen process (`request_quit`).
 pub const WM_QUIT_LUMEN: u32 = WM_APP + 3;
+/// Full Shell Mode: a click on a notification icon shown in the menu bar (wParam index, lParam button).
+const WM_TRAY_CLICK: u32 = WM_APP + 4;
 
 /// Private window message the tray icon posts back to us.
 const WM_TRAY: u32 = WM_APP + 1;
@@ -52,6 +54,9 @@ pub enum HostEvent {
     TaskbarCreated,
     /// A timer set with `HostWindow::set_timer` fired.
     Timer(usize),
+    /// Full Shell Mode: the menu bar asks us to click notification icon `index` (0 = left,
+    /// 1 = right button), see `post_tray_click`.
+    TrayClick { index: usize, button: u32 },
 }
 
 thread_local! {
@@ -179,6 +184,17 @@ impl TrayIcon {
         Ok(Self { data })
     }
 
+    /// A tray icon that is not on any taskbar (Full Shell Mode before our own taskbar accepts it):
+    /// every call on it is a harmless no-op that fails or does nothing.
+    pub fn detached(host: &HostWindow) -> Self {
+        // SAFETY: zeroed POD; the fields are the same ones `add` sets.
+        let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+        data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        data.hWnd = host.hwnd();
+        data.uID = 1;
+        Self { data }
+    }
+
     /// Re-add the icon after Explorer restarted. Windows throws every tray icon away
     /// when it does, and never tells the app except through `TaskbarCreated`.
     pub fn refresh(&self) -> Result<()> {
@@ -246,6 +262,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             push(HostEvent::Quit);
             0
         }
+        WM_TRAY_CLICK => {
+            push(HostEvent::TrayClick {
+                index: wparam,
+                button: lparam as u32,
+            });
+            0
+        }
         WM_HOTKEY => {
             if wparam as i32 == HOTKEY_PANIC {
                 push(HostEvent::RestoreAndQuit);
@@ -307,5 +330,16 @@ pub fn request_quit() -> bool {
     unsafe {
         let host = FindWindowW(class.as_ptr(), null());
         !host.is_null() && PostMessageW(host, WM_QUIT_LUMEN, 0, 0) != 0
+    }
+}
+
+/// Full Shell Mode: ask the shell to click notification icon `index` with `button` (0 left, 1 right).
+pub fn post_tray_click(index: usize, button: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
+    let class = to_wide(lumen_core::ipc::SHELL_WINDOW_CLASS);
+    // SAFETY: `class` is NUL-terminated and outlives the call; a null result is handled.
+    unsafe {
+        let host = FindWindowW(class.as_ptr(), null());
+        !host.is_null() && PostMessageW(host, WM_TRAY_CLICK, index, button as isize) != 0
     }
 }

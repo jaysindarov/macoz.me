@@ -64,6 +64,20 @@ fn main() -> Result<()> {
     }
     let _ = before;
 
+    // If nothing is acting as the shell (a black screen after a failed Full Shell Mode), start
+    // Explorer so the person has a desktop right away.
+    if !lumen_winapi::shellreg::shell_present() {
+        let windir = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
+        let started =
+            std::process::Command::new(std::path::PathBuf::from(windir).join("explorer.exe"))
+                .spawn()
+                .is_ok();
+        reverted.push((
+            "desktop".to_string(),
+            format!("no shell was running; Explorer started: {started}"),
+        ));
+    }
+
     // Only forget what actually came back. An entry we could not revert must survive, or
     // the user's original value is lost for good.
     for (id, _) in &reverted {

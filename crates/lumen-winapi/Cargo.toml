@@ -43,6 +43,7 @@ features = [
     "Win32_Storage_Xps",
     "Win32_System_Time",
     "Win32_System_Pipes",
+    "Win32_System_Console",
     "Win32_System_IO",
     "Win32_Storage_FileSystem",
     "Win32_Security",

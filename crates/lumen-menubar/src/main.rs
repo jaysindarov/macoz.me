@@ -269,6 +269,8 @@ impl Bar {
         } else {
             Vec::new()
         };
+        // Full Shell Mode: the shell is the taskbar and hands us the notification icons.
+        icons.extend(full_shell_icons());
         // Apps that asked to be here come after the mirrored ones. The key carries a short hash of
         // the icon, so a plugin that changes its picture gets a fresh decode.
         let items = self.plugins.as_ref().map(|p| p.items()).unwrap_or_default();
@@ -382,6 +384,18 @@ impl Bar {
         }) else {
             return false;
         };
+        if let Some(index) = icon
+            .key
+            .strip_prefix("full:")
+            .and_then(|k| k.split(':').next())
+            .and_then(|i| i.parse::<usize>().ok())
+        {
+            let b = if button == ClickButton::Right { 1 } else { 0 };
+            if !tray::post_tray_click(index, b) {
+                warn!("the shell did not take the notification-icon click");
+            }
+            return true;
+        }
         if icon.key.starts_with("plugin:") {
             self.plugin_click(&icon.key.clone(), left, button);
             return true;
@@ -1012,6 +1026,46 @@ impl Bar {
     }
 }
 
+/// `WM_APP + 18` from the shell in Full Shell Mode: `tray.json` changed.
+const FULL_TRAY_CHANGED: u32 = 18;
+
+/// Notification icons the shell collected in Full Shell Mode (`%APPDATA%\Lumen\tray.json`).
+/// Keys are `full:<index>:<hash>`; the index is what a click sends back.
+fn full_shell_icons() -> Vec<lumen_core::tray_items::TrayIcon> {
+    let Some(path) = lumen_core::paths::data_dir()
+        .ok()
+        .map(|d| d.join("tray.json"))
+    else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(list) = v.get("icons").and_then(|l| l.as_array()) else {
+        return Vec::new();
+    };
+    list.iter()
+        .enumerate()
+        .filter_map(|(i, e)| {
+            let png = lumen_core::sdk::base64_decode(e.get("png")?.as_str()?)?;
+            let hash = lumen_core::sha256::hex(&png);
+            Some(lumen_core::tray_items::TrayIcon {
+                key: format!("full:{i}:{}", &hash[..8]),
+                executable: String::new(),
+                name: e
+                    .get("tip")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                icon_png: png,
+            })
+        })
+        .collect()
+}
+
 fn main() -> Result<()> {
     dpi::enable_per_monitor_awareness();
     let _log = logging::init("menubar")?;
@@ -1078,6 +1132,11 @@ fn main() -> Result<()> {
             match event {
                 SurfaceEvent::Timer(CLOCK_TIMER) => {
                     if bar.refresh_clock() {
+                        bar.render();
+                    }
+                }
+                SurfaceEvent::AppMessage(FULL_TRAY_CHANGED) => {
+                    if bar.refresh_tray() {
                         bar.render();
                     }
                 }

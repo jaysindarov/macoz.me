@@ -10,6 +10,7 @@ name = "lumen-menubar"
 path = "src/main.rs"
 
 [dependencies]
+serde_json.workspace = true
 lumen-core.workspace = true
 lumen-winapi.workspace = true
 anyhow.workspace = true

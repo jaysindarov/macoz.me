@@ -259,12 +259,14 @@ pub fn sync(config: &Config) -> Result<()> {
     Ok(())
 }
 
-/// Put back everything Lumen changed through [`sync`] (used by `lumen-restore`).
+/// Put back everything Lumen changed: the Windows look (through [`sync`]) and the Full Shell
+/// Mode registration (`shellreg`). Used by `lumen-restore`. Returns how many entries came back.
 pub fn revert_all(ledger: &mut RestoreLedger) -> Result<usize> {
     let before = ledger.changes.len();
     if revert_prefix("look.", ledger)? {
         broadcast();
     }
+    revert_prefix("shell.", ledger)?;
     Ok(before - ledger.changes.len())
 }
 

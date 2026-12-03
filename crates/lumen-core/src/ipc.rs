@@ -25,6 +25,9 @@ pub const SPOTLIGHT_WINDOW_CLASS: &str = "LumenSpotlight";
 pub const SPOTLIGHT_OPEN_SEARCH: u32 = 12;
 pub const SPOTLIGHT_OPEN_APPS: u32 = 13;
 
+/// Window class of the desktop surface (Full Shell Mode). Programs look for `Progman`.
+pub const DESKTOP_WINDOW_CLASS: &str = "Progman";
+
 /// Window class of the window-manager process (snapping, switcher, Mission Control).
 pub const WINDOWS_WINDOW_CLASS: &str = "LumenWindows";
 

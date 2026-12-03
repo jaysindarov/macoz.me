@@ -69,6 +69,7 @@ const SWITCH_FWD_ID: i32 = 40;
 const MISSION_ID: i32 = 42;
 const EXPOSE_ID: i32 = 43;
 const LIGHTS_ID: i32 = 44;
+const WIN_TAB_ID: i32 = 45;
 const SWITCH_TIMER: usize = 4;
 const CORNER_TIMER: usize = 3;
 const SHELL_CREATED: u32 = 1;
@@ -230,6 +231,12 @@ impl Manager {
                     }
                 }
                 None => warn!(key = %key, "not a valid hotkey"),
+            }
+        }
+        // Win+Tab belongs to Explorer's Task View; with Explorer gone it opens Mission Control.
+        if let Some((mods, vk)) = parse_hotkey("win+tab") {
+            if host.register_hotkey(WIN_TAB_ID, mods, vk).is_ok() {
+                info!("Win+Tab opens Mission Control (no Explorer)");
             }
         }
         if self.cfg.traffic_lights {
@@ -604,7 +611,9 @@ fn main() -> Result<()> {
         Ok(msg) => layered::watch_shell_hook(msg),
         Err(err) => warn!(error = %err, "no window events; the switcher order will not follow use"),
     }
-    let _tab_hook = if config.windows.switcher && config.windows.takeover_alt_tab {
+    // In Full Shell Mode there is no Explorer to provide Alt+Tab, so the switcher takes it.
+    let full_shell = lumen_winapi::shellreg::full_shell_running();
+    let _tab_hook = if config.windows.switcher && (config.windows.takeover_alt_tab || full_shell) {
         match wm::AltTabHook::start(&host) {
             Ok(h) => {
                 info!("Alt+Tab taken over by the Lumen switcher");
@@ -690,6 +699,7 @@ fn main() -> Result<()> {
                 SurfaceEvent::Hotkey(SWITCH_BACK_ID) => mgr.open_switcher(true),
                 SurfaceEvent::Hotkey(MISSION_ID) => mgr.open_mission(false),
                 SurfaceEvent::Hotkey(EXPOSE_ID) => mgr.open_mission(true),
+                SurfaceEvent::Hotkey(WIN_TAB_ID) => mgr.open_mission(false),
                 SurfaceEvent::Hotkey(LIGHTS_ID) => {
                     mgr.cfg.traffic_lights = false;
                     mgr.lights.hide();

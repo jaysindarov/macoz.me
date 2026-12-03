@@ -1,0 +1,18 @@
+[package]
+name = "lumen-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "lumen-desktop"
+path = "src/main.rs"
+
+[dependencies]
+lumen-core.workspace = true
+lumen-winapi.workspace = true
+lumen-ui.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tiny-skia = "0.12.0"

@@ -235,6 +235,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "lumen-desktop"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "lumen-core",
+ "lumen-ui",
+ "lumen-winapi",
+ "tiny-skia",
+ "tracing",
+]
+
+[[package]]
 name = "lumen-dock"
 version = "0.1.0"
 dependencies = [
@@ -246,12 +258,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "lumen-guard"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "lumen-core",
+ "lumen-winapi",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "lumen-menubar"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "lumen-core",
  "lumen-winapi",
+ "serde_json",
  "tiny-skia",
  "tracing",
 ]
@@ -337,6 +361,7 @@ dependencies = [
  "anyhow",
  "lumen-core",
  "lumen-winapi",
+ "serde_json",
  "tracing",
 ]
 

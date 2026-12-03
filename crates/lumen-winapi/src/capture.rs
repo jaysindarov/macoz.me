@@ -264,3 +264,39 @@ pub fn windows_within(
     }
     out
 }
+
+/// Draw an icon handle (another program's notification icon, for instance) at `size` pixels.
+/// Icons with an alpha channel keep it; old ones without come back opaque.
+pub fn icon(hicon: u32, size: u32) -> Option<Picture> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DrawIconEx, DI_NORMAL};
+    if hicon == 0 {
+        return None;
+    }
+    let dib = Dib::new(size as i32, size as i32)?;
+    // SAFETY: drawing a (possibly stale) icon handle into our own DIB; failure is reported.
+    let ok = unsafe {
+        DrawIconEx(
+            dib.dc,
+            0,
+            0,
+            hicon as usize as _,
+            size as i32,
+            size as i32,
+            0,
+            std::ptr::null_mut(),
+            DI_NORMAL,
+        )
+    } != 0;
+    if !ok {
+        return None;
+    }
+    let len = (size * size * 4) as usize;
+    // SAFETY: the DIB holds exactly `size*size*4` bytes until it is dropped below.
+    let src = unsafe { std::slice::from_raw_parts(dib.bits, len) }.to_vec();
+    let rgba = lumen_core::pixels::bgra_to_rgba(src);
+    Some(Picture {
+        rgba,
+        width: size,
+        height: size,
+    })
+}

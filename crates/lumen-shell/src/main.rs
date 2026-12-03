@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+mod fullmode;
 mod supervisor;
 mod win32_source;
 
@@ -72,7 +73,28 @@ fn main() -> Result<()> {
     );
 
     let host = HostWindow::create(WINDOW_CLASS)?;
-    let tray = TrayIcon::add(&host, &format!("{APP_NAME} {VERSION}"))?;
+    // Full Shell Mode: Windows started us in place of Explorer (see `lumen-guard`). Provide the
+    // taskbar window other programs look for, before any surface asks for screen space.
+    let full_shell = std::env::args().any(|a| a == "--full-shell");
+    let full = if full_shell { fullmode::start() } else { None };
+    if full.is_some() {
+        // Explorer painted the wallpaper; ask Windows to paint it on the bare desktop instead.
+        lumen_winapi::look::broadcast();
+    }
+    if !full_shell {
+        fullmode::clear_tray_file();
+    }
+    // The tray icon needs a taskbar to put it on. In Full Shell Mode our own taskbar window may
+    // not accept it yet (or at all); the shell must still start, since there is nothing to fall
+    // back to but a black screen, and Ctrl+Alt+Shift+L remains the way out.
+    let tray = match TrayIcon::add(&host, &format!("{APP_NAME} {VERSION}")) {
+        Ok(t) => t,
+        Err(err) if full_shell => {
+            warn!(error = %err, "no tray icon in Full Shell Mode");
+            TrayIcon::detached(&host)
+        }
+        Err(err) => return Err(err),
+    };
 
     match hotkey::register_panic(&host) {
         Ok(()) => info!("panic hotkey registered: Ctrl+Alt+Shift+L"),
@@ -135,6 +157,19 @@ fn main() -> Result<()> {
             supervisor::CHECK_INTERVAL_MS,
         );
     }
+    // Full Shell Mode: nothing else paints the wallpaper or the desktop icons.
+    let mut desktop = supervisor::Supervisor::new(
+        "desktop",
+        "lumen-desktop.exe",
+        lumen_core::ipc::DESKTOP_WINDOW_CLASS,
+    )?;
+    if full.is_some() {
+        desktop.start();
+        host.set_timer(
+            supervisor::DESKTOP_CHECK_TIMER,
+            supervisor::CHECK_INTERVAL_MS,
+        );
+    }
     if config.spotlight.enabled {
         spotlight.start();
         host.set_timer(
@@ -157,7 +192,9 @@ fn main() -> Result<()> {
         );
     }
     if config.dock.enabled {
-        apply_taskbar_autohide(&mut ledger)?;
+        if !full_shell {
+            apply_taskbar_autohide(&mut ledger)?;
+        }
         dock.start();
         host.set_timer(supervisor::DOCK_CHECK_TIMER, supervisor::CHECK_INTERVAL_MS);
     }
@@ -182,8 +219,13 @@ fn main() -> Result<()> {
         panels: &mut panels,
         spotlight: &mut spotlight,
         windows_mgr: &mut windows_mgr,
+        desktop: &mut desktop,
+        full: full.as_ref().map(|(_, s)| s.clone()),
         dock_enabled: config.dock.enabled,
     };
+    if let Some((h, _)) = &full {
+        h.broadcast_created();
+    }
     shell.run();
 
     // Stop the surfaces before restoring: they must release their screen-edge reservations first.
@@ -192,6 +234,7 @@ fn main() -> Result<()> {
     panels.stop();
     spotlight.stop();
     windows_mgr.stop();
+    desktop.stop();
     hotkey::unregister_panic(&host);
     restore_windows_state()?;
     info!("exited cleanly");
@@ -237,6 +280,8 @@ struct Shell<'a> {
     panels: &'a mut supervisor::Supervisor,
     spotlight: &'a mut supervisor::Supervisor,
     windows_mgr: &'a mut supervisor::Supervisor,
+    desktop: &'a mut supervisor::Supervisor,
+    full: Option<fullmode::Shared>,
     dock_enabled: bool,
 }
 
@@ -261,6 +306,7 @@ impl Shell<'_> {
                     HostEvent::Timer(supervisor::PANELS_CHECK_TIMER) => self.panels.check(),
                     HostEvent::Timer(supervisor::SPOTLIGHT_CHECK_TIMER) => self.spotlight.check(),
                     HostEvent::Timer(supervisor::WINDOWS_CHECK_TIMER) => self.windows_mgr.check(),
+                    HostEvent::Timer(supervisor::DESKTOP_CHECK_TIMER) => self.desktop.check(),
                     HostEvent::Timer(supervisor::LOOK_TIMER) => {
                         // Read the file again: the settings app edits it while we run.
                         if let Ok(config) = Config::load_or_create() {
@@ -268,6 +314,14 @@ impl Shell<'_> {
                                 warn!(error = %err, "could not apply the Windows look");
                             }
                             sync_start_at_login(&config);
+                        }
+                        if let Some(f) = &self.full {
+                            fullmode::prune(f);
+                        }
+                    }
+                    HostEvent::TrayClick { index, button } => {
+                        if let Some(f) = &self.full {
+                            fullmode::click(f, index, button);
                         }
                     }
                     HostEvent::Timer(_) => {}
@@ -283,6 +337,7 @@ impl Shell<'_> {
                         self.panels.stop();
                         self.spotlight.stop();
                         self.windows_mgr.stop();
+                        self.desktop.stop();
                         if let Err(err) = restore_windows_state() {
                             error!(error = %err, "restore failed");
                         }
