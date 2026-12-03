@@ -272,6 +272,7 @@ can be denied by Group Policy on managed Pro machines (`knowledge.md` §17.4). B
 graceful empty states, and the policy path must be tested on a domain-joined Pro image.
 **X:** toggles reflect reality within 200 ms of a change made from Windows' own UI;
 no polling loop faster than 1 s; widget layout survives restart and DPI change.
+Open-panel CPU: 0.23 % (Notification Center), 0.47 % (Control Center), release, VM.
 Status: Appearance and Focus follow a change in at most 250 ms (the tick); the 250 ms tick runs
 only while a panel is open, nothing runs while closed (#36). Layout is stored in logical pixels.
 

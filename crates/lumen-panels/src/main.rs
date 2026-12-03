@@ -920,7 +920,7 @@ impl Panels {
             job.peripherals = true;
             self.last_periph = Some(Instant::now());
         }
-        if self.has_widget(WidgetKind::NowPlaying) && self.ticks % 8 == 1 {
+        if self.has_widget(WidgetKind::NowPlaying) && self.ticks % 16 == 1 {
             job.now_playing = true;
         }
         if self.has_widget(WidgetKind::Weather) {
@@ -1476,7 +1476,9 @@ impl Panels {
         let mut changed = dark != self.model.dark_mode || focus != self.model.focus;
         self.model.dark_mode = dark;
         self.model.focus = focus;
-        if self.drag.is_none() {
+        // Audio is read once a second (the budget's floor); the registry values above are cheap.
+        if self.drag.is_none() && self.open == Some(PanelKind::ControlCenter) && self.ticks % 4 == 0
+        {
             if let Some((level, muted, _)) = controls::volume_and_output() {
                 if self.model.volume != Some((level, muted)) {
                     self.model.volume = Some((level, muted));
@@ -1484,7 +1486,13 @@ impl Panels {
                 }
             }
         }
-        if self.ticks % 8 == 0 {
+        // Notifications change rarely; the Control Center's radios and sessions are read faster.
+        let every = if self.open == Some(PanelKind::NotificationCenter) {
+            20
+        } else {
+            8
+        };
+        if self.ticks % every == 0 {
             self.start_read();
         }
         if self.open == Some(PanelKind::NotificationCenter) {

@@ -517,8 +517,7 @@ host-tested only**, and said so here.
 
 Wi-Fi toggle and list, Bluetooth toggle and list, volume, mute, output list, per-app mixer, internal
 and DDC/CI brightness, Now Playing data and transport, laptop and Bluetooth peripheral batteries,
-"use my location" for Weather, denied and Group-Policy-blocked notification access, drag-reorder
-with a real pointer, mouse-wheel scrolling, layout at 125 % DPI, multi-monitor. The Control Center
+"use my location" for Weather, denied and Group-Policy-blocked notification access, mouse-wheel scrolling, layout at 125 % DPI, multi-monitor. The Control Center
 omits any control the PC cannot do, so on this VM it shows only Focus and Appearance.
 
 ## Findings
@@ -532,6 +531,7 @@ omits any control the PC cannot do, so on this VM it shows only Focus and Appear
    established**; it may be specific to this VM.
 3. The consent registry value does not deny the notification listener, so denial is host-tested only.
 4. In Edit mode the remove badge covered widget titles; titles now move right.
+6. **27 % CPU with a panel open** (see Budget) from per-tick audio enumeration; fixed.
 5. Keys also reach the app that has focus (Enter in PowerShell added a prompt line while the panel
    acted on it). Navigation starts only after the first Tab or arrow. Not fixable without taking focus.
 
@@ -547,7 +547,14 @@ Release build, 30 s idle, no panel open (`scripts/vm/guest-idle-all.ps1`):
 | lumen-panels | 0.05 % | 9.1 MB |
 | **total** | **0.52 %** | |
 
+**With a panel open** (release, 20 s): Notification Center **0.23 %**, Control Center **0.47 %** of one core.
+The first measurement was **27 %**: the 250 ms tick re-created the audio endpoint enumerator every
+time, even in the Notification Center. Audio is now read once a second and only in the Control
+Center, the notification list every 5 s, Now Playing every 4 s (finding 6).
+
+Drag-reorder with a real pointer (`drag.ps1`): Weather dragged above Flip Clock and the order
+changed and was saved ([08](phase3/08-widgets-drag-reorder.png)).
+
 The panels process adds about 0.05 % and 9 MB while closed. The total is at the edge of the 0.5 %
 budget (earlier runs without panels measured 0.36–0.53 %, so this is within the VM's noise, not
-a measured regression). The 250 ms refresh tick exists only while a panel is open; its cost
-open was not measured.
+a measured regression). The 250 ms refresh tick exists only while a panel is open.
