@@ -964,3 +964,265 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
 - `GlobalSystemMediaTransportControlsSessionManager`, radios, `IAudioSessionManager2`, WMI
   brightness, DDC/CI, BLE battery and Geolocator could only be written, not run, in the VM
   (no audio, radio, panel, battery or location hardware). See the Phase 3 report.
+
+---
+
+## 19. HANDOVER — where everything stands (written 2026-12-04 at the end of a long session)
+
+This section is for whoever (a fresh Claude session, or the human) continues next. It is written to
+be read first. Everything below was true when the section was written; check `git log` and
+`git status` before trusting any "not committed" claim.
+
+### 19.1 Where the code is
+
+| Thing | State |
+|---|---|
+| Repo | `/Users/jaysindar/something`, GitHub `jaysindarov/macoz.me` (the name does not match the project; the repo is the right one, the human created it) |
+| `master` | contains Phases 0–7. The human **pushed and merged PR #1** (`lumen-phases-3-to-7`, merge commit `c9fefeb`). |
+| `lumen-phase-8` (current branch, local only) | `5df075b` Phase 8 (bar SDK + automations, committed) and `4608684` Phase 9 work in progress (committed). **Not pushed.** This sandbox's `gh`/git got `403 Permission denied` on push; the human pushes. Ask them to push `lumen-phase-8` and open a PR (title idea: "Phases 8 and 9 (WIP): bar SDK, automations, Full Shell Mode"). |
+| Working tree | clean when this was written |
+| Host tests | `cargo test -p lumen-core` = **344 pass**; `cargo test -p lumen-sdk` = 3 + 1 doctest |
+| Lints | `RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets --target {aarch64,x86_64}-pc-windows-msvc` clean; `scripts/check-unsafe-boundary.sh` and `scripts/check-no-os-branching.sh` pass |
+| Never done | the code has **never been linked or run on x64**, only aarch64 in the UTM VM |
+
+Standing rules the human set (keep following them): chat replies caveman-terse; code, commits and PR
+text normal; commit messages end with `Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>`; PR bodies
+end with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`; keep the task list current; confirm
+before security-setting changes; never put the user's email in external requests; no Apple assets;
+be honest about what the VM cannot verify; never `kill explorer.exe` except in deliberate VM tests.
+
+### 19.2 Phase by phase (what exists, what was proven, what was not)
+
+Reports with evidence: `docs/phase1-test-report.md` (all phases, appended in order) and screenshots under
+`docs/phase{1..9}/`. Decisions: §12 table (#1–#44 plus the Phase 9 notes in §19.4). Checklists: `plan.md`
+(statuses were kept up to date through Phase 8; Phase 9's block still says "not started", update it).
+
+- **Phases 0–3** (shell host, dock, menu bar, Control/Notification Center, widgets): built; hardware-only parts
+  were never run (Wi-Fi, Bluetooth, volume, brightness, Now Playing, batteries, location, denied notification
+  access, 125 % and above DPI, second monitor).
+- **Phase 4** (Spotlight, Launchpad): built and run. Not verified: 1M-file index latency, uninstall of a real
+  removable app, drag-to-page-edge, currency rates (opt-in fetch **not built**), Everything integration (**not
+  built**), real shell PDF thumbnails (Windows.Data.Pdf path is used).
+- **Phase 5** (snap, switcher, Mission Control, Exposé, Spaces bar, gestures, hot corners, chrome): built.
+  Verified: snap hotkeys (letter keys only), drag-to-edge, Mission Control, Exposé, click-to-focus, a hot corner,
+  the switcher opening/rendering (log only, never on screen), traffic lights drawn. **Not verified:** the
+  switcher on screen, the snap ghost preview on screen, arrow-key hotkeys, touchpad gestures (no touchpad; the
+  HID reading code in `lumen-winapi/src/touchpad.rs` has never run), title-bar recolour (no visible effect seen),
+  traffic-light button clicks, Mica on foreign windows, Spaces on a multi-desktop 24H2 PC (Spaces turns itself off
+  there: Windows 24H2 does not write `VirtualDesktopIDs`), next-monitor, DPI > 100 %, windows run as admin.
+- **Phase 6** (settings app, theme/accent, cursors/sounds/wallpaper, onboarding, UIA, reduced motion, Uzbek):
+  built and run. Registry diff before apply vs after restore was **identical**. Not verified: Narrator, high
+  contrast, the sunset flip at dusk, Mica, the cursor files being used, light-theme settings app, Uzbek beyond the
+  settings app (menu bar/dock text are English only; Uzbek strings never reviewed by a native speaker).
+- **Phase 7** (installer, uninstall, update rules, scrubbed crash reports, release docs): built; VM
+  install/run/uninstall left registry and folders identical. **Not possible from this sandbox:** code-signing
+  certificate and signing, SmartScreen/Defender reputation, Velopack (deliberately not adopted, #43), update
+  downloader and delta packages, a freshly imaged machine, the real app zoo (Chrome, Office, Spotify, Steam…),
+  licensing (undecided), a stranger test.
+- **Phase 8** (bar SDK, automations): built and run (approval prompt, item in bar, menu, command delivered,
+  hotkey/time/opened automation rules). **Not built:** file manager, calendar/mail integrations, phone pairing,
+  Stage Manager layouts, widget host, gallery, plugin `label` drawing, non-Rust SDK bindings. Not verified:
+  app-menu path with a real window, two plugins at once, a plugin that stops reading, `appearance`/web-address
+  `open` steps, day-of-week limits, a PC sleeping through a timed rule.
+- **Phase 9** (Full Shell Mode): **in progress**, see 19.3.
+
+### 19.3 Phase 9 — exactly where it stopped
+
+**Verified in the VM (evidence in `docs/phase9/`, report section still to write):**
+1. `lumen-guard` watchdog rules, host-tested (`lumen-core/src/guard.rs`, 7 tests incl. a 20-round simulation).
+2. `scripts/vm/guest-guard-test.ps1`: 20 forced start-up failures (exit 2, panic, killed hang, a clean quit as the
+   last round) each ended at a running stand-in "Explorer" in 2.2–2.8 s (**20/20**). The stand-in programs are
+   `crates/lumen-guard/examples/fake-shell.rs` and `fake-explorer.rs`.
+3. A **real** Winlogon test: `lumen-guard --enable --yes`, reboot. Windows honoured the per-user
+   `HKCU\...\Winlogon\Shell` value (this VM: Windows 11 build 26300 "26H2", arm64) and started the guard. The first
+   run's shell died at once (it could not add its own tray icon without a taskbar); the guard gave up after 3 fast
+   failures, removed the registration, started Explorer. No human help. (`01`, `02` screenshots may be missing; `03`
+   and `04` exist.)
+4. After fixing that (`TrayIcon::detached`), a real sign-in ran **Lumen's menu bar and dock with no Explorer and no
+   Windows taskbar** (`docs/phase9/03-full-shell-running.png`), and **Ctrl+Alt+Shift+L** returned to Explorer with
+   the wallpaper and desktop icons back (`04`). The shell logged the real `Shell_NotifyIcon` and appbar messages.
+
+**Decoded wire formats (from real traffic, now in `lumen-core/src/fullshell.rs`):**
+- Appbar (`WM_COPYDATA` `dwData == 0`, 64 bytes): `APPBARDATA` 40 bytes (cbSize, hWnd (32-bit value), callback,
+  edge, 16-byte rect, 64-bit lParam), `dwMessage` at 40, **64-bit shared-memory handle at 48**, **process id at 56**.
+  The 4-byte shared-handle offset used in the first draft was wrong; fixed, with a test from a real message
+  (ABM_GETSTATE 4, ABM_SETSTATE 10 with lParam 2). **The reply path (`write_appbar_rect` into `SHLockShared`
+  memory, rect at offset 16) is still an assumption** — never seen working.
+- Notification icon (`dwData == 1`): signature `0x34753423`, message (NIM_*), then `NOTIFYICONDATA` with 32-bit
+  handles: cbSize 956, hWnd, uID, uFlags, callback, hIcon at 32.., tip UTF-16 at offset 32, state at 288, version at
+  808, guid at 944. Payload len was 1484 (larger than the struct).
+
+**Written, compiles, lints clean, NEVER RUN (this is the first thing to test):**
+- `lumen-winapi/src/trayhost.rs`: `Shell_TrayWnd` window, `TaskbarCreated` broadcast, `write_appbar_rect`,
+  `set_work_area`, `send_tray_callback`, `window_alive`.
+- `lumen-shell/src/fullmode.rs`: handles appbar messages (NEW/REMOVE/QUERYPOS/SETPOS/GETSTATE…), recomputes the work
+  area per monitor from the registered bars, keeps the notification icons, draws each hIcon to a PNG
+  (`capture::icon`), writes `%APPDATA%\Lumen\tray.json`, posts `WM_APP+18` to the menu bar; clicks come back as
+  `HostEvent::TrayClick` (`WM_APP+4` posted by `tray::post_tray_click`) and are delivered to the icon's program.
+- `lumen-menubar`: reads `tray.json` (`full_shell_icons`), shows those icons (keys `full:<i>:<hash>`), sends clicks to
+  the shell.
+- `lumen-desktop` (new crate, supervised by the shell in Full Shell Mode, class `Progman`): wallpaper from
+  `HKCU\Control Panel\Desktop\WallPaper` (via the shell image factory), icon grid from the user's and public
+  Desktop folders (`lumen-core/src/desktop_icons.rs`, 6 tests), double-click opens, right-click menus
+  (Open / Show in File Explorer / Properties / Move to Recycle Bin; New Folder / Refresh / Display Settings /
+  Lumen Settings), dropped files copied to the Desktop folder, 5-second folder-timestamp refresh.
+  `LayeredWindow::send_to_bottom` keeps it under every window.
+- `lumen-missioncontrol`: in Full Shell Mode it takes Alt+Tab (the keyboard hook turns on by itself) and registers
+  **Win+Tab → Mission Control** (registration may fail; unknown).
+- `lumen-shell` `--full-shell`: skips hiding the Windows taskbar, creates the taskbar window **before** the tray
+  icon, calls `look::broadcast()` to ask Windows to repaint the wallpaper, starts `lumen-desktop`.
+- `lumen-restore`: reverts `shell.*` ledger entries and **starts Explorer if no `Shell_TrayWnd` exists**.
+- `lumen-guard` is a GUI-subsystem program (`#![windows_subsystem = "windows"]`, `console::attach_parent`) so no
+  console sits on the desktop at sign-in.
+
+**Known design facts / decisions to confirm:**
+- Quitting Lumen in Full Shell Mode **removes the registration** (the shell's normal exit calls `look::revert_all`,
+  which also reverts `shell.*`). Result: a plain quit or the panic hotkey means the next sign-in is plain Explorer.
+  The guard's "ExplorerThisSession" path therefore rarely leaves the registration in place. Decide whether that is
+  wanted (it is the safe choice) and document it in the Settings text.
+- Guard rules (`lumen_core::guard`): a run shorter than 20 s ending non-zero is a fast failure; 3 in a row give up;
+  a run ≥ 60 s is healthy and resets the count; exit code 0 = "Quit" → Explorer for the session; Safe Mode
+  (`SM_CLEANBOOT`) and an empty `%APPDATA%\Lumen\guard.disabled` file go straight to Explorer; the persisted
+  count lives in `%APPDATA%\Lumen\guard.json` and is cleared by a 60-second timer thread. The guard must never
+  exit (a Windows session ends when its shell exits), so after giving up it supervises Explorer forever.
+- `lumen-guard --explorer <path>` exists **for tests only** (runs that program instead of Explorer).
+
+**Still to do for Phase 9 (development):**
+1. Deploy and test everything under "never run" above in a real Full Shell session: appbar replies and work area
+   (does a maximized window stop above the dock and below the bar?), notification icons appearing in the bar and
+   clicks reaching programs, desktop wallpaper and icons, Win+Tab, Alt+Tab, `explorer.exe` file windows and "Show
+   in File Explorer" (does explorer.exe start as a *second shell* when our `Shell_TrayWnd` exists? must not),
+   common file dialogs, launching apps by `shell:AppsFolder`, Win+E/Win+R/Win+L/Ctrl+Shift+Esc, Start menu (gone:
+   Launchpad/Spotlight replace it), Windows' own tray icons (volume/network come from Explorer's system tray and
+   will be missing; Control Center covers some), toasts/Action Center, sign-out/lock/switch-user from the Lumen menu.
+2. Verify the appbar reply format (`write_appbar_rect`), or replace it (another approach: the bars compute their own
+   rectangles and ignore the reply).
+3. Add `lumen-guard` and `lumen-desktop` to: `scripts/package.ps1` program list, `scripts/vm/install-test.sh`
+   (EXES list), `lumen-setup`'s `stop_lumen` name list, the installer docs; supervise nothing else.
+4. A Settings entry (Restore page or a new "Advanced" page) with a **warning dialog** to turn Full Shell Mode on/off
+   (CLI today: `lumen-guard --enable [--yes]`, `--disable`, `--status`), and an onboarding mention (or deliberately none).
+5. Desktop polish: remember icon positions, drag, multi-select, rename, This PC / Recycle Bin icons, multi-monitor.
+6. Real-session forced-failure tests (the plan's acceptance is "20 forced-failure tests (kill the shell at start-up)
+   all recover"): only the stand-in version ran 20×; the real Winlogon path ran once. Repeat with the real
+   `lumen-shell.exe`, killing it at sign-in ~20 times (script it; each iteration is a reboot).
+7. Safe Mode path, `guard.disabled` path, and `lumen-restore` run from Task Manager "Run new task" during a real
+   black screen: never exercised.
+8. Documentation: decision **#45** in §12 (Full Shell Mode shape: guard as the registered shell; recovery layers;
+   quit removes the registration), a Phase 9 section in `docs/phase1-test-report.md`, a user-facing recovery guide in
+   `docs/site/` (Safe Mode, Task Manager, `guard.disabled`, `lumen-restore`), update `plan.md` Phase 9 block and the
+   "R/X" line honestly, refresh `README.md` (its Status section still describes Phase 1).
+
+**The plan itself says** Phase 9 "only starts once 1.0 is stable and Coexist Mode is proven". Neither has been
+proven on real hardware. Ship nothing of Phase 9 without a physical-PC pass and the recovery story re-tested.
+
+### 19.4 Test-harness knowledge (this cost hours; read before touching the VM)
+
+VM: UTM, name `lumen-win11`, Windows 11 Pro arm64 build 26300, local admin `lumen` with no password, auto-logon,
+1024×768 single display. Repo is synced to `C:\Users\lumen\lumen`. Scripts: `scripts/vm/*`; `docs/vm-setup.md`,
+`docs/testing-on-windows.md`.
+
+- **The guest agent is flaky.** `vmrun.sh` (user session) and `vmrun.sh -s` (SYSTEM) both go through `utmctl exec`.
+  After a fresh boot it answers for a few minutes, then often returns `Timed out waiting for RPC` for the rest of
+  the session; stopping/starting the VM fixes it. Hammering it with polling loops makes things worse; stale
+  background `utmctl` calls clog UTM (`Connection is invalid (-609)`): kill them (`pkill -f "utmctl exec"`).
+  **Do all guest work in short bursts right after boot**, or start a *detached* guest pipeline
+  (`scripts/vm/guest-deploy-fullshell.ps1`: build, `--enable`, reboot) from `scripts/vm/boot-and-deploy.sh`
+  (restart VM → wait for agent → sync → start the pipeline). This script was running when the session ended and was
+  killed before it started the pipeline: **the VM was left in Explorer mode with no Lumen registered and no Lumen
+  processes running.**
+- A forced VM stop (`utmctl stop --force`) triggers Windows Update/recovery and a long boot (10–15 min). Prefer
+  `utmctl stop lumen-win11 --request`.
+- UTM keystrokes/screenshots (`vmtype.sh`, `vmshot.sh`, `vmclick.sh x y`) work without the guest agent, so they are
+  the reliable way to look at and drive a Full Shell session. `vmtype.sh -k l control option shift` = the panic hotkey.
+  Special keys: pass the character (`$'\e'`, `$'\t'`, `$'\r'`); arrows cannot be sent.
+- **`cargo build --workspace --examples` builds ONLY examples**, not the programs. Use `--bins --examples` (bit us
+  three times). `scripts/vm/quick-cycle.sh` and `sdk-test.sh` already do; `spot-cycle.sh` waits for `lumen-panels`
+  and hangs when panels are disabled in the config.
+- Source sync (`sync-to-vm.sh`) now pushes a uniquely named tar (an interrupted push leaves the old name locked).
+  A sync that fails prints nothing useful: check `findstr` on a changed file in the VM.
+- `vmrun.sh` quoting: nested quotes break; put logic in a `scripts/vm/guest-*.ps1` file and run it with
+  `powershell -ExecutionPolicy Bypass -File ...`. Never `sleep N` followed by more commands in the tool (blocked);
+  use a Monitor/until-loop or `run_in_background`.
+- The VM's **package-installed `lumen-panels.exe` is an old build**; it rejects newer config sections
+  (`deny_unknown_fields`) and rewrites `config.toml` to defaults (moving the old one to `config.toml.bad`). The test
+  config has `[panels] enabled = false` for that reason (`scripts/vm/guest-windows-config.ps1 -NoPanels`). Rebuild
+  the package (`scripts/windows/lumen-package.ps1 -Install`, which trusts a self-signed cert: a decision for the
+  human) before testing panels with the current config.
+- Many screenshots show a leftover harness console window and the Settings walkthrough (it opens whenever
+  `general.onboarded` is false, which a config reset sets).
+- VM leftovers: two extra virtual desktops (from clicking "+"), `C:\lumen\*` test folders (`guardtest`, tars, snaps),
+  `C:\Users\lumen\AppData\Roaming\Lumen\{crashes,look,logs,tray.json…}`, Notepad/Explorer windows from tests.
+  `config.toml` there has windows features partly enabled (traffic lights, hot corners) from Phase 5 tests.
+- Recovery net if the VM ever boots to a black screen: Ctrl+Alt+Shift+L; else wait (guard gives up in ~3 s);
+  else `scripts/vm/guest-recover-shell.ps1` as SYSTEM removes the per-user shell value; else
+  `lumen-restore.exe`; else create `%APPDATA%\Lumen\guard.disabled`.
+
+### 19.5 What is left, as one list (development)
+
+1. **Phase 9**: everything in 19.3 "Still to do".
+2. **Phase 8 gaps** (only if wanted): see 19.2. The biggest are the file manager and Stage Manager layouts; both are
+   projects of their own.
+3. **Cross-cutting polish noticed along the way:**
+   - `label` on SDK plugin items is accepted but not drawn.
+   - Spotlight currency conversion rate fetch (opt-in) is not implemented.
+   - Menu bar and dock text are English only; only the settings app is translated.
+   - High contrast, UIA names and full keyboard navigation cover the settings app only, not the dock/bar/panels.
+   - Mica/rounded corners cannot apply to Lumen's own layered windows (documented limitation).
+   - `lumen-core` still carries `Caps.webview2` (unused now).
+   - Automations: no UI; the file is hand-edited (`docs/automations.md`).
+   - The switcher shows captures taken at open, not live thumbnails.
+4. **Release engineering** (needs the human): a code-signing certificate, a download host and update feed, a signed
+   MSIX for the notification panel, Velopack or a downloader decision (#43), SmartScreen/Defender submissions, a
+   publisher identity, a licensing decision, a trademark search for the "Lumen" name (still a placeholder).
+5. **Housekeeping:** push `lumen-phase-8`, open the PR; refresh `README.md`; update `plan.md` Phase 9; decide the
+   quit-removes-registration behaviour; add decision #45.
+
+### 19.6 What is left (testing)
+
+1. **A real PC pass, ideally two or three machines**, for everything the VM cannot show: Wi-Fi/Bluetooth/volume/
+   brightness/battery/Now Playing/location, a precision touchpad (gestures, three different pads is the plan's
+   bar), multiple monitors, 125–200 % DPI, laptop vs desktop, x64 (never run), Windows 11 Home, a domain-joined Pro,
+   builds 21H2/22H2/23H2 (only 24H2/26300 seen), Narrator, high contrast, a second language reviewed by a native
+   speaker, the app zoo (Chrome, Firefox, Edge, Telegram, WhatsApp, Discord, Office, Acrobat, Spotify, Steam + a
+   full-screen game, VS Code, an Electron app, a UWP app, Windows Terminal/WSL, anything with a custom tray menu).
+2. **Performance budget pass on release builds** (§10): the last measured idle total was 0.47 % with panels off
+   (budget 0.5 %); measure again with panels on, with the window manager's hot-corner timer, with the SDK pipe thread,
+   in Full Shell Mode (desktop surface + taskbar host), and memory totals; dock frame times (the debug build showed
+   ~280 ms frames while busy; the release build was fine earlier).
+3. **Phase 9 tests**: 19.3 items 1, 6, 7; plus "stranger test" style: a clean machine, run the installer, enable Full
+   Shell Mode, break it on purpose, recover without instructions.
+4. **Re-run the install/uninstall registry+folder diff** (`scripts/vm/install-test.sh`) after Phase 9 adds programs.
+5. **Unverified items listed per phase in 19.2** (each has a line in `docs/phase1-test-report.md` under "Not
+   verified").
+
+### 19.7 Where to start tomorrow (suggested order)
+
+1. `git status`, `git log --oneline -5`; confirm the branch is `lumen-phase-8` and clean. Ask the human whether
+   `lumen-phase-8` was pushed/merged (they said they would push). Make a fresh branch from `master` if it was merged.
+2. `cargo test -p lumen-core` and both clippy targets (see 19.1) to confirm the green baseline.
+3. Bring the VM up cleanly: `utmctl stop lumen-win11 --request`, `utmctl start lumen-win11`; do **not** poll the agent
+   in a loop. Run `scripts/vm/boot-and-deploy.sh` (or do the steps by hand in one quick burst). It builds the current
+   tree in the VM, runs `lumen-guard --enable --yes`, reboots into Full Shell Mode, and from then on use only
+   `vmshot.sh` / `vmtype.sh` / `vmclick.sh`. Keep the recovery net (19.4) in mind.
+4. In that session check, in this order, taking a screenshot of each: bar + dock visible; **work area** (open a
+   window and maximize it: it must not cover the bar or dock); wallpaper and desktop icons; a tray icon from a
+   program that makes one (OneDrive is in the VM's start-up list; or Notepad++-style apps); right-click the desktop;
+   Win+Tab; Alt+Tab; open File Explorer through the dock; a file dialog from Notepad (File > Open). Fix what breaks;
+   the likeliest first failures are `write_appbar_rect`, `Progman` window class conflicts, and explorer.exe grabbing
+   the shell role.
+5. Then the packaging/Settings/doc items (19.3 items 3, 4, 8), then the scripted 20× real-session failure test, then
+   Safe Mode.
+6. Commit in small steps (the Phase 9 test report with screenshots, decision #45, plan block), push, PR.
+7. When Phase 9 is honestly done or parked: decide with the human whether to do Phase 8 leftovers, the real-hardware
+   pass, or release work (certificate!). Phase 9's own plan text says to wait for a proven 1.0 first, so the real-PC
+   pass should probably come **before** shipping Full Shell Mode at all.
+
+### 19.8 Other pointers
+
+- Phase test reports: `docs/phase1-test-report.md` (one long file; Phase N sections in order). Screenshots:
+  `docs/phase*/`.
+- Design docs: `docs/status-item-plugin-api-sketch.md` (now superseded by `docs/sdk.md`), `docs/widget-sdk-sketch.md`
+  (has an "Update" paragraph), `docs/sdk.md`, `docs/automations.md`, `docs/release.md`, `docs/compatibility.md`,
+  `docs/site/*` (user-facing pages), `docs/adr/`.
+- The human is in Uzbekistan (Tashkent time zone, `huquqchi.brat` Instagram); they test on a Mac with UTM.
+- CI/release workflows are in `.github/workflows/` and have **never run**.

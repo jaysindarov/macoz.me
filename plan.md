@@ -447,6 +447,18 @@ a required reboot-recovery explanation, and nothing less.
 **X:** 20 forced-failure tests (kill the shell process at startup) all recover to a
 working Explorer desktop without user expertise.
 
+Phase 9 status (2026-12-04, work in progress, see `knowledge.md` section 19 for the full handover):
+- [x] Recovery watchdog `lumen-guard` + registration through the restore ledger + `lumen-restore` starting Explorer:
+      built; 20/20 stand-in forced failures and one real Winlogon give-up recovered in the VM.
+- [~] `lumen-shell` as the per-user Winlogon shell: ran for real (bar + dock, no Explorer); panic hotkey returned to Explorer.
+- [~] Own `Shell_TrayWnd` (appbars, notification icons): written, **never run**.
+- [~] Desktop window, wallpaper, icons, context menu, drag-drop: written (`lumen-desktop`), **never run**.
+- [~] Alt-Tab and Win+Tab replacements: written, **never run in Full Shell Mode**.
+- [ ] File dialogs / Explorer file windows verified in Full Shell Mode.
+- [ ] Safe Mode path, `guard.disabled`, `lumen-restore` from Task Manager: untested.
+- [ ] 20 forced failures with the real shell (not the stand-in): not done.
+- [ ] Settings entry with warning, installer/package updates, docs, decision #45, test report.
+
 ---
 
 ## Working order & dependencies
