@@ -157,6 +157,8 @@ fn main() -> Result<()> {
                     info!("close requested");
                     break 'run;
                 }
+                // Input-window events only reach the Spotlight process.
+                _ => {}
             }
         }
         // Time a popup menu was open is the user's, not ours.

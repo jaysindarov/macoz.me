@@ -14,7 +14,7 @@ use lumen_core::widgets::{
 };
 use tiny_skia::{FillRule, FilterQuality, Pattern, Pixmap, SpreadMode, Transform};
 
-use crate::ui::*;
+use lumen_ui::*;
 
 /// What the Weather widget has to show.
 #[derive(Clone, Debug, Default)]

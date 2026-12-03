@@ -15,6 +15,37 @@ pub struct Config {
     pub dock: Dock,
     pub menubar: MenuBar,
     pub panels: Panels,
+    pub spotlight: Spotlight,
+}
+
+/// Search (Spotlight) and the apps view (`plan.md` Phase 4).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Spotlight {
+    pub enabled: bool,
+    /// The key that opens search, as `ctrl+space`, `alt+space`, `win+shift+s` ...
+    pub hotkey: String,
+    /// Web search address with `{}` for the words; empty turns the web row off.
+    pub web_search_url: String,
+    /// Fetch exchange rates for currency conversion (sends only the currency codes). Off by default.
+    pub currency_rates: bool,
+    /// Keep a short history of copied text so it can be searched. Off clears it and stops recording.
+    pub clipboard_history: bool,
+    /// Remember what you open so it ranks first. Stays on this PC.
+    pub learn_from_usage: bool,
+}
+
+impl Default for Spotlight {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hotkey: "ctrl+space".to_string(),
+            web_search_url: crate::search::DEFAULT_WEB_TEMPLATE.to_string(),
+            currency_rates: false,
+            clipboard_history: true,
+            learn_from_usage: true,
+        }
+    }
 }
 
 /// Control Center and Notification Center (`plan.md` Phase 3).
@@ -125,6 +156,7 @@ impl Default for Config {
             dock: Dock::default(),
             menubar: MenuBar::default(),
             panels: Panels::default(),
+            spotlight: Spotlight::default(),
         }
     }
 }

@@ -267,6 +267,7 @@ dependencies = [
  "anyhow",
  "jpeg-decoder",
  "lumen-core",
+ "lumen-ui",
  "lumen-winapi",
  "png 0.17.16",
  "tiny-skia",
@@ -299,6 +300,22 @@ dependencies = [
 [[package]]
 name = "lumen-spotlight"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "lumen-core",
+ "lumen-ui",
+ "lumen-winapi",
+ "tiny-skia",
+ "tracing",
+]
+
+[[package]]
+name = "lumen-ui"
+version = "0.1.0"
+dependencies = [
+ "lumen-core",
+ "tiny-skia",
+]
 
 [[package]]
 name = "lumen-winapi"

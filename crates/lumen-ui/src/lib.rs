@@ -1,4 +1,6 @@
-//! Drawing primitives shared by the panels: colours, text, rounded shapes, icon glyphs.
+//! Drawing primitives shared by the panels and Spotlight: colours, text, rounded shapes, icon glyphs.
+
+#![forbid(unsafe_code)]
 
 use lumen_core::panels::Box2;
 use lumen_core::text::Fonts;

@@ -107,6 +107,18 @@ fn main() -> Result<()> {
         "lumen-panels.exe",
         lumen_core::ipc::PANELS_WINDOW_CLASS,
     )?;
+    let mut spotlight = supervisor::Supervisor::new(
+        "search",
+        "lumen-spotlight.exe",
+        lumen_core::ipc::SPOTLIGHT_WINDOW_CLASS,
+    )?;
+    if config.spotlight.enabled {
+        spotlight.start();
+        host.set_timer(
+            supervisor::SPOTLIGHT_CHECK_TIMER,
+            supervisor::CHECK_INTERVAL_MS,
+        );
+    }
     if config.panels.enabled {
         // With the Lumen package installed the panels start through it and get package
         // identity, which Windows requires for reading notifications.
@@ -145,6 +157,7 @@ fn main() -> Result<()> {
         dock: &mut dock,
         menubar: &mut menubar,
         panels: &mut panels,
+        spotlight: &mut spotlight,
         dock_enabled: config.dock.enabled,
     };
     shell.run();
@@ -153,6 +166,7 @@ fn main() -> Result<()> {
     dock.stop();
     menubar.stop();
     panels.stop();
+    spotlight.stop();
     hotkey::unregister_panic(&host);
     restore_windows_state()?;
     info!("exited cleanly");
@@ -196,6 +210,7 @@ struct Shell<'a> {
     dock: &'a mut supervisor::Supervisor,
     menubar: &'a mut supervisor::Supervisor,
     panels: &'a mut supervisor::Supervisor,
+    spotlight: &'a mut supervisor::Supervisor,
     dock_enabled: bool,
 }
 
@@ -218,6 +233,7 @@ impl Shell<'_> {
                     HostEvent::Timer(supervisor::DOCK_CHECK_TIMER) => self.dock.check(),
                     HostEvent::Timer(supervisor::MENUBAR_CHECK_TIMER) => self.menubar.check(),
                     HostEvent::Timer(supervisor::PANELS_CHECK_TIMER) => self.panels.check(),
+                    HostEvent::Timer(supervisor::SPOTLIGHT_CHECK_TIMER) => self.spotlight.check(),
                     HostEvent::Timer(_) => {}
                     HostEvent::About => self.show_about(),
                     HostEvent::Quit => {
@@ -229,6 +245,7 @@ impl Shell<'_> {
                         self.dock.stop();
                         self.menubar.stop();
                         self.panels.stop();
+                        self.spotlight.stop();
                         if let Err(err) = restore_windows_state() {
                             error!(error = %err, "restore failed");
                         }

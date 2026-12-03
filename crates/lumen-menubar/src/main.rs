@@ -649,6 +649,17 @@ impl Bar {
                     apps::shell_open_detached("ms-settings:".to_string());
                 }
             }
+            Some(ItemKind::Spotlight) => {
+                self.close_popover();
+                layered::allow_foreground_for(lumen_core::ipc::SPOTLIGHT_WINDOW_CLASS);
+                if !layered::post_to_surface(
+                    lumen_core::ipc::SPOTLIGHT_WINDOW_CLASS,
+                    lumen_core::ipc::SPOTLIGHT_OPEN_SEARCH,
+                ) {
+                    info!("the search process is not running; opening Windows search instead");
+                    apps::shell_open_detached("search-ms:".to_string());
+                }
+            }
             Some(kind) => {
                 self.close_popover();
                 if let Some(uri) = settings_uri(kind) {

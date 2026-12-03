@@ -10,4 +10,9 @@ name = "lumen-spotlight"
 path = "src/main.rs"
 
 [dependencies]
-# Dependencies arrive with this crate's phase.
+lumen-core.workspace = true
+lumen-winapi.workspace = true
+lumen-ui.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tiny-skia = "0.12.0"

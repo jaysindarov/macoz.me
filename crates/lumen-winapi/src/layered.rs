@@ -107,6 +107,21 @@ pub enum SurfaceEvent {
     FullscreenApp(bool),
     /// Someone asked the window to close (`WM_CLOSE`), e.g. the shell shutting down.
     CloseRequested,
+    /// A key went down in an input window (`create_input`): virtual-key code and modifiers.
+    Key {
+        vk: u32,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+    },
+    /// A character was typed in an input window (after keyboard layout and IME).
+    Char(char),
+    /// An input window lost the foreground (the user clicked elsewhere or switched apps).
+    Deactivated,
+    /// A hotkey from `register_hotkey` was pressed.
+    Hotkey(i32),
+    /// The clipboard's contents changed (`watch_clipboard`).
+    ClipboardChanged,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +135,10 @@ thread_local! {
     static SHELL_HOOK_MSG: Cell<u32> = const { Cell::new(0) };
     static TASKBAR_CREATED_MSG: Cell<u32> = const { Cell::new(0) };
     static TRACKING_LEAVE: Cell<bool> = const { Cell::new(false) };
+    /// This process's surface takes keyboard focus (`create_input`).
+    static ACTIVATABLE: Cell<bool> = const { Cell::new(false) };
+    /// First half of a surrogate pair typed as two `WM_CHAR`s.
+    static HIGH_SURROGATE: Cell<u16> = const { Cell::new(0) };
 }
 
 pub(crate) fn push(event: SurfaceEvent) {
@@ -209,6 +228,17 @@ impl OwnedWindow for LayeredWindow {
 
 impl LayeredWindow {
     pub fn create(class_name: &str, title: &str) -> Result<Self> {
+        Self::create_with(class_name, title, false)
+    }
+
+    /// A surface that takes keyboard focus when activated (Spotlight): it receives `Key`,
+    /// `Char` and `Deactivated`, and clicking it activates it. Everything else matches `create`.
+    pub fn create_input(class_name: &str, title: &str) -> Result<Self> {
+        ACTIVATABLE.with(|a| a.set(true));
+        Self::create_with(class_name, title, true)
+    }
+
+    fn create_with(class_name: &str, title: &str, activatable: bool) -> Result<Self> {
         let class = to_wide(class_name);
         let title = to_wide(title);
         // SAFETY: standard class registration and window creation; buffers outlive calls.
@@ -223,7 +253,10 @@ impl LayeredWindow {
                 bail!("RegisterClassW failed for {class_name}");
             }
             CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                WS_EX_LAYERED
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_TOPMOST
+                    | if activatable { 0 } else { WS_EX_NOACTIVATE },
                 class.as_ptr(),
                 title.as_ptr(),
                 WS_POPUP,
@@ -354,6 +387,78 @@ impl LayeredWindow {
         }
         self.shown.set(visible);
         self.hidden.set(!visible);
+    }
+
+    /// Show the surface and take the foreground so it receives typing (input windows). Works
+    /// right after a hotkey, which counts as the user's input.
+    pub fn activate(&self) {
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow, SW_SHOW,
+        };
+        // SAFETY: our own live window; the thread-input attach is undone before returning.
+        unsafe {
+            ShowWindow(self.hwnd, SW_SHOW);
+            if SetForegroundWindow(self.hwnd) == 0 {
+                // Windows refuses when another thread owns the foreground; borrow its input queue
+                // for the moment it takes to ask again.
+                let front = GetForegroundWindow();
+                let their = GetWindowThreadProcessId(front, null_mut());
+                let ours = GetCurrentThreadId();
+                if their != 0 && their != ours {
+                    windows_sys::Win32::System::Threading::AttachThreadInput(ours, their, 1);
+                    SetForegroundWindow(self.hwnd);
+                    windows_sys::Win32::System::Threading::AttachThreadInput(ours, their, 0);
+                }
+            }
+            if self.hwnd != GetForegroundWindow() {
+                // Last resort: a synthetic Alt tap makes Windows treat us as having had input.
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                    keybd_event, KEYEVENTF_KEYUP, VK_MENU,
+                };
+                keybd_event(VK_MENU as u8, 0, 0, 0);
+                SetForegroundWindow(self.hwnd);
+                keybd_event(VK_MENU as u8, 0, KEYEVENTF_KEYUP, 0);
+            }
+            SetFocus(self.hwnd);
+        }
+        self.shown.set(true);
+        self.hidden.set(false);
+    }
+
+    /// Is this window the foreground window?
+    pub fn is_foreground(&self) -> bool {
+        // SAFETY: plain query.
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() == self.hwnd }
+    }
+
+    /// Receive `SurfaceEvent::Hotkey(id)` for this combination (`mods`: 1 Alt, 2 Ctrl, 4 Shift,
+    /// 8 Win). Fails if another program owns it.
+    pub fn register_hotkey(&self, id: i32, mods: u32, vk: u32) -> Result<()> {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_NOREPEAT};
+        // SAFETY: our own window.
+        let ok = unsafe { RegisterHotKey(self.hwnd, id, mods | MOD_NOREPEAT, vk) };
+        if ok == 0 {
+            bail!("RegisterHotKey failed (mods {mods:#x}, key {vk:#x}): already taken?");
+        }
+        Ok(())
+    }
+
+    pub fn unregister_hotkey(&self, id: i32) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
+        // SAFETY: our own window; an unknown id is harmless.
+        unsafe {
+            UnregisterHotKey(self.hwnd, id);
+        }
+    }
+
+    /// Receive `SurfaceEvent::ClipboardChanged` whenever the clipboard changes.
+    pub fn watch_clipboard(&self) -> bool {
+        // SAFETY: our own window.
+        unsafe {
+            windows_sys::Win32::System::DataExchange::AddClipboardFormatListener(self.hwnd) != 0
+        }
     }
 
     /// Fire `SurfaceEvent::Timer(id)` every `interval_ms` until `kill_timer(id)`.
@@ -531,8 +636,62 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             push(SurfaceEvent::CaptureLost);
             0
         }
-        // Clicking the dock must never take focus away from the user's app.
-        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        // Clicking the dock must never take focus away from the user's app. An input window
+        // (Spotlight) is the exception: it needs the focus to receive typing.
+        WM_MOUSEACTIVATE => {
+            if ACTIVATABLE.with(|a| a.get()) {
+                windows_sys::Win32::UI::WindowsAndMessaging::MA_ACTIVATE as LRESULT
+            } else {
+                MA_NOACTIVATE as LRESULT
+            }
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN
+        | windows_sys::Win32::UI::WindowsAndMessaging::WM_SYSKEYDOWN => {
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+            };
+            let held = |vk: u16| GetKeyState(i32::from(vk)) < 0;
+            push(SurfaceEvent::Key {
+                vk: wparam as u32,
+                ctrl: held(VK_CONTROL),
+                shift: held(VK_SHIFT),
+                alt: held(VK_MENU),
+            });
+            // Letters and the like still reach `WM_CHAR` through `DefWindowProc`'s translation.
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_CHAR => {
+            let unit = wparam as u16;
+            if (0xD800..0xDC00).contains(&unit) {
+                HIGH_SURROGATE.with(|h| h.set(unit));
+            } else {
+                let ch = if (0xDC00..0xE000).contains(&unit) {
+                    let high = HIGH_SURROGATE.with(|h| h.replace(0));
+                    char::decode_utf16([high, unit]).next().and_then(|r| r.ok())
+                } else {
+                    char::from_u32(u32::from(unit))
+                };
+                // Control characters (Backspace, Enter, Esc, Tab) arrive as `Key` instead.
+                if let Some(c) = ch.filter(|c| !c.is_control()) {
+                    push(SurfaceEvent::Char(c));
+                }
+            }
+            0
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_ACTIVATE => {
+            if (wparam & 0xFFFF) == 0 {
+                push(SurfaceEvent::Deactivated);
+            }
+            0
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_HOTKEY => {
+            push(SurfaceEvent::Hotkey(wparam as i32));
+            0
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_CLIPBOARDUPDATE => {
+            push(SurfaceEvent::ClipboardChanged);
+            0
+        }
         WM_TIMER if wparam == FRAME_TIMER => {
             push(SurfaceEvent::Frame);
             0
@@ -600,6 +759,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
 /// Post `WM_APP + code` to the first top-level window of `class_name` (another Lumen surface).
 /// False if there is no such window. Used by the bar to open a panel.
+/// Let the process that owns `class_name`'s window take the foreground once. Call from a process
+/// that just received the user's click, right before asking that window to open.
+pub fn allow_foreground_for(class_name: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId,
+    };
+    let class = to_wide(class_name);
+    // SAFETY: `class` is NUL-terminated; null results are handled.
+    unsafe {
+        let hwnd = FindWindowW(class.as_ptr(), null());
+        if hwnd.is_null() {
+            return;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != 0 {
+            AllowSetForegroundWindow(pid);
+        }
+    }
+}
+
 pub fn post_to_surface(class_name: &str, code: u32) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
     let class = to_wide(class_name);

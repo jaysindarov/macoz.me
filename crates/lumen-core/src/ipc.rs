@@ -18,6 +18,13 @@ pub const SHELL_WINDOW_CLASS: &str = "LumenShellHost";
 /// Window class of the panels process (Control Center, Notification Center).
 pub const PANELS_WINDOW_CLASS: &str = "LumenPanels";
 
+/// Window class of the search / apps-view process.
+pub const SPOTLIGHT_WINDOW_CLASS: &str = "LumenSpotlight";
+
+/// Messages the menu bar and dock send the Spotlight process (`WM_APP + code`).
+pub const SPOTLIGHT_OPEN_SEARCH: u32 = 12;
+pub const SPOTLIGHT_OPEN_APPS: u32 = 13;
+
 /// Window class of the menu bar's surface, found the same way.
 pub const MENUBAR_WINDOW_CLASS: &str = "LumenMenuBar";
 

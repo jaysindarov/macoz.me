@@ -4,7 +4,7 @@ use lumen_core::notifications::{NcElement, NcShape};
 use lumen_core::text::Fonts;
 use tiny_skia::Pixmap;
 
-use crate::ui::*;
+use lumen_ui::*;
 
 /// `text` broken into lines no wider than `max_w`, at most `max_lines`, the last one cut with an
 /// ellipsis when there is more.

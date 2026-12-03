@@ -11,6 +11,7 @@ pub mod dock;
 pub mod geometry;
 pub mod icon_cache;
 pub mod ipc;
+pub mod keys;
 pub mod logging;
 pub mod managed;
 pub mod menubar;

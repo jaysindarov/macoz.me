@@ -12,7 +12,7 @@
 
 mod control_center;
 mod notification_center;
-mod ui;
+use lumen_ui as ui;
 mod widgets;
 
 use std::sync::mpsc::{channel, Receiver, Sender};

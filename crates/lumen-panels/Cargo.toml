@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 lumen-core.workspace = true
 lumen-winapi.workspace = true
+lumen-ui.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 # Software 2D rasteriser, as in the dock and menu bar (knowledge.md #24, #36).

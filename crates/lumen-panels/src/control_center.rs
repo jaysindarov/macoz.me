@@ -4,7 +4,7 @@ use lumen_core::panels::{CcElement, CcShape, SliderKind, Toggle};
 use lumen_core::text::Fonts;
 use tiny_skia::Pixmap;
 
-use crate::ui::*;
+use lumen_ui::*;
 
 /// Draw every element. `origin` is where the panel's top-left sits in the pixmap (physical px).
 pub fn draw(
