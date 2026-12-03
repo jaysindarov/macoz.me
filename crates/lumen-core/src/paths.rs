@@ -23,6 +23,21 @@ pub fn data_dir() -> Result<PathBuf> {
 }
 
 /// `%APPDATA%\Lumen\config.toml` — the single config file, hot-reloaded.
+/// A Lumen program next to the running one (`lumen-settings.exe`), if it is there.
+pub fn sibling_exe(name: &str) -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let p = dir.join(name);
+    p.is_file().then_some(p)
+}
+
+/// Start a program next to this one, detached. Returns false when it is missing or fails.
+pub fn spawn_sibling(name: &str, args: &[&str]) -> bool {
+    match sibling_exe(name) {
+        Some(p) => std::process::Command::new(p).args(args).spawn().is_ok(),
+        None => false,
+    }
+}
+
 pub fn config_file() -> Result<PathBuf> {
     Ok(data_dir()?.join("config.toml"))
 }

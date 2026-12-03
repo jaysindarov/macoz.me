@@ -88,3 +88,72 @@ pub fn write_binary_current_user(subkey: &str, value: &str, bytes: &[u8]) -> any
     )
     .map_err(|e| anyhow::anyhow!("writing HKCU\\{subkey}\\{value}: {e}"))
 }
+
+/// Read a value with its type, for the restore ledger. Only DWORD, string and binary are kept;
+/// anything else reads as absent.
+pub fn read_typed(key: &str, value: &str) -> Option<lumen_core::restore::RegData> {
+    use lumen_core::restore::RegData;
+    use winreg::enums::RegType;
+    let raw = open(Root::CurrentUser, key)?.get_raw_value(value).ok()?;
+    match raw.vtype {
+        RegType::REG_DWORD if raw.bytes.len() == 4 => Some(RegData::Dword(u32::from_le_bytes([
+            raw.bytes[0],
+            raw.bytes[1],
+            raw.bytes[2],
+            raw.bytes[3],
+        ]))),
+        RegType::REG_SZ | RegType::REG_EXPAND_SZ => {
+            let units: Vec<u16> = raw
+                .bytes
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            Some(RegData::Text(
+                String::from_utf16_lossy(&units)
+                    .trim_end_matches('\0')
+                    .to_string(),
+            ))
+        }
+        RegType::REG_BINARY => Some(RegData::Binary(raw.bytes)),
+        _ => None,
+    }
+}
+
+/// Write a typed value under HKCU, creating the key. Callers record the old value in the restore
+/// ledger first.
+pub fn write_typed(
+    key: &str,
+    value: &str,
+    data: &lumen_core::restore::RegData,
+) -> anyhow::Result<()> {
+    use lumen_core::restore::RegData;
+    use winreg::enums::{RegType, KEY_SET_VALUE};
+    let (k, _) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey_with_flags(key, KEY_SET_VALUE)
+        .map_err(|e| anyhow::anyhow!("opening HKCU\\{key} for writing: {e}"))?;
+    let res = match data {
+        RegData::Dword(v) => k.set_value(value, v),
+        RegData::Text(t) => k.set_value(value, t),
+        RegData::Binary(b) => k.set_raw_value(
+            value,
+            &winreg::RegValue {
+                bytes: b.clone(),
+                vtype: RegType::REG_BINARY,
+            },
+        ),
+    };
+    res.map_err(|e| anyhow::anyhow!("writing HKCU\\{key}\\{value}: {e}"))
+}
+
+/// Delete a value under HKCU (a missing one counts as done).
+pub fn delete_value(key: &str, value: &str) -> anyhow::Result<()> {
+    use winreg::enums::KEY_SET_VALUE;
+    let Ok(k) = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(key, KEY_SET_VALUE) else {
+        return Ok(());
+    };
+    match k.delete_value(value) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(anyhow::anyhow!("deleting HKCU\\{key}\\{value}: {e}")),
+    }
+}

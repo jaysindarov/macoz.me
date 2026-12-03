@@ -17,6 +17,8 @@ use crate::gfx;
 pub struct TitleBars {
     styled: HashSet<WindowId>,
     light: Option<bool>,
+    backdrop: Option<lumen_core::config::Backdrop>,
+    mica_supported: bool,
 }
 
 impl TitleBars {
@@ -40,6 +42,16 @@ impl TitleBars {
 
     /// Style one window if it is the kind we style. The theme is re-read each time so a switch
     /// between light and dark repaints windows as they come to the front.
+    /// Choose the backdrop to paint behind frames (ignored where Windows cannot).
+    pub fn set_backdrop(
+        &mut self,
+        backdrop: lumen_core::config::Backdrop,
+        caps: &lumen_winapi::Caps,
+    ) {
+        self.backdrop = Some(backdrop);
+        self.mica_supported = caps.mica;
+    }
+
     pub fn apply(&mut self, id: WindowId, blocklist: &[String]) {
         if !wm::snappable(id) {
             return;
@@ -54,6 +66,19 @@ impl TitleBars {
         }
         if self.styled.insert(id) {
             wm::set_chrome(id, Self::chrome(light));
+            wm::set_dark_frame(id, !light);
+            use lumen_core::config::Backdrop as B;
+            if self.mica_supported {
+                let kind = match self.backdrop {
+                    Some(B::Mica) => Some(wm::Backdrop::Mica),
+                    Some(B::Acrylic) => Some(wm::Backdrop::Acrylic),
+                    Some(B::Tabbed) => Some(wm::Backdrop::Tabbed),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    wm::set_backdrop(id, kind);
+                }
+            }
         }
     }
 
@@ -67,6 +92,10 @@ impl TitleBars {
         };
         for id in self.styled.drain() {
             wm::set_chrome(id, default);
+            wm::set_dark_frame(id, false);
+            if self.mica_supported {
+                wm::set_backdrop(id, wm::Backdrop::Auto);
+            }
         }
     }
 }

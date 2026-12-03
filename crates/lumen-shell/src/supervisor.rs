@@ -22,6 +22,8 @@ pub const MENUBAR_CHECK_TIMER: usize = 8;
 pub const PANELS_CHECK_TIMER: usize = 9;
 pub const SPOTLIGHT_CHECK_TIMER: usize = 10;
 pub const WINDOWS_CHECK_TIMER: usize = 11;
+/// Re-evaluates dark/light (sunrise-sunset) and the Windows look once a minute.
+pub const LOOK_TIMER: usize = 12;
 /// How often to check, in milliseconds.
 pub const CHECK_INTERVAL_MS: u32 = 2_000;
 

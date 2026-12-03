@@ -294,6 +294,14 @@ dependencies = [
 [[package]]
 name = "lumen-settings"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "lumen-core",
+ "lumen-ui",
+ "lumen-winapi",
+ "tiny-skia",
+ "tracing",
+]
 
 [[package]]
 name = "lumen-shell"
@@ -336,6 +344,7 @@ dependencies = [
  "tracing",
  "windows",
  "windows-collections",
+ "windows-core",
  "windows-sys 0.59.0",
  "winreg",
 ]

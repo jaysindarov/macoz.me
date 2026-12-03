@@ -6,6 +6,7 @@
 //! Plain Win32 goes through `windows-sys` (raw, predictable signatures); COM and the shell
 //! namespace go through the `windows` crate (`knowledge.md` decision #18).
 
+pub mod access;
 pub mod appbar;
 pub mod apps;
 pub mod caps;
@@ -20,6 +21,7 @@ pub mod handle;
 pub mod hotkey;
 pub mod icons;
 pub mod layered;
+pub mod look;
 pub mod media;
 pub mod menu;
 pub mod monitor;
@@ -37,6 +39,7 @@ pub mod taskbar_watch;
 pub mod touchpad;
 pub mod tray;
 pub mod tray_mirror;
+pub mod uia;
 pub mod uninstall;
 pub mod wide;
 pub mod window_list;

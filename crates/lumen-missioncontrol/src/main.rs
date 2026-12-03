@@ -546,6 +546,8 @@ fn main() -> Result<()> {
         dwell: Dwell::default(),
         started: std::time::Instant::now(),
     };
+    mgr.bars
+        .set_backdrop(mgr.cfg.backdrop, &lumen_winapi::Caps::detect());
     mgr.register_hotkeys();
     mgr.register_extra_hotkeys();
     if let Some(front) = window_list::foreground() {

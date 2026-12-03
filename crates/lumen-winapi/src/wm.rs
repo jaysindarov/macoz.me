@@ -210,6 +210,52 @@ pub fn set_chrome(id: WindowId, chrome: Chrome) -> bool {
     ok
 }
 
+/// A window backdrop (`DWMWA_SYSTEMBACKDROP_TYPE`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backdrop {
+    /// The program's own choice.
+    Auto,
+    Mica,
+    Acrylic,
+    Tabbed,
+}
+
+/// Ask DWM to draw `backdrop` behind the window's frame. Windows 11 22H2 and later; elsewhere
+/// the call fails and this returns false. Some programs paint over it; that is theirs to do.
+pub fn set_backdrop(id: WindowId, backdrop: Backdrop) -> bool {
+    use windows_sys::Win32::Graphics::Dwm::DWMWA_SYSTEMBACKDROP_TYPE;
+    let value: u32 = match backdrop {
+        Backdrop::Auto => 0,
+        Backdrop::Mica => 2,
+        Backdrop::Acrylic => 3,
+        Backdrop::Tabbed => 4,
+    };
+    // SAFETY: `value` is a live 4-byte local.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd_of(id),
+            DWMWA_SYSTEMBACKDROP_TYPE as u32,
+            &value as *const u32 as *const _,
+            4,
+        ) == 0
+    }
+}
+
+/// Draw the window's frame controls for a dark or light title bar.
+pub fn set_dark_frame(id: WindowId, dark: bool) -> bool {
+    use windows_sys::Win32::Graphics::Dwm::DWMWA_USE_IMMERSIVE_DARK_MODE;
+    let value = u32::from(dark);
+    // SAFETY: `value` is a live 4-byte local.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd_of(id),
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            &value as *const u32 as *const _,
+            4,
+        ) == 0
+    }
+}
+
 /// `DWMWA_COLOR_DEFAULT`: hand a colour back to the system.
 pub const COLOR_DEFAULT: u32 = 0xFFFF_FFFF;
 

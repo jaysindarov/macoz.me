@@ -258,7 +258,12 @@ impl LoadWatch {
 fn metrics_from(config: &Config) -> Metrics {
     Metrics {
         icon_size: config.dock.icon_size as f32,
-        magnified_size: if config.dock.magnification {
+        magnified_size: if config.dock.magnification
+            && config
+                .general
+                .animations
+                .enabled(lumen_winapi::access::animations_enabled())
+        {
             config.dock.magnified_size.max(config.dock.icon_size) as f32
         } else {
             config.dock.icon_size as f32
@@ -315,6 +320,9 @@ struct Dock {
     taskbar_lift: f32,
     /// Settings that can change while the dock runs (config.toml is re-read, see `reload_config`).
     follow_focus: bool,
+    /// Animations on (Windows' "Animation effects" and the `animations` setting): off means no
+    /// launch bounce and no magnification.
+    animate: bool,
     autohide: bool,
     /// An auto-hide dock is currently slid below the screen edge.
     hidden: bool,
@@ -375,6 +383,7 @@ impl Dock {
             icon_service: IconService::open()?,
             icons: HashMap::new(),
             labels: labels::Labels::new(),
+            animate: true,
             bounces: HashMap::new(),
             badge_counts: std::collections::BTreeMap::new(),
             badge_mtime: None,
@@ -641,6 +650,10 @@ impl Dock {
 
     fn apply_config(&mut self, config: &Config) {
         let metrics = metrics_from(config);
+        self.animate = config
+            .general
+            .animations
+            .enabled(lumen_winapi::access::animations_enabled());
         let follow = config.dock.monitor == lumen_core::config::DockMonitor::Focused;
         let mut relayout = false;
         if metrics != self.metrics {
@@ -1351,6 +1364,10 @@ impl Dock {
 
     /// Start (or restart) the launch bounce for an item, as macOS does while an app opens.
     fn start_bounce(&mut self, key: &ItemKey) {
+        // Reduced motion: no bouncing icons.
+        if !self.animate {
+            return;
+        }
         self.bounces.insert(key.clone(), (Instant::now(), None));
         self.last_frame = Instant::now();
         self.window.set_animating(true);

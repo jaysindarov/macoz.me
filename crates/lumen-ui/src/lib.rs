@@ -387,3 +387,44 @@ pub enum Transport {
     Next,
     Previous,
 }
+
+/// Like [`text`], in any colour (`rgba` is straight; its alpha scales the text).
+#[allow(clippy::too_many_arguments)]
+pub fn text_rgb(
+    pm: &mut Pixmap,
+    fonts: &mut Fonts,
+    text: &str,
+    x: f32,
+    cy: f32,
+    size_px: f32,
+    rgba: Rgba,
+    max_w: f32,
+) {
+    let fitted = fonts.fit(text, size_px, max_w);
+    let Some(mask) = fonts.render(&fitted, size_px) else {
+        return;
+    };
+    let Some(size) = IntSize::from_wh(mask.width, mask.height) else {
+        return;
+    };
+    let data: Vec<u8> = mask
+        .alpha
+        .iter()
+        .flat_map(|&a| {
+            let a = u32::from(a) * u32::from(rgba.3) / 255;
+            let c = |v: u8| (u32::from(v) * a / 255) as u8;
+            [c(rgba.0), c(rgba.1), c(rgba.2), a as u8]
+        })
+        .collect();
+    let Some(t) = Pixmap::from_vec(data, size) else {
+        return;
+    };
+    pm.draw_pixmap(
+        x.round() as i32,
+        (cy - t.height() as f32 / 2.0).round() as i32,
+        t.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+}

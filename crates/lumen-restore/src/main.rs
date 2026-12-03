@@ -37,16 +37,33 @@ fn main() -> Result<()> {
                     Err(err) => skipped.push(format!("{id}: {err}")),
                 }
             }
-            // TODO(Phase 6): registry write-back through lumen-winapi.
-            Change::RegistryValue { .. } => skipped.push(format!("{id}: registry (not yet)")),
+            // Lumen's look (theme, accent, cursors, sounds, wallpaper): put back below, all at once,
+            // so Windows is told about the change a single time.
+            Change::Registry { .. } => {}
+            // Written by an early build as plain text; nothing writes it any more.
+            Change::RegistryValue { .. } => {
+                skipped.push(format!("{id}: old-format registry entry"))
+            }
             // TODO(Phase 6): restore from the recorded backup.
             Change::File { .. } => skipped.push(format!("{id}: file (not yet)")),
         }
     }
 
+    let before = ledger.changes.len();
+    match lumen_winapi::look::revert_all(&mut ledger) {
+        Ok(0) => {}
+        Ok(n) => reverted.push((
+            "windows look".to_string(),
+            format!("{n} setting(s) put back (theme, accent, cursors, sounds, wallpaper)"),
+        )),
+        Err(err) => skipped.push(format!("windows look: {err}")),
+    }
+    let _ = before;
+
     // Only forget what actually came back. An entry we could not revert must survive, or
     // the user's original value is lost for good.
     for (id, _) in &reverted {
+        // The look entries were forgotten one by one as they were reverted.
         ledger.forget(id)?;
     }
 

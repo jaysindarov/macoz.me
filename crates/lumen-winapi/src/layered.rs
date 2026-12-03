@@ -210,6 +210,10 @@ impl Drop for Backbuffer {
     }
 }
 
+thread_local! {
+    static UI_TREE: RefCell<Option<crate::uia::SharedTree>> = const { RefCell::new(None) };
+}
+
 pub struct LayeredWindow {
     hwnd: HWND,
     back: RefCell<Option<Backbuffer>>,
@@ -389,6 +393,12 @@ impl LayeredWindow {
         }
         self.shown.set(visible);
         self.hidden.set(!visible);
+    }
+
+    /// Describe this window to screen readers (UI Automation). The owner keeps the tree up to
+    /// date after each repaint; see `uia`.
+    pub fn set_accessibility(&self, tree: crate::uia::SharedTree) {
+        UI_TREE.with(|t| *t.borrow_mut() = Some(tree));
     }
 
     /// Let mouse clicks fall through the surface to whatever is under it (the snap ghost).
@@ -652,6 +662,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         m if (WM_APP + 10..WM_APP + 20).contains(&m) => {
             push(SurfaceEvent::AppMessage(m - WM_APP));
             0
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_GETOBJECT => {
+            let tree = UI_TREE.with(|t| t.borrow().clone());
+            match tree.and_then(|t| crate::uia::answer(&t, hwnd as isize, wparam, lparam)) {
+                Some(r) => r,
+                None => DefWindowProcW(hwnd, msg, wparam, lparam),
+            }
         }
         windows_sys::Win32::UI::WindowsAndMessaging::WM_INPUT => {
             crate::touchpad::on_input(lparam);

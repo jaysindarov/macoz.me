@@ -22,6 +22,13 @@ pub enum Change {
         value: String,
         previous: Option<String>,
     },
+    /// A registry value under `HKEY_CURRENT_USER` we wrote (Lumen never writes machine-wide
+    /// keys). `previous: None` means the value did not exist and is deleted on restore.
+    Registry {
+        key: String,
+        value: String,
+        previous: Option<RegData>,
+    },
     /// Windows taskbar auto-hide state we changed (`SHAppBarMessage`).
     TaskbarAutoHide { previous: bool },
     /// A file we replaced, backed up at `backup`.
@@ -29,6 +36,15 @@ pub enum Change {
         path: String,
         backup: Option<String>,
     },
+}
+
+/// A registry value with its type, so a restore puts back exactly what was there.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum RegData {
+    Dword(u32),
+    Text(String),
+    Binary(Vec<u8>),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -115,6 +131,38 @@ mod tests {
         // Recording again must not overwrite what the user started with.
         assert!(!ledger.stage("taskbar.autohide", ours));
         assert_eq!(ledger.changes["taskbar.autohide"], original);
+    }
+
+    #[test]
+    fn typed_registry_changes_round_trip() {
+        let mut ledger = RestoreLedger::default();
+        ledger.stage(
+            "look.theme.AppsUseLightTheme",
+            Change::Registry {
+                key: r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize".into(),
+                value: "AppsUseLightTheme".into(),
+                previous: Some(RegData::Dword(1)),
+            },
+        );
+        ledger.stage(
+            "look.theme.AccentPalette",
+            Change::Registry {
+                key: "K".into(),
+                value: "AccentPalette".into(),
+                previous: Some(RegData::Binary(vec![1, 2, 3])),
+            },
+        );
+        ledger.stage(
+            "look.cursor.Arrow",
+            Change::Registry {
+                key: "K".into(),
+                value: "Arrow".into(),
+                previous: None,
+            },
+        );
+        let back: RestoreLedger =
+            serde_json::from_str(&serde_json::to_string(&ledger).unwrap()).unwrap();
+        assert_eq!(back.changes, ledger.changes);
     }
 
     #[test]

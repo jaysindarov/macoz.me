@@ -665,3 +665,42 @@ Windows' own snap back on a crash; any non-ARM64 build; gestures on 3 touchpads 
 5. `utmctl file push` leaves a file locked in the guest if interrupted; `sync-to-vm.sh` now uses a fresh
    file name each time.
 6. Test debris left in the VM: two extra virtual desktops (from clicking "+"), config with panels off.
+
+
+# Phase 6 — system look, settings app, polish (2026-12-03)
+
+Same VM (Windows 11 24H2 ARM64). Host tests: 284 in `lumen-core` (theme maths, sunrise/sunset for Tashkent,
+settings model, page model, i18n completeness, look assets, typed restore ledger).
+
+| Check | Result | Evidence |
+|---|---|---|
+| First run opens the walkthrough by itself; Next/Back/Done; Done marks `onboarded` | works | [01](phase6/01-onboarding-welcome.png) |
+| Settings pages show the right fields, controls change `config.toml` at once | works (found and fixed a bug where every row showed the first field) | [02](phase6/02-settings-appearance.png) |
+| Dark + accent `#0a84ff` + Lumen cursors, sounds and wallpaper applied to Windows from the settings app | wallpaper and dark apps changed on screen; 24 registry values changed | [03](phase6/03-appearance-applied-to-windows.png) |
+| **Restore Windows defaults** (confirm, then `lumen-restore`) | wallpaper and theme back | [04](phase6/04-restore-page.png), [05](phase6/05-after-restore.png) |
+| **Registry diff, before applying vs after restore** (cursors, desktop, sound scheme, personalize, accent, DWM) | **IDENTICAL**; restore ledger empty | `guest-regdiff.ps1` |
+| UI Automation: a real UIA client lists every control with a name, role, position and focus | 14 elements, switch state in the name ("Start when I sign in, On") | `guest-uia.ps1` |
+| Language set to Uzbek: titles, sidebar, rows, notes, buttons | all translated | [06](phase6/06-settings-uzbek.png) |
+| Idle cost, release build, panels off, 25 s after start | **0.47 %** of one core in total; shell 6.2 MB, dock 11.1, menu bar 10.4, search 9.8, window manager 9.8 | `guest-idle-all.ps1` |
+
+**Not verified**
+- Narrator reading the window (a UIA client sees it; no screen reader ran).
+- High contrast mode (the palette exists; the VM was not switched to a high-contrast theme).
+- The sunrise-sunset switch happening at dusk (the maths is host-tested; no clock was moved in the VM).
+- Mica / Acrylic on a foreign window (setting is wired and gated on the build; not looked at).
+- Cursor and sound files being used by Windows (the registry values were written and reverted; the cursors were not
+  looked at, no audio in the VM).
+- Light theme of the settings app; the second language beyond the settings app.
+- The idle figure is with panels off and two hot corners configured (the corner check is why the window manager shows
+  0.16 %); the full set with panels needs a rebuilt package (finding 3).
+- Uninstall (Phase 7).
+
+**Findings**
+1. A `const` table of fields copies on every use, so `ptr::eq` on its elements never matched and every row looked
+   like the first; the table is now a `static` and a test pins the General page's three fields.
+2. Windows' own `TranscodedImageCache` changes when the wallpaper does; it matched again after restore here, but it is
+   Windows' to regenerate, so "identical" means the keys Lumen wrote, plus what the diff covers.
+3. The package-installed `lumen-panels.exe` still rejects newer config sections; rebuild the package before testing
+   panels with the new config.
+4. `RegisterHotKey` cannot take the settings app's close key, and Esc closes the walkthrough, which marks it done:
+   closing early is treated as "seen" so it does not come back every start.

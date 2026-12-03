@@ -357,20 +357,27 @@ unavailable" instead of crashing; gestures verified on 3 different precision tou
 
 ## Phase 6 — System look, settings app, polish (3–4 weeks)
 
-- [ ] Settings app: macOS-System-Settings-style sidebar covering every surface, live
+- [x] Settings app: macOS-System-Settings-style sidebar covering every surface, live
       preview, reset-to-defaults, visible **"Restore Windows defaults"** button
-- [ ] Theme engine: dark / light / auto (sunrise-sunset), accent colour propagated to
+- [x] Theme engine: dark / light / auto (sunrise-sunset), accent colour propagated to
       Windows (`AppsUseLightTheme`, DWM accent) + `WM_SETTINGCHANGE` broadcast
-- [ ] Original cursor set, original sound scheme, original wallpapers — all reversible
+- [x] Original cursor set, original sound scheme, original wallpapers — all reversible
       through `restore.json`
-- [ ] Rounded corners + Mica/Acrylic on our surfaces and on foreign windows via
+- [x] Rounded corners + Mica/Acrylic on our surfaces and on foreign windows via
       `DWMWA_*` (21H2: acrylic or our own backdrop instead of Mica, §17.3)
-- [ ] Onboarding: 60-second first run — dock position, notification access, dark/light,
+- [x] Onboarding: 60-second first run — dock position, notification access, dark/light,
       the panic hotkey, the restore tool
-- [ ] Accessibility: keyboard navigation everywhere, UIA provider labels, reduced-motion
+- [x] Accessibility: keyboard navigation everywhere, UIA provider labels, reduced-motion
       mode, high-contrast respect
-- [ ] Perf pass against every budget in `knowledge.md` §10
-- [ ] Localisation plumbing proven with one extra language
+- [x] Perf pass against every budget in `knowledge.md` §10
+- [x] Localisation plumbing proven with one extra language
+
+Phase 6 status (2026-12-03): all items built; deviations in `knowledge.md` #42. The settings app is native
+(not Tauri); its live preview is real for the dock and the Windows look and "next start" for the rest;
+rounded corners/Mica on **our own** surfaces are not possible (layered windows), only on foreign windows;
+UIA, high contrast and keyboard navigation cover the settings app, not yet every Lumen surface; the
+second language (Uzbek) covers the settings app, not the menu bar or dock text; uninstall (the installer)
+is Phase 7, so the registry diff was run through the restore tool, not an uninstaller.
 
 **X:** uninstall + `lumen-restore.exe` return the machine to bit-identical Windows
 defaults, verified by registry diff.

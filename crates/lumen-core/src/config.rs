@@ -70,6 +70,9 @@ pub struct Windows {
     pub recolor_titlebars: bool,
     /// **Experimental.** Red/yellow/green buttons over the focused window's title bar.
     pub traffic_lights: bool,
+    /// The material behind other programs' title bars and frames (Windows 11 22H2 and later).
+    /// Needs `recolor_titlebars`; older builds ignore it.
+    pub backdrop: Backdrop,
     /// Programs that never get traffic lights or recoloured title bars (`"game.exe"`).
     pub blocklist: Vec<String>,
     /// The window switcher. Windows keeps Alt+Tab for itself, so the default is Alt+`;
@@ -91,6 +94,18 @@ pub struct Windows {
     pub corner_bottom_right: CornerAction,
     /// How long the pointer must rest in a corner, in milliseconds.
     pub corner_dwell_ms: u32,
+}
+
+/// A Windows 11 window backdrop.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Backdrop {
+    /// Leave the program's own.
+    #[default]
+    None,
+    Mica,
+    Acrylic,
+    Tabbed,
 }
 
 /// What a hot corner does.
@@ -115,6 +130,7 @@ impl Default for Windows {
             edge: 8,
             recolor_titlebars: false,
             traffic_lights: false,
+            backdrop: Backdrop::None,
             blocklist: Vec::new(),
             switcher: true,
             switcher_hotkey: "alt+grave".to_string(),
@@ -179,8 +195,39 @@ impl Default for MenuBar {
 #[serde(default, deny_unknown_fields)]
 pub struct General {
     pub start_at_login: bool,
-    /// `auto` follows the Windows theme.
+    /// `auto` follows the Windows theme; `schedule` is dark between sunset and sunrise at
+    /// `latitude`/`longitude`.
     pub appearance: Appearance,
+    /// Accent colour as `#rrggbb`; empty leaves Windows' own.
+    pub accent: String,
+    /// Push the appearance and accent into Windows itself (apps, taskbar, title bars). Off until
+    /// asked: it changes system settings, all of which `lumen-restore` puts back.
+    pub apply_to_windows: bool,
+    /// Where the sun rises, for `appearance = "schedule"`. Typed in; Lumen never asks Windows
+    /// for the location here.
+    pub latitude: Option<f32>,
+    pub longitude: Option<f32>,
+    /// Lumen's own original cursor set. Opt-in; reversible.
+    pub system_cursors: bool,
+    /// Lumen's own original sound scheme. Opt-in; reversible.
+    pub system_sounds: bool,
+    /// Lumen's own original wallpaper. Opt-in; reversible.
+    pub wallpaper: bool,
+    /// `auto` follows Windows' language; or a code such as `en`, `uz`.
+    pub language: String,
+    /// The first-run walkthrough has been shown.
+    pub onboarded: bool,
+    /// Animations: `auto` follows Windows' "Animation effects", `on` always, `off` never.
+    pub animations: AnimationSetting,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AnimationSetting {
+    #[default]
+    Auto,
+    On,
+    Off,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -189,6 +236,7 @@ pub enum Appearance {
     Auto,
     Light,
     Dark,
+    Schedule,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -245,11 +293,32 @@ impl Default for Config {
     }
 }
 
+impl AnimationSetting {
+    /// Should Lumen animate? `windows_on` is Windows' own "Animation effects" switch.
+    pub fn enabled(self, windows_on: bool) -> bool {
+        match self {
+            AnimationSetting::Auto => windows_on,
+            AnimationSetting::On => true,
+            AnimationSetting::Off => false,
+        }
+    }
+}
+
 impl Default for General {
     fn default() -> Self {
         Self {
             start_at_login: true,
             appearance: Appearance::Auto,
+            accent: String::new(),
+            apply_to_windows: false,
+            latitude: None,
+            longitude: None,
+            system_cursors: false,
+            system_sounds: false,
+            wallpaper: false,
+            language: "auto".to_string(),
+            onboarded: false,
+            animations: AnimationSetting::Auto,
         }
     }
 }
@@ -346,6 +415,14 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animation_setting_follows_windows_only_on_auto() {
+        assert!(AnimationSetting::Auto.enabled(true));
+        assert!(!AnimationSetting::Auto.enabled(false));
+        assert!(AnimationSetting::On.enabled(false));
+        assert!(!AnimationSetting::Off.enabled(true));
+    }
 
     #[test]
     fn defaults_round_trip_through_toml() {

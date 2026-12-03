@@ -95,6 +95,19 @@ fn main() -> Result<()> {
     let mut registry = WindowRegistry::seed(&windows);
     info!(windows = registry.len(), "window registry ready");
 
+    // Lumen's look in Windows (theme, accent, cursors, sounds, wallpaper): only what the user
+    // switched on, every change in the restore ledger. Re-checked once a minute so a
+    // sunset schedule can flip it.
+    if let Err(err) = lumen_winapi::look::sync(&config) {
+        warn!(error = %err, "could not apply the Windows look");
+    }
+    host.set_timer(supervisor::LOOK_TIMER, 60_000);
+    if !config.general.onboarded
+        && lumen_core::paths::spawn_sibling("lumen-settings.exe", &["--onboarding"])
+    {
+        info!("first run: showing the walkthrough");
+    }
+
     let mut dock =
         supervisor::Supervisor::new("dock", "lumen-dock.exe", lumen_core::ipc::DOCK_WINDOW_CLASS)?;
     let mut menubar = supervisor::Supervisor::new(
@@ -250,6 +263,14 @@ impl Shell<'_> {
                     HostEvent::Timer(supervisor::PANELS_CHECK_TIMER) => self.panels.check(),
                     HostEvent::Timer(supervisor::SPOTLIGHT_CHECK_TIMER) => self.spotlight.check(),
                     HostEvent::Timer(supervisor::WINDOWS_CHECK_TIMER) => self.windows_mgr.check(),
+                    HostEvent::Timer(supervisor::LOOK_TIMER) => {
+                        // Read the file again: the settings app edits it while we run.
+                        if let Ok(config) = Config::load_or_create() {
+                            if let Err(err) = lumen_winapi::look::sync(&config) {
+                                warn!(error = %err, "could not apply the Windows look");
+                            }
+                        }
+                    }
                     HostEvent::Timer(_) => {}
                     HostEvent::About => self.show_about(),
                     HostEvent::Quit => {
@@ -331,6 +352,14 @@ fn restore_windows_state() -> Result<()> {
             }
             Err(err) => error!(error = %err, "could not restore the taskbar"),
         }
+    }
+
+    // Lumen's look goes with Lumen: theme, accent, cursors, sounds and wallpaper return to what
+    // they were. (The next start applies them again if they are still switched on.)
+    match lumen_winapi::look::revert_all(&mut ledger) {
+        Ok(0) => {}
+        Ok(n) => info!(settings = n, "Windows look restored"),
+        Err(err) => error!(error = %err, "could not restore the Windows look"),
     }
 
     if !ledger.is_empty() {

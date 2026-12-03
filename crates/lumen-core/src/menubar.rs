@@ -984,6 +984,8 @@ mod privacy_tests {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LumenCommand {
     About,
+    /// Lumen's own settings window.
+    OpenSettings,
     /// Open `config.toml` in the user's editor, until Lumen has a settings window.
     OpenSettingsFile,
     OpenLogFolder,
@@ -1028,6 +1030,7 @@ pub fn lumen_menu() -> Vec<MenuItemSpec<LumenCommand>> {
     vec![
         item(LumenCommand::About, "About Lumen"),
         Separator,
+        item(LumenCommand::OpenSettings, "Lumen Settings\u{2026}"),
         item(LumenCommand::OpenSettingsFile, "Open Settings File"),
         item(LumenCommand::OpenLogFolder, "Show Log Folder"),
         Separator,
@@ -1096,7 +1099,7 @@ mod menu_spec_tests {
                 MenuItemSpec::Separator => None,
             })
             .collect();
-        assert_eq!(commands.len(), 9);
+        assert_eq!(commands.len(), 10);
         let mut unique = commands.clone();
         unique.dedup();
         assert_eq!(unique.len(), commands.len());
@@ -1119,6 +1122,7 @@ mod menu_spec_tests {
         }
         for c in [
             LumenCommand::About,
+            LumenCommand::OpenSettings,
             LumenCommand::LockScreen,
             LumenCommand::Sleep,
             LumenCommand::OpenLogFolder,

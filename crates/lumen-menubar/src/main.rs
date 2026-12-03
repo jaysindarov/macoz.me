@@ -1006,6 +1006,11 @@ fn run_lumen_command(command: LumenCommand) {
         LumenCommand::About => {
             dialog::info("About Lumen", &about_text(lumen_core::VERSION));
         }
+        LumenCommand::OpenSettings => {
+            if !lumen_core::paths::spawn_sibling("lumen-settings.exe", &[]) {
+                warn!("lumen-settings.exe is not next to the menu bar");
+            }
+        }
         LumenCommand::OpenSettingsFile => open_path(lumen_core::paths::config_file()),
         LumenCommand::OpenLogFolder => open_path(lumen_core::paths::log_dir()),
         LumenCommand::LockScreen => {
