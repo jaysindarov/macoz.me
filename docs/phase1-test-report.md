@@ -558,3 +558,44 @@ changed and was saved ([08](phase3/08-widgets-drag-reorder.png)).
 The panels process adds about 0.05 % and 9 MB while closed. The total is at the edge of the 0.5 %
 budget (earlier runs without panels measured 0.36–0.53 %, so this is within the VM's noise, not
 a measured regression). The 250 ms refresh tick exists only while a panel is open.
+
+
+# Phase 4 — Spotlight & Launchpad (2026-12-03)
+
+VM: Windows 11 24H2 ARM64, small Windows Search index, few installed apps, no network, no audio.
+
+## Run in the VM
+
+| Check | Result | Evidence |
+|---|---|---|
+| Ctrl+Space opens Spotlight, keyboard focus | works; open **30 ms** (release) | [01](phase4/01-spotlight-results.png) |
+| App results after a keystroke | **<= 28 ms** (target 80) | [01](phase4/01-spotlight-results.png) |
+| Files via Windows Search (OLE DB) | 25-70 ms on the small index | [02](phase4/02-spotlight-files.png) |
+| Calculator, units, copy result | works | [03](phase4/03-spotlight-calc.png) |
+| Preview: image, text, PDF first page (Windows.Data.Pdf), audio tags, folder | works | [04](phase4/04-preview-image.png), [05](phase4/05-preview-text.png) |
+| Clipboard history | works | [06](phase4/06-clipboard-history.png) |
+| Stale or off index notice | shown, offers to turn indexing on | log |
+| Launchpad: Ctrl+Alt+Space, grid, category tabs, paging | works; open **27 ms** | [07](phase4/07-launchpad-grid.png), [08](phase4/08-launchpad-tabs.png), [14](phase4/14-launchpad-page2.png) |
+| Search-to-filter, folder merge, open, rename | works | [09](phase4/09-launchpad-search.png), [10](phase4/10-launchpad-folder.png), [13](phase4/13-launchpad-rename.png) |
+| Context menu, uninstall confirm, toast | works | [11](phase4/11-launchpad-menu.png), [12](phase4/12-uninstall-confirm.png) |
+| Layout persists across restarts | works | [15](phase4/15-launchpad-persisted.png) |
+| Uninstall of a system package | Windows refused it; Lumen showed the failure | log |
+
+Idle (release): spotlight **0.00 %** CPU, 19.7 MB; all Lumen processes together 0.63 % of one core.
+
+## Not verified
+
+1M-file index latency; uninstall of a removable Store app and of a Win32 app through the ARP string
+(the VM has almost none); real shell PDF thumbnails (the Windows.Data.Pdf path is used); currency
+rates (opt-in fetch not built); Everything integration (not built); dragging to a page edge to turn
+the page; 125 % DPI and a second monitor; 4-finger pinch (Phase 5); the dock icon click path was seen
+in the dock but not clicked in this run. Category sanity is host-tested on a 100+ app table, not on a
+real PC's app list.
+
+## Findings
+
+1. Windows Search `FileAttributes <> 'hidden'` is not valid SQL there (0x80040E07); filter in code.
+2. Build folders outranked real files until the noise penalty reached 250.
+3. A hidden layered window skips `present`; call `unhide()` before the first render.
+4. The main loop sleeps in `pump_one`; worker threads must post a message to wake it.
+5. Running any guest command steals focus and closes Spotlight; the harness sets `LUMEN_NO_AUTOCLOSE`.

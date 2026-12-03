@@ -48,6 +48,57 @@ fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
     pb.finish()
 }
 
+/// The Launchpad icon: a rounded tile with a grid of coloured dots, drawn here because Windows
+/// has no icon for it.
+pub fn launchpad_icon(px: u32) -> Option<Pixmap> {
+    use tiny_skia::{FillRule, Paint, PathBuilder, Transform};
+    let mut pm = Pixmap::new(px, px)?;
+    let s = px as f32;
+    let mut tile = PathBuilder::new();
+    let r = s * 0.22;
+    tile.move_to(r, 0.0);
+    tile.line_to(s - r, 0.0);
+    tile.quad_to(s, 0.0, s, r);
+    tile.line_to(s, s - r);
+    tile.quad_to(s, s, s - r, s);
+    tile.line_to(r, s);
+    tile.quad_to(0.0, s, 0.0, s - r);
+    tile.line_to(0.0, r);
+    tile.quad_to(0.0, 0.0, r, 0.0);
+    tile.close();
+    let tile = tile.finish()?;
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(58, 62, 78, 255);
+    paint.anti_alias = true;
+    pm.fill_path(
+        &tile,
+        &paint,
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
+    let colours = [
+        (255, 95, 87),
+        (255, 189, 46),
+        (40, 200, 64),
+        (10, 132, 255),
+        (191, 90, 242),
+        (255, 95, 87),
+        (255, 159, 10),
+        (100, 210, 255),
+        (40, 200, 64),
+    ];
+    for (i, (r8, g8, b8)) in colours.iter().enumerate() {
+        let (col, row) = ((i % 3) as f32, (i / 3) as f32);
+        let (cx, cy) = (s * (0.25 + col * 0.25), s * (0.25 + row * 0.25));
+        if let Some(dot) = PathBuilder::from_circle(cx, cy, s * 0.085) {
+            paint.set_color_rgba8(*r8, *g8, *b8, 255);
+            pm.fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
+        }
+    }
+    Some(pm)
+}
+
 /// Straight RGBA (what the icon cache holds) to a premultiplied pixmap.
 pub fn icon_pixmap(icon: &CachedIcon) -> Option<Pixmap> {
     let mut data = icon.rgba.clone();

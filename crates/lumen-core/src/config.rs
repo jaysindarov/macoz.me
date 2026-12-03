@@ -25,6 +25,8 @@ pub struct Spotlight {
     pub enabled: bool,
     /// The key that opens search, as `ctrl+space`, `alt+space`, `win+shift+s` ...
     pub hotkey: String,
+    /// Opens Launchpad (the app grid). Empty turns the hotkey off.
+    pub launchpad_hotkey: String,
     /// Web search address with `{}` for the words; empty turns the web row off.
     pub web_search_url: String,
     /// Fetch exchange rates for currency conversion (sends only the currency codes). Off by default.
@@ -40,6 +42,7 @@ impl Default for Spotlight {
         Self {
             enabled: true,
             hotkey: "ctrl+space".to_string(),
+            launchpad_hotkey: "ctrl+alt+space".to_string(),
             web_search_url: crate::search::DEFAULT_WEB_TEMPLATE.to_string(),
             currency_rates: false,
             clipboard_history: true,

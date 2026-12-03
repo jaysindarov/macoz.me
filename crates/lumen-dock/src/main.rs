@@ -61,6 +61,15 @@ impl WindowSource for Win32Windows {
     }
 }
 
+/// Ask the search process to open Launchpad. The click is ours, so the grid may take the keyboard.
+fn open_launchpad() {
+    use lumen_core::ipc::{SPOTLIGHT_OPEN_APPS, SPOTLIGHT_WINDOW_CLASS};
+    layered::allow_foreground_for(SPOTLIGHT_WINDOW_CLASS);
+    if !layered::post_to_surface(SPOTLIGHT_WINDOW_CLASS, SPOTLIGHT_OPEN_APPS) {
+        warn!("the search process is not running, so Launchpad cannot open");
+    }
+}
+
 fn main() -> Result<()> {
     dpi::enable_per_monitor_awareness();
     let _log = logging::init("dock")?;
@@ -728,6 +737,12 @@ impl Dock {
             if self.icons.contains_key(&item.key) {
                 continue;
             }
+            if item.key == ItemKey::Launchpad {
+                if let Some(pixmap) = render::launchpad_icon(px) {
+                    self.icons.insert(item.key.clone(), pixmap);
+                }
+                continue;
+            }
             let icon = match &item.key {
                 ItemKey::App(id) => match pins::path_pin_target(id) {
                     Some(path) => self.icon_service.file(path, px, true),
@@ -735,6 +750,7 @@ impl Dock {
                 },
                 ItemKey::Executable(path) => self.icon_service.file(path, px, true),
                 ItemKey::Trash => self.icon_service.recycle_bin(!self.trash.is_empty(), px),
+                ItemKey::Launchpad => continue,
             };
             match icon {
                 Ok(icon) => {
@@ -1086,6 +1102,8 @@ impl Dock {
             self.start_bounce(&item.key);
         } else if item.key == ItemKey::Trash {
             recycle_bin::open_detached();
+        } else if item.key == ItemKey::Launchpad {
+            open_launchpad();
         }
     }
 
@@ -1109,6 +1127,8 @@ impl Dock {
             .collect();
         let lines = if item.key == ItemKey::Trash {
             dock::trash_menu(self.trash.is_empty())
+        } else if item.key == ItemKey::Launchpad {
+            dock::launchpad_menu()
         } else {
             dock::context_menu(item, &titles, window_list::foreground())
         };
@@ -1167,6 +1187,7 @@ impl Dock {
                     self.start_bounce(&item.key);
                 }
                 ItemKey::Trash => recycle_bin::open_detached(),
+                ItemKey::Launchpad => open_launchpad(),
                 ItemKey::Executable(_) => {}
             },
             dock::MenuCommand::EmptyTrash => {

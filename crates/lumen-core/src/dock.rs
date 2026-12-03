@@ -182,6 +182,8 @@ pub enum ItemKey {
     App(String),
     /// Windows that match no installed app, grouped by executable path.
     Executable(String),
+    /// The Launchpad (app grid) shortcut, just before the Trash.
+    Launchpad,
     /// The Recycle Bin, always last, after its own separator (macOS's Trash).
     Trash,
 }
@@ -212,6 +214,8 @@ pub struct DockModel {
 
 /// Label of the Trash item. Windows users know it by this name.
 pub const TRASH_LABEL: &str = "Recycle Bin";
+/// Label of the Launchpad item.
+pub const LAUNCHPAD_LABEL: &str = "Launchpad";
 
 impl DockModel {
     /// Append the Trash item after a separator.
@@ -219,6 +223,12 @@ impl DockModel {
         if !self.items.is_empty() {
             self.separators.push(self.items.len());
         }
+        self.items.push(DockItem {
+            key: ItemKey::Launchpad,
+            label: LAUNCHPAD_LABEL.to_string(),
+            pinned: false,
+            windows: Vec::new(),
+        });
         self.items.push(DockItem {
             key: ItemKey::Trash,
             label: TRASH_LABEL.to_string(),
@@ -383,6 +393,16 @@ pub enum MenuCommand {
 }
 
 /// The Trash item's menu: Open, then Empty Recycle Bin (only when there is something in it).
+/// The Launchpad item's menu: just Open.
+pub fn launchpad_menu() -> Vec<MenuLine> {
+    vec![MenuLine::Command {
+        command: MenuCommand::Open,
+        text: "Open Launchpad".into(),
+        checked: false,
+        enabled: true,
+    }]
+}
+
 pub fn trash_menu(empty: bool) -> Vec<MenuLine> {
     vec![
         MenuLine::Command {
@@ -782,6 +802,7 @@ mod trash_and_drag_tests {
         let apps = vec![app("A"), app("B")];
         let model = build_model(&["A".into(), "B".into()], &apps, &[]).with_trash();
         assert_eq!(model.items.last().unwrap().key, ItemKey::Trash);
+        assert_eq!(model.items[model.items.len() - 2].key, ItemKey::Launchpad);
         assert_eq!(model.separators, [2]);
         assert_eq!(model.pinned_count(), 2);
     }
@@ -789,7 +810,7 @@ mod trash_and_drag_tests {
     #[test]
     fn an_empty_dock_still_has_the_trash_and_no_separator() {
         let model = build_model(&[], &[], &[]).with_trash();
-        assert_eq!(model.items.len(), 1);
+        assert_eq!(model.items.len(), 2);
         assert!(model.separators.is_empty());
     }
 

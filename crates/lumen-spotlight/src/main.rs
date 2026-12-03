@@ -9,6 +9,9 @@
 #![forbid(unsafe_code)]
 #![windows_subsystem = "windows"]
 
+mod launchpad;
+mod pad;
+mod pad_view;
 mod preview;
 mod view;
 
@@ -18,7 +21,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use lumen_core::config::Config;
-use lumen_core::ipc::{SPOTLIGHT_OPEN_SEARCH, SPOTLIGHT_WINDOW_CLASS};
+use lumen_core::ipc::{SPOTLIGHT_OPEN_APPS, SPOTLIGHT_OPEN_SEARCH, SPOTLIGHT_WINDOW_CLASS};
+use lumen_core::launchpad::InstalledApp;
 use lumen_core::search::{
     files_sql, merge_files, search, Action, AppItem, ClipItem, FileHit, Frecency, Kind,
     SearchResult, Sources,
@@ -38,6 +42,11 @@ const HOTKEY_ID: i32 = 0x5350; // 'SP'
 const APPS_READY: u32 = 14;
 /// Posted by the file-search thread when hits are ready.
 const FILES_READY: u32 = 15;
+/// Posted when an uninstall finished.
+const UNINSTALL_DONE: u32 = 17;
+const PAD_HOTKEY_ID: i32 = 0x4C50; // 'LP'
+/// Drives toasts and the edge-dwell page turn while Launchpad is open.
+const PAD_TIMER: usize = 3;
 /// Posted by the preview thread.
 const PREVIEW_READY: u32 = 16;
 /// How many file rows to ask Windows Search for.
@@ -59,8 +68,18 @@ const CLIPBOARD_KEEP: usize = 30;
 /// Longest text kept in the clipboard history, in characters.
 const CLIPBOARD_MAX_CHARS: usize = 20_000;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Search,
+    Launchpad,
+}
+
 pub enum Msg {
-    Apps(Vec<AppItem>),
+    Apps(Vec<AppItem>, Vec<InstalledApp>),
+    Uninstalled {
+        name: String,
+        result: Result<(), String>,
+    },
     Preview(view::Preview),
     Files {
         query: String,
@@ -99,15 +118,22 @@ struct Spotlight {
     preview: Option<view::Preview>,
     /// The path a preview was last requested for, so arrowing over one row asks once.
     preview_asked: String,
+    mode: Mode,
+    pad: Option<pad::Pad>,
+    pad_icons: HashMap<String, Pixmap>,
+    installed: Vec<InstalledApp>,
+    /// Testing aid: `LUMEN_NO_AUTOCLOSE` keeps the window open when focus moves away, so scripted
+    /// input from another process does not close it.
+    keep_open: bool,
 }
 
-fn now_unix() -> i64 {
+pub fn now_unix() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-fn frecency_file() -> Option<std::path::PathBuf> {
+pub fn frecency_file() -> Option<std::path::PathBuf> {
     lumen_core::paths::data_dir()
         .ok()
         .map(|d| d.join("frecency.json"))
@@ -163,11 +189,16 @@ impl Spotlight {
             preview_tx,
             preview: None,
             preview_asked: String::new(),
+            mode: Mode::Search,
+            pad: None,
+            pad_icons: HashMap::new(),
+            installed: Vec::new(),
+            keep_open: std::env::var_os("LUMEN_NO_AUTOCLOSE").is_some(),
         })
     }
 
     /// Read the installed apps on a worker thread.
-    fn load_apps(&mut self) {
+    pub fn load_apps(&mut self) {
         if self.loading_apps {
             return;
         }
@@ -178,18 +209,24 @@ impl Spotlight {
             .spawn(move || {
                 let started = Instant::now();
                 let _com = ComApartment::enter();
-                let items = apps::list()
-                    .map(|list| {
-                        list.into_iter()
-                            .map(|a| AppItem {
-                                aumid: a.aumid,
-                                name: a.display_name,
-                            })
-                            .collect()
+                let list = apps::list().unwrap_or_default();
+                let items: Vec<AppItem> = list
+                    .iter()
+                    .map(|a| AppItem {
+                        aumid: a.aumid.clone(),
+                        name: a.display_name.clone(),
                     })
-                    .unwrap_or_default();
+                    .collect();
+                let installed: Vec<InstalledApp> = list
+                    .into_iter()
+                    .map(|a| InstalledApp {
+                        aumid: a.aumid,
+                        name: a.display_name,
+                        path: a.target_path,
+                    })
+                    .collect();
                 info!(ms = started.elapsed().as_millis() as u64, "enumerated apps");
-                let _ = tx.send(Msg::Apps(items));
+                let _ = tx.send(Msg::Apps(items, installed));
                 // Wake the message loop; it is asleep until a window message arrives.
                 layered::post_to_surface(SPOTLIGHT_WINDOW_CLASS, APPS_READY);
             });
@@ -201,15 +238,25 @@ impl Spotlight {
     fn drain(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
-                Msg::Apps(items) => {
+                Msg::Apps(items, installed) => {
                     info!(apps = items.len(), "app list loaded");
                     self.sources.apps = items;
+                    self.installed = installed;
                     self.apps_loaded = Some(Instant::now());
                     self.loading_apps = false;
-                    if self.open {
+                    if self.mode == Mode::Launchpad {
+                        if let Some(pad) = &mut self.pad {
+                            pad.set_apps(self.installed.clone());
+                        }
+                    } else if self.open {
                         self.refresh(true);
+                    }
+                    if self.open {
                         self.render();
                     }
+                }
+                Msg::Uninstalled { name, result } => {
+                    self.uninstall_finished(&name, result);
                 }
                 Msg::Preview(p) => {
                     self.preview = Some(p);
@@ -235,7 +282,7 @@ impl Spotlight {
     }
 
     fn toggle(&mut self) {
-        if self.open {
+        if self.open && self.mode == Mode::Search {
             self.close();
         } else {
             self.show();
@@ -244,6 +291,9 @@ impl Spotlight {
 
     fn show(&mut self) {
         info!("opening");
+        self.mode = Mode::Search;
+        self.pad = None;
+        self.window.kill_timer(PAD_TIMER);
         self.monitor = monitor::choose(true).unwrap_or(self.monitor);
         self.scale = self.monitor.scale();
         self.query.clear();
@@ -260,6 +310,7 @@ impl Spotlight {
         {
             self.load_apps();
         }
+        self.window.unhide();
         self.render();
         self.window.activate();
         self.window.set_timer(FOCUS_TIMER, 200);
@@ -275,6 +326,8 @@ impl Spotlight {
         }
         info!("closing");
         self.open = false;
+        self.pad = None;
+        self.window.kill_timer(PAD_TIMER);
         self.window.kill_timer(FOCUS_TIMER);
         self.window.set_visible(false);
         self.query.clear();
@@ -385,6 +438,10 @@ impl Spotlight {
 
     fn render(&mut self) {
         if !self.open {
+            return;
+        }
+        if self.mode == Mode::Launchpad {
+            self.render_pad();
             return;
         }
         let s = self.scale;
@@ -556,7 +613,7 @@ impl Spotlight {
         self.close();
     }
 
-    fn save_frecency(&self) {
+    pub fn save_frecency(&self) {
         let Some(path) = frecency_file() else { return };
         let tmp = path.with_extension("json.tmp");
         if std::fs::write(&tmp, self.frecency.to_json())
@@ -612,7 +669,7 @@ impl Spotlight {
 }
 
 /// Straight-alpha RGBA to the premultiplied pixmap tiny-skia wants.
-fn to_pixmap(icon: &lumen_core::CachedIcon) -> Option<Pixmap> {
+pub fn to_pixmap(icon: &lumen_core::CachedIcon) -> Option<Pixmap> {
     let mut pm = Pixmap::new(icon.width, icon.height)?;
     for (dst, src) in pm
         .data_mut()
@@ -744,6 +801,15 @@ fn main() -> Result<()> {
             warn!(hotkey = %config.spotlight.hotkey, "not a valid hotkey; use something like ctrl+space")
         }
     }
+    match keys::parse_hotkey(&config.spotlight.launchpad_hotkey) {
+        Some((mods, vk)) => {
+            if let Err(err) = window.register_hotkey(PAD_HOTKEY_ID, mods, vk) {
+                warn!(error = %err, hotkey = %config.spotlight.launchpad_hotkey, "the Launchpad hotkey is not available");
+            }
+        }
+        None if config.spotlight.launchpad_hotkey.is_empty() => {}
+        None => warn!(hotkey = %config.spotlight.launchpad_hotkey, "not a valid hotkey"),
+    }
     if config.spotlight.clipboard_history && !window.watch_clipboard() {
         warn!("could not watch the clipboard");
     }
@@ -757,7 +823,10 @@ fn main() -> Result<()> {
         for event in layered::drain_events() {
             match event {
                 SurfaceEvent::Hotkey(HOTKEY_ID) => spot.toggle(),
+                SurfaceEvent::Hotkey(PAD_HOTKEY_ID) => spot.toggle_pad(),
                 SurfaceEvent::AppMessage(code) if code == SPOTLIGHT_OPEN_SEARCH => spot.toggle(),
+                SurfaceEvent::AppMessage(code) if code == SPOTLIGHT_OPEN_APPS => spot.toggle_pad(),
+                e if spot.open && spot.mode == Mode::Launchpad && spot.pad_event(e) => {}
                 SurfaceEvent::Char(c) if spot.open => spot.type_char(c),
                 SurfaceEvent::Key {
                     vk,
@@ -772,7 +841,10 @@ fn main() -> Result<()> {
                 } if spot.open => spot.click(x, y),
                 SurfaceEvent::Deactivated => {
                     // Ignore the deactivation that comes with showing the window.
-                    if spot.open && spot.opened_at.elapsed() > Duration::from_millis(250) {
+                    if spot.open
+                        && !spot.keep_open
+                        && spot.opened_at.elapsed() > Duration::from_millis(250)
+                    {
                         spot.close();
                     }
                 }

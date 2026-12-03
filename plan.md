@@ -283,30 +283,34 @@ only while a panel is open, nothing runs while closed (#36). Layout is stored in
 Reference: the Applications grid in `design/reference/04-…webp`.
 
 Spotlight
-- [ ] Global hotkey (`RegisterHotKey`, default Ctrl+Space, remappable), centred blurred
+- [x] Global hotkey (`RegisterHotKey`, default Ctrl+Space, remappable), centred blurred
       window, show in < 50 ms
-- [ ] Providers behind one trait: Apps, Files (Windows Search `Search.CollatorDSO` SQL
+- [x] Providers behind one trait: Apps, Files (Windows Search `Search.CollatorDSO` SQL
       over `SystemIndex`), Calculator + unit/currency conversion, Settings pages,
       **Clipboard history**, Run-command, Web fallback
-- [ ] Ranking: local private frecency store, fuzzy match, provider weights
-- [ ] Quick-Look-ish preview pane: images, text, PDF first page, audio metadata
-- [ ] Keyboard-only flow; result actions (open, reveal in Explorer, copy path)
-- [ ] Optional Everything integration only if installed and license-cleared (§8)
+- [x] Ranking: local private frecency store, fuzzy match, provider weights
+- [x] Quick-Look-ish preview pane: images, text, PDF first page, audio metadata
+- [x] Keyboard-only flow; result actions (open, reveal in Explorer, copy path)
+- [ ] (not built) Optional Everything integration only if installed and license-cleared (§8)
 
 Launchpad / Apps view
-- [ ] Full app grid from the Phase 1 inventory; pages, search-to-filter, folders,
+- [x] Full app grid from the Phase 1 inventory; pages, search-to-filter, folders,
       drag-reorder, persisted layout
-- [ ] **Category tabs** (Productivity & Finance, Social, Developer Tools, Utilities,
+- [x] **Category tabs** (Productivity & Finance, Social, Developer Tools, Utilities,
       Entertainment, Creativity, Other) from: curated `categories.toml` → Start-menu
       folder / publisher / exe metadata heuristics → "Other" → user override by drag
-- [ ] Uninstall from the grid (ARP `UninstallString`, `Get-AppxPackage` removal),
+- [x] Uninstall from the grid (ARP `UninstallString`, `Get-AppxPackage` removal),
       with confirmation
-- [ ] Open from dock icon, hotkey, and 4-finger pinch (gesture lands in Phase 5)
+- [ ] Open from dock icon, hotkey (done) and 4-finger pinch (gesture lands in Phase 5)
 
 **R:** a stale or disabled Windows Search index returns nothing — detect it and offer to
 turn indexing on instead of showing an empty list.
 **X:** app results painted < 80 ms after the first keystroke; file results < 300 ms on a
 1M-file index; categories look sane for the top 100 Windows apps.
+
+Phase 4 status (2026-12-03): built and run in the VM except the items below; report in
+`docs/phase1-test-report.md`. Still open: Everything integration, currency rate fetch (opt-in UI),
+the 4-finger pinch (Phase 5), 1M-file latency, a real removable-app uninstall, drag edge page-turn.
 
 ---
 

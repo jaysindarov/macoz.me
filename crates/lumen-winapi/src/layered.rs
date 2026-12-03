@@ -389,6 +389,13 @@ impl LayeredWindow {
         self.hidden.set(!visible);
     }
 
+    /// Allow `present` to draw again after `set_visible(false)`, without showing anything yet:
+    /// the next `present` puts the new frame up and shows the window in one step, so the old
+    /// frame never flashes.
+    pub fn unhide(&self) {
+        self.hidden.set(false);
+    }
+
     /// Show the surface and take the foreground so it receives typing (input windows). Works
     /// right after a hotkey, which counts as the user's input.
     pub fn activate(&self) {
