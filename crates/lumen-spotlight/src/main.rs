@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 #![windows_subsystem = "windows"]
 
+mod preview;
 mod view;
 
 use std::collections::HashMap;
@@ -37,6 +38,8 @@ const HOTKEY_ID: i32 = 0x5350; // 'SP'
 const APPS_READY: u32 = 14;
 /// Posted by the file-search thread when hits are ready.
 const FILES_READY: u32 = 15;
+/// Posted by the preview thread.
+const PREVIEW_READY: u32 = 16;
 /// How many file rows to ask Windows Search for.
 const FILE_LIMIT: usize = 24;
 /// Wait this long after the last keystroke before asking Windows Search.
@@ -56,8 +59,9 @@ const CLIPBOARD_KEEP: usize = 30;
 /// Longest text kept in the clipboard history, in characters.
 const CLIPBOARD_MAX_CHARS: usize = 20_000;
 
-enum Msg {
+pub enum Msg {
     Apps(Vec<AppItem>),
+    Preview(view::Preview),
     Files {
         query: String,
         hits: Vec<FileHit>,
@@ -91,6 +95,10 @@ struct Spotlight {
     index_ok: bool,
     /// The user moved the highlight; late results then must not take it away.
     moved: bool,
+    preview_tx: Sender<preview::Job>,
+    preview: Option<view::Preview>,
+    /// The path a preview was last requested for, so arrowing over one row asks once.
+    preview_asked: String,
 }
 
 fn now_unix() -> i64 {
@@ -110,6 +118,10 @@ impl Spotlight {
         let (tx, rx) = channel();
         let (files_tx, files_rx) = channel();
         spawn_file_search(files_rx, tx.clone());
+        let (preview_tx, preview_rx) = channel();
+        preview::spawn(preview_rx, tx.clone(), || {
+            layered::post_to_surface(SPOTLIGHT_WINDOW_CLASS, PREVIEW_READY);
+        });
         let monitor = monitor::choose(false)?;
         let frecency = if config.spotlight.learn_from_usage {
             frecency_file()
@@ -148,6 +160,9 @@ impl Spotlight {
             files_query: String::new(),
             index_ok: true,
             moved: false,
+            preview_tx,
+            preview: None,
+            preview_asked: String::new(),
         })
     }
 
@@ -193,6 +208,12 @@ impl Spotlight {
                     self.loading_apps = false;
                     if self.open {
                         self.refresh(true);
+                        self.render();
+                    }
+                }
+                Msg::Preview(p) => {
+                    self.preview = Some(p);
+                    if self.open {
                         self.render();
                     }
                 }
@@ -258,6 +279,8 @@ impl Spotlight {
         self.window.set_visible(false);
         self.query.clear();
         self.results.clear();
+        self.preview = None;
+        self.preview_asked.clear();
     }
 
     /// The query changed: search what is in memory now, and ask Windows Search for files.
@@ -300,6 +323,36 @@ impl Spotlight {
             .unwrap_or(0);
         self.results = results;
         self.load_icons();
+        self.request_preview();
+    }
+
+    fn wide(&self) -> bool {
+        self.results
+            .iter()
+            .any(|r| matches!(r.kind, Kind::File | Kind::Folder))
+    }
+
+    /// Ask for the preview of the highlighted file (once per path).
+    fn request_preview(&mut self) {
+        let Some(r) = self.results.get(self.selected) else {
+            return;
+        };
+        let is_folder = r.kind == Kind::Folder;
+        let (true, Action::OpenPath(path)) =
+            (matches!(r.kind, Kind::File | Kind::Folder), &r.action)
+        else {
+            return;
+        };
+        if *path == self.preview_asked {
+            return;
+        }
+        self.preview_asked = path.clone();
+        let px = (256.0 * self.scale).round() as u32;
+        let _ = self.preview_tx.send(preview::Job {
+            path: path.clone(),
+            is_folder,
+            px,
+        });
     }
 
     /// Fetch the shell icons for the rows on screen (from the disk cache after the first time).
@@ -337,8 +390,16 @@ impl Spotlight {
         let s = self.scale;
         let rows = self.results.len();
         let hint = self.query.is_empty();
-        let w = ((view::WIDTH + 2.0 * view::SHADOW) * s).ceil() as u32;
-        let h = ((view::body_height(rows, hint) + 2.0 * view::SHADOW) * s).ceil() as u32;
+        let wide = self.wide();
+        let w = ((view::body_width(wide) + 2.0 * view::SHADOW) * s).ceil() as u32;
+        let h = ((view::body_height(rows, hint, wide) + 2.0 * view::SHADOW) * s).ceil() as u32;
+        let selected_path = self
+            .results
+            .get(self.selected)
+            .and_then(|r| match &r.action {
+                Action::OpenPath(p) => Some(p.as_str()),
+                _ => None,
+            });
         let Some(mut pm) = Pixmap::new(w, h) else {
             return;
         };
@@ -353,6 +414,11 @@ impl Spotlight {
             selected: self.selected,
             status,
             icons: &self.icons,
+            wide,
+            preview: self
+                .preview
+                .as_ref()
+                .filter(|p| Some(p.path.as_str()) == selected_path),
         };
         view::draw(&mut pm, &mut self.fonts, &model, s);
         self.pixels.clear();
@@ -452,6 +518,7 @@ impl Spotlight {
         }
         self.selected = (self.selected as i32 + delta).rem_euclid(n) as usize;
         self.moved = true;
+        self.request_preview();
         self.render();
     }
 

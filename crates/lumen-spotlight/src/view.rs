@@ -16,6 +16,21 @@ pub const FIELD_H: f32 = 52.0;
 pub const ROW_H: f32 = 48.0;
 pub const RADIUS: f32 = 18.0;
 pub const ICON: f32 = 32.0;
+/// The preview pane to the right of the list.
+pub const PREVIEW_W: f32 = 290.0;
+const PANE_MIN_H: f32 = 330.0;
+
+/// What the preview pane shows for the highlighted file.
+pub struct Preview {
+    pub path: String,
+    pub title: String,
+    /// Short facts under the title: kind, size, date, length...
+    pub facts: Vec<String>,
+    /// First lines of a text file.
+    pub text: Vec<String>,
+    /// A thumbnail or cover, premultiplied.
+    pub image: Option<Pixmap>,
+}
 
 /// Everything the painter needs.
 pub struct Model<'a> {
@@ -24,10 +39,18 @@ pub struct Model<'a> {
     pub selected: usize,
     pub status: &'a str,
     pub icons: &'a HashMap<String, Pixmap>,
+    /// Room for the preview pane (some result is a file or folder).
+    pub wide: bool,
+    pub preview: Option<&'a Preview>,
+}
+
+/// Width of the body, with or without the preview pane.
+pub fn body_width(wide: bool) -> f32 {
+    WIDTH + if wide { PREVIEW_W } else { 0.0 }
 }
 
 /// Height of the body for `rows` results (and whether there is a hint line).
-pub fn body_height(rows: usize, show_hint: bool) -> f32 {
+pub fn body_height(rows: usize, show_hint: bool, wide: bool) -> f32 {
     let list = if rows > 0 {
         rows as f32 * ROW_H + PAD
     } else if show_hint {
@@ -35,7 +58,12 @@ pub fn body_height(rows: usize, show_hint: bool) -> f32 {
     } else {
         0.0
     };
-    PAD + FIELD_H + list + PAD * 0.5
+    let h = PAD + FIELD_H + list + PAD * 0.5;
+    if wide {
+        h.max(PANE_MIN_H)
+    } else {
+        h
+    }
 }
 
 /// Top of result row `i`, relative to the body.
@@ -255,8 +283,8 @@ pub fn draw(pm: &mut Pixmap, fonts: &mut Fonts, m: &Model, s: f32) {
     let body = Box2::new(
         SHADOW * s,
         SHADOW * s,
-        WIDTH * s,
-        body_height(rows, hint) * s,
+        body_width(m.wide) * s,
+        body_height(rows, hint, m.wide) * s,
     );
     panel_body(pm, body, RADIUS, s);
     let (ox, oy) = (SHADOW * s, SHADOW * s);
@@ -354,14 +382,21 @@ pub fn draw(pm: &mut Pixmap, fonts: &mut Fonts, m: &Model, s: f32) {
                 let size = ICON * s;
                 let scale = size / icon.width() as f32;
                 pm.draw_pixmap(
-                    (icx - size / 2.0).round() as i32,
-                    (icy - size / 2.0).round() as i32,
+                    0,
+                    0,
                     icon.as_ref(),
                     &PixmapPaint {
                         quality: tiny_skia::FilterQuality::Bilinear,
                         ..PixmapPaint::default()
                     },
-                    Transform::from_scale(scale, scale),
+                    Transform::from_row(
+                        scale,
+                        0.0,
+                        0.0,
+                        scale,
+                        (icx - size / 2.0).round(),
+                        (icy - size / 2.0).round(),
+                    ),
                     None,
                 );
             }
@@ -405,5 +440,83 @@ pub fn draw(pm: &mut Pixmap, fonts: &mut Fonts, m: &Model, s: f32) {
             if selected { 220 } else { 100 },
             label_w,
         );
+    }
+    if m.wide {
+        draw_preview(
+            pm,
+            fonts,
+            m.preview,
+            s,
+            ox,
+            oy,
+            body_height(rows, hint, m.wide),
+        );
+    }
+}
+
+/// The right-hand pane: thumbnail, name, facts, and for text files the first lines.
+fn draw_preview(
+    pm: &mut Pixmap,
+    fonts: &mut Fonts,
+    preview: Option<&Preview>,
+    s: f32,
+    ox: f32,
+    oy: f32,
+    body_h: f32,
+) {
+    let x0 = ox + WIDTH * s;
+    line(
+        pm,
+        &[
+            (x0, oy + (PAD + FIELD_H + 10.0) * s),
+            (x0, oy + (body_h - PAD) * s),
+        ],
+        (255, 255, 255, 30),
+        s,
+    );
+    let Some(p) = preview else { return };
+    let inner = (PREVIEW_W - 2.0 * PAD - 8.0) * s;
+    let left = x0 + (PAD + 4.0) * s;
+    let mut y = oy + (PAD + FIELD_H + 18.0) * s;
+    if let Some(img) = &p.image {
+        // Fit inside a square, centred.
+        let box_h = (if p.text.is_empty() { 170.0 } else { 120.0 }) * s;
+        let scale = (inner / img.width() as f32)
+            .min(box_h / img.height() as f32)
+            .min(1.0);
+        let (w, h) = (img.width() as f32 * scale, img.height() as f32 * scale);
+        pm.draw_pixmap(
+            0,
+            0,
+            img.as_ref(),
+            &PixmapPaint {
+                quality: tiny_skia::FilterQuality::Bilinear,
+                ..PixmapPaint::default()
+            },
+            Transform::from_row(
+                scale,
+                0.0,
+                0.0,
+                scale,
+                (left + (inner - w) / 2.0).round(),
+                (y + (box_h - h) / 2.0).round(),
+            ),
+            None,
+        );
+        y += box_h + 14.0 * s;
+    }
+    text(pm, fonts, &p.title, left, y + 8.0 * s, 15.0 * s, 255, inner);
+    y += 24.0 * s;
+    for fact in &p.facts {
+        text(pm, fonts, fact, left, y + 7.0 * s, 12.0 * s, 140, inner);
+        y += 18.0 * s;
+    }
+    y += 6.0 * s;
+    for l in &p.text {
+        if y > oy + (body_h - PAD - 6.0) * s {
+            break;
+        }
+        text(pm, fonts, l, left, y + 6.0 * s, 11.0 * s, 170, inner);
+        y += 15.0 * s;
     }
 }

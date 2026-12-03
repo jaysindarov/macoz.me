@@ -20,6 +20,7 @@ pub mod panels;
 pub mod paths;
 pub mod pins;
 pub mod pixels;
+pub mod preview;
 pub mod restore;
 pub mod search;
 pub mod stuck_rects;

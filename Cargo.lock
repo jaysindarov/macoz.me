@@ -305,6 +305,7 @@ dependencies = [
  "lumen-core",
  "lumen-ui",
  "lumen-winapi",
+ "png 0.17.16",
  "tiny-skia",
  "tracing",
 ]

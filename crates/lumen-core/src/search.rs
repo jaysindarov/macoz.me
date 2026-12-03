@@ -106,6 +106,11 @@ pub fn fuzzy(query: &str, text: &str) -> Option<i32> {
     {
         score += 60;
     }
+    // Letters scattered across a long name ("spot" in "ARM64 Native Tools Command Prompt") are
+    // not a match anyone meant. Short queries are exempt: they are initials and prefixes.
+    if ql >= 3 && score < 3 * ql + 15 {
+        return None;
+    }
     Some(score)
 }
 
@@ -975,5 +980,20 @@ mod tests {
     #[test]
     fn empty_query_gives_nothing() {
         assert!(search("   ", &src(), &Frecency::default(), 0).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod scatter_tests {
+    use super::*;
+
+    #[test]
+    fn scattered_letters_do_not_match() {
+        assert!(fuzzy("spot", "ARM64 Native Tools Command Prompt for VS 2022").is_none());
+        assert!(fuzzy("cal", "Local Security Policy").is_none());
+        assert!(fuzzy("spot", "Spotify").is_some());
+        assert!(fuzzy("vsc", "Visual Studio Code").is_some());
+        assert!(fuzzy("gc", "Google Chrome").is_some());
+        assert!(fuzzy("ppt", "PowerPoint").is_some());
     }
 }
