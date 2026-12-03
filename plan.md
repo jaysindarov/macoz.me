@@ -318,7 +318,7 @@ the 4-finger pinch (Phase 5), 1M-file latency, a real removable-app uninstall, d
 
 Reference: the Mission Control strip at the bottom of `design/reference/04-…webp`.
 
-- [ ] Snap/tiling engine: halves, quarters, thirds, centre, maximize; keyboard shortcuts;
+- [x] Snap/tiling engine (hotkeys + drag-to-edge ghost done; VM-tested 2026-12-03): halves, quarters, thirds, centre, maximize; keyboard shortcuts;
       drag-to-edge zones with a macOS-style ghost preview overlay
 - [ ] Foreign-window chrome without injection: `DWMWA_CAPTION_COLOR`, `DWMWA_TEXT_COLOR`,
       `DWMWA_WINDOW_CORNER_PREFERENCE` applied to other processes' HWNDs
@@ -339,6 +339,9 @@ Reference: the Mission Control strip at the bottom of `design/reference/04-…we
       3-finger up = Mission Control, 3-finger left/right = switch desktop,
       4-finger pinch = Launchpad. Detect precision touchpad; disable gracefully otherwise
 - [ ] Hot corners
+
+Phase 5 status: slice 1 (snap engine, hotkeys, drag-to-edge) built. Not started: title-bar chrome,
+traffic lights, Cmd-Tab switcher, Spaces, Mission Control, Spaces bar, App Exposé, gestures, hot corners.
 
 **R:** the phase most likely to break on a Windows update (virtual desktop internals) and
 most likely to annoy anti-cheat (raw input, hooks). Both behind feature flags.

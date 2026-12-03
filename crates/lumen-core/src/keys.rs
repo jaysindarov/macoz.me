@@ -47,6 +47,10 @@ fn virtual_key(name: &str) -> Option<u32> {
     }
     Some(match name {
         "space" => 0x20,
+        "left" => 0x25,
+        "up" => 0x26,
+        "right" => 0x27,
+        "down" => 0x28,
         "tab" => 0x09,
         "enter" | "return" => 0x0D,
         "escape" | "esc" => 0x1B,

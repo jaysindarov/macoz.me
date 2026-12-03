@@ -37,5 +37,6 @@ pub mod tray_mirror;
 pub mod uninstall;
 pub mod wide;
 pub mod window_list;
+pub mod wm;
 
 pub use caps::{Caps, TrayStyle, VdSupport, MIN_SUPPORTED_BUILD};

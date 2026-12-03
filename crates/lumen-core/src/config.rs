@@ -16,6 +16,7 @@ pub struct Config {
     pub menubar: MenuBar,
     pub panels: Panels,
     pub spotlight: Spotlight,
+    pub windows: Windows,
 }
 
 /// Search (Spotlight) and the apps view (`plan.md` Phase 4).
@@ -47,6 +48,37 @@ impl Default for Spotlight {
             currency_rates: false,
             clipboard_history: true,
             learn_from_usage: true,
+        }
+    }
+}
+
+/// Window management (`plan.md` Phase 5). Each feature has its own switch so a Windows
+/// update or an anti-cheat conflict can be answered by turning one thing off.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Windows {
+    pub enabled: bool,
+    /// Snap with Ctrl+Alt+arrows and friends (`snap::default_bindings`).
+    pub snap_hotkeys: bool,
+    /// Dragging a window to a screen edge snaps it, with a ghost preview.
+    pub drag_to_snap: bool,
+    /// Space between snapped windows and the screen edge, in logical pixels.
+    pub gap: i32,
+    /// How close to the edge (logical pixels) a drag counts as "at the edge".
+    pub edge: i32,
+    /// Paint other programs' title bars to match Lumen's appearance (Windows 11, no injection).
+    pub recolor_titlebars: bool,
+}
+
+impl Default for Windows {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            snap_hotkeys: true,
+            drag_to_snap: true,
+            gap: 0,
+            edge: 8,
+            recolor_titlebars: false,
         }
     }
 }
@@ -160,6 +192,7 @@ impl Default for Config {
             menubar: MenuBar::default(),
             panels: Panels::default(),
             spotlight: Spotlight::default(),
+            windows: Windows::default(),
         }
     }
 }

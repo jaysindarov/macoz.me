@@ -24,6 +24,7 @@ pub mod pixels;
 pub mod preview;
 pub mod restore;
 pub mod search;
+pub mod snap;
 pub mod stuck_rects;
 pub mod text;
 pub mod tray_items;

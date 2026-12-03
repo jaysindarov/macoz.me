@@ -25,6 +25,9 @@ pub const SPOTLIGHT_WINDOW_CLASS: &str = "LumenSpotlight";
 pub const SPOTLIGHT_OPEN_SEARCH: u32 = 12;
 pub const SPOTLIGHT_OPEN_APPS: u32 = 13;
 
+/// Window class of the window-manager process (snapping, switcher, Mission Control).
+pub const WINDOWS_WINDOW_CLASS: &str = "LumenWindows";
+
 /// Window class of the menu bar's surface, found the same way.
 pub const MENUBAR_WINDOW_CLASS: &str = "LumenMenuBar";
 

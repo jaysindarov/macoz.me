@@ -389,6 +389,18 @@ impl LayeredWindow {
         self.hidden.set(!visible);
     }
 
+    /// Let mouse clicks fall through the surface to whatever is under it (the snap ghost).
+    pub fn set_click_through(&self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_TRANSPARENT,
+        };
+        // SAFETY: our own live window.
+        unsafe {
+            let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT as isize);
+        }
+    }
+
     /// Allow `present` to draw again after `set_visible(false)`, without showing anything yet:
     /// the next `present` puts the new frame up and shows the window in one step, so the old
     /// frame never flashes.

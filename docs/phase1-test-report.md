@@ -599,3 +599,27 @@ real PC's app list.
 3. A hidden layered window skips `present`; call `unhide()` before the first render.
 4. The main loop sleeps in `pump_one`; worker threads must post a message to wake it.
 5. Running any guest command steals focus and closes Spotlight; the harness sets `LUMEN_NO_AUTOCLOSE`.
+
+
+# Phase 5, slice 1 — snapping (2026-12-03)
+
+VM: Windows 11 24H2 ARM64, one 1024x768 display. Host tests: 11 snap tests (layouts, gap, cycles,
+drag zones, monitor transfer, binding parse).
+
+| Check | Result | Evidence |
+|---|---|---|
+| Ctrl+Alt+U (top-left quarter) | window lands on the quarter, logged `TopLeft 0,26-512,357` | [03](phase5/03-top-left-quarter.png) |
+| Ctrl+Alt+C (centre, 60 %) | 614x397 centred | [02](phase5/02-center-hotkey.png) |
+| Ctrl+Alt+F (centre third) | `341,26-682,688` | log |
+| Drag Notepad to the right edge | `RightHalf 512,26-1024,688` | [01](phase5/01-drag-to-right-edge.png) |
+| Drag to the top-left corner | top-left quarter | [03](phase5/03-top-left-quarter.png) |
+| Windows' own snap suspended while running | native snap no longer resizes first | log |
+
+**Not verified:** the ghost preview itself (the zone is computed and the overlay is drawn, but no
+screenshot caught it mid-drag); arrow-key hotkeys (the test harness can only type characters, so
+only letter bindings were pressed); second monitor / Next-monitor; 125 % DPI; gap > 0; restoring
+Windows' native snap after a crash (non-persisted, so next sign-in); apps running as administrator
+(Windows refuses `SetWindowPos` from a normal process; the log says so).
+
+**Finding:** the test console sits over the screen, so `drag.ps1` needs `-focus Notepad` to hide it
+or the drag lands on the console.

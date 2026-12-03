@@ -112,6 +112,18 @@ fn main() -> Result<()> {
         "lumen-spotlight.exe",
         lumen_core::ipc::SPOTLIGHT_WINDOW_CLASS,
     )?;
+    let mut windows_mgr = supervisor::Supervisor::new(
+        "windows",
+        "lumen-missioncontrol.exe",
+        lumen_core::ipc::WINDOWS_WINDOW_CLASS,
+    )?;
+    if config.windows.enabled {
+        windows_mgr.start();
+        host.set_timer(
+            supervisor::WINDOWS_CHECK_TIMER,
+            supervisor::CHECK_INTERVAL_MS,
+        );
+    }
     if config.spotlight.enabled {
         spotlight.start();
         host.set_timer(
@@ -158,6 +170,7 @@ fn main() -> Result<()> {
         menubar: &mut menubar,
         panels: &mut panels,
         spotlight: &mut spotlight,
+        windows_mgr: &mut windows_mgr,
         dock_enabled: config.dock.enabled,
     };
     shell.run();
@@ -167,6 +180,7 @@ fn main() -> Result<()> {
     menubar.stop();
     panels.stop();
     spotlight.stop();
+    windows_mgr.stop();
     hotkey::unregister_panic(&host);
     restore_windows_state()?;
     info!("exited cleanly");
@@ -211,6 +225,7 @@ struct Shell<'a> {
     menubar: &'a mut supervisor::Supervisor,
     panels: &'a mut supervisor::Supervisor,
     spotlight: &'a mut supervisor::Supervisor,
+    windows_mgr: &'a mut supervisor::Supervisor,
     dock_enabled: bool,
 }
 
@@ -234,6 +249,7 @@ impl Shell<'_> {
                     HostEvent::Timer(supervisor::MENUBAR_CHECK_TIMER) => self.menubar.check(),
                     HostEvent::Timer(supervisor::PANELS_CHECK_TIMER) => self.panels.check(),
                     HostEvent::Timer(supervisor::SPOTLIGHT_CHECK_TIMER) => self.spotlight.check(),
+                    HostEvent::Timer(supervisor::WINDOWS_CHECK_TIMER) => self.windows_mgr.check(),
                     HostEvent::Timer(_) => {}
                     HostEvent::About => self.show_about(),
                     HostEvent::Quit => {
@@ -246,6 +262,7 @@ impl Shell<'_> {
                         self.menubar.stop();
                         self.panels.stop();
                         self.spotlight.stop();
+                        self.windows_mgr.stop();
                         if let Err(err) = restore_windows_state() {
                             error!(error = %err, "restore failed");
                         }
