@@ -7,6 +7,7 @@
 //! Run it from Explorer, from a terminal, or from Task Manager → Run new task.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use anyhow::Result;
 use macoz_core::restore::Change;
@@ -14,6 +15,8 @@ use macoz_core::RestoreLedger;
 use macoz_winapi::taskbar;
 
 fn main() -> Result<()> {
+    // A release build has no console of its own; print to the one that started us, if any.
+    macoz_winapi::console::attach_parent();
     // `--quiet`: no message boxes (the uninstaller runs us and shows its own).
     let quiet = std::env::args().any(|a| a == "--quiet");
     let mut ledger = RestoreLedger::load()?;

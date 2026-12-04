@@ -6,6 +6,7 @@
 //! the dock and the other surfaces that watch the file show it live.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod view;
 

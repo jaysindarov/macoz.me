@@ -6,6 +6,7 @@
 //! everything it put there. `--silent` asks nothing; `--purge` also deletes Macoz's settings.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

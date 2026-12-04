@@ -6,6 +6,7 @@
 //! double-click to open, a right-click menu, and files dropped onto it are copied to the folder.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;

@@ -6,6 +6,7 @@
 //! nothing here injects into other programs or installs a low-level input hook.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod auto;
 mod chrome;

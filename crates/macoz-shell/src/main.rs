@@ -9,6 +9,7 @@
 //! becomes `#![windows_subsystem = "windows"]` when the dock ships.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod fullmode;
 mod supervisor;
@@ -31,6 +32,8 @@ const WINDOW_CLASS: &str = macoz_core::ipc::SHELL_WINDOW_CLASS;
 const LEDGER_TASKBAR: &str = "taskbar.autohide";
 
 fn main() -> Result<()> {
+    // A release build has no console of its own; print to the one that started us, if any.
+    macoz_winapi::console::attach_parent();
     // Before anything else, and before any window exists: an unaware process is lied to
     // about every coordinate it will ever read (`macoz_winapi::dpi`).
     let dpi_was_unset = dpi::enable_per_monitor_awareness();
