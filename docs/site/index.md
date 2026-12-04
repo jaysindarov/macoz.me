@@ -22,7 +22,7 @@ back exactly as it was. Uninstalling does the same and asks for nothing beyond o
 
 ## Install
 
-1. Run `Macoz-<version>-<arch>.exe`. It installs for you only (no administrator prompt) into
+1. Run `Macoz-<version>-<arch>.exe`. (Until the installer is code-signed Windows SmartScreen may say "unknown publisher": choose *More info > Run anyway*.) It installs for you only (no administrator prompt) into
    `%LOCALAPPDATA%\Programs\Macoz` and starts Macoz.
 2. A one-minute walkthrough asks about language, dark or light, and the dock.
 3. Settings are in the Macoz menu > *Macoz Settings…*.

@@ -1115,6 +1115,25 @@ Reports with evidence: `docs/phase1-test-report.md` (all phases, appended in ord
 **The plan itself says** Phase 9 "only starts once 1.0 is stable and Coexist Mode is proven". Neither has been
 proven on real hardware. Ship nothing of Phase 9 without a physical-PC pass and the recovery story re-tested.
 
+### 19.3b Update: product rename and the first installable build (2026-12-04, third session)
+
+- **The product is now Macoz** (was "Lumen"): crates `macoz-*`, programs `macoz-*.exe`, `%APPDATA%\Macoz`, registry keys,
+  window classes, pipe `\\.\pipe\MacozBar`, docs. The VM's Windows user and test folders still say `lumen` (including the
+  repo folder `C:\Users\lumen\lumen` and scratch `C:\lumen`). No trademark search yet; the name resembles macOS.
+- **A real installer exists and was tested in the VM:** `scripts/vm/http/release.ps1` (keyboard route) builds release,
+  packs `Macoz-setup.exe` (24 MB, arm64, unsigned), installs it silently, finds 11 files, 7 programs running and a
+  `Macoz` Run key, uninstalls with `--purge` (folder, processes and `%APPDATA%\Macoz` gone, Explorer running). A reboot
+  after install started Macoz by itself (`docs/phase9/14`). Copy of the build: `dist/Macoz-0.1.0-arm64.exe` (git-ignored).
+- **Bugs found by this test:** the installer's name contains "setup", so Windows asked for administrator rights (UAC)
+  and a user dismissing it got nothing: it now embeds an `asInvoker` manifest (`crates/macoz-setup/build.rs`); release
+  programs opened a black console window (shell etc. were console programs): now GUI programs in release builds, they
+  attach to a parent console for output.
+- **x64 and CI:** only arm64 was built (the VM). `.github/workflows/release.yml` now builds x64 and arm64, signing only
+  when the certificate secrets exist, and can be run by hand (`workflow_dispatch`); it has **never run**. Nobody has
+  run an x64 build of anything.
+- **Distribution still missing:** a download host and page on the macoz domain, a signed installer (SmartScreen will
+  warn on the unsigned one), licensing (decided: later), a real-PC pass.
+
 ### 19.4 Test-harness knowledge (this cost hours; read before touching the VM)
 
 VM: UTM, name `lumen-win11`, Windows 11 Pro arm64 build 26300, local admin `macoz` with no password, auto-logon,
