@@ -8,7 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 S=$(mktemp -d); mkdir -p "$S/up"
-cp boot.ps1 u.cmd "$S/"
+cp boot.ps1 u.cmd release.ps1 "$S/"
 (cd ../../.. && COPYFILE_DISABLE=1 tar --exclude='./target' --exclude='./.git' --exclude='./.idea' --exclude='./macoz.bundle' --exclude='./docs' --exclude='./design' --exclude='./.claude' --exclude='.DS_Store' -cf "$S/src.tar" .)
 python3 upload-server.py "$S/up" >/dev/null 2>&1 &
 echo "serving $S on :8099 (uploads to $S/up on :8100); Ctrl+C to stop"
