@@ -21,7 +21,8 @@ use lumen_winapi::{access, dialog, dpi, look, pointer, tray};
 use tracing::{info, warn};
 
 pub const WINDOW_CLASS: &str = "LumenSettings";
-const TOAST_TIMER: usize = 1;
+// Timer id 1 belongs to the frame timer of `LayeredWindow`.
+const TOAST_TIMER: usize = 2;
 
 pub enum Mode {
     Settings,
@@ -231,6 +232,7 @@ impl App {
                 }
             }
             Action::Restore => self.restore_windows(),
+            Action::FullShell => self.toggle_full_shell(),
             Action::Close => self.close(),
             Action::Next => {
                 if let Mode::Onboarding(s) = &mut self.mode {
@@ -249,6 +251,21 @@ impl App {
                 lumen_winapi::apps::shell_open_detached("ms-settings:notifications".to_string());
             }
         }
+    }
+
+    /// Ask the watchdog program to switch Full Shell Mode: it shows its own warning before turning it on.
+    fn toggle_full_shell(&mut self) {
+        let Some(guard) = lumen_core::paths::sibling_exe("lumen-guard.exe") else {
+            dialog::error(self.t("restore.title"), "lumen-guard.exe is missing.");
+            return;
+        };
+        let flag = if lumen_winapi::shellreg::is_enabled() {
+            "--disable"
+        } else {
+            "--enable"
+        };
+        let ran = std::process::Command::new(guard).arg(flag).status().ok();
+        info!(?ran, flag, "full shell mode switched from settings");
     }
 
     fn restore_windows(&mut self) {

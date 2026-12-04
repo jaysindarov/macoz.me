@@ -59,6 +59,9 @@ fn stop_lumen() {
         "lumen-spotlight",
         "lumen-missioncontrol",
         "lumen-settings",
+        // `lumen-guard` is deliberately not here: while it is the registered shell, killing it ends the sign-in
+        // session. The uninstaller removes the shell registration instead (see `lumen-guard --disable`).
+        "lumen-desktop",
     ] {
         let _ = hidden("taskkill")
             .args(["/f", "/im", &format!("{name}.exe")])

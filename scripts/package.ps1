@@ -22,7 +22,7 @@ $target = if ($Arch -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc
 cargo build --release --workspace --target $target
 $bin = "target\$target\release"
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-$programs = 'lumen-shell','lumen-dock','lumen-menubar','lumen-panels','lumen-spotlight','lumen-missioncontrol','lumen-settings','lumen-restore' | ForEach-Object { "$bin\$_.exe" }
+$programs = 'lumen-shell','lumen-dock','lumen-menubar','lumen-panels','lumen-spotlight','lumen-missioncontrol','lumen-settings','lumen-restore','lumen-guard','lumen-desktop' | ForEach-Object { "$bin\$_.exe" }
 
 function Sign-File($path) {
   if (-not $env:LUMEN_SIGN_CERT_THUMBPRINT) { throw 'Set LUMEN_SIGN_CERT_THUMBPRINT to a code-signing certificate.' }

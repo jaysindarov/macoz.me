@@ -118,6 +118,8 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("restore.body", "Puts back every change Lumen made to Windows: theme, accent colour, cursors, sounds, wallpaper and the taskbar. Your files and Lumen's own settings are not touched.", "Lumen Windowsga kiritgan barcha oʻzgarishlarni qaytaradi: mavzu, urgʻu rangi, kursorlar, tovushlar, fon rasmi va vazifalar paneli. Fayllaringiz va Lumenning oʻz sozlamalari oʻzgarmaydi."),
     ("restore.button", "Restore Windows defaults", "Windows sozlamalarini tiklash"),
     ("restore.confirm", "Restore Windows now?", "Windowsni hozir tiklaymi?"),
+    ("fullshell.body", "Full Shell Mode replaces Windows Explorer as your desktop at the next sign-in, so Lumen's bar, dock and desktop are all you see. A watchdog starts Explorer again if Lumen cannot start, and Ctrl+Alt+Shift+L always gets Explorer back. Quitting Lumen turns the mode off.", "Toʻliq qobiq rejimi keyingi kirishda Windows Explorer oʻrniga Lumenni ish stoli qiladi. Lumen ishga tushmasa, qoʻriqchi Explorerni qayta ishga tushiradi, Ctrl+Alt+Shift+L esa Explorerni har doim qaytaradi. Lumendan chiqish rejimni oʻchiradi."),
+    ("fullshell.button", "Full Shell Mode: turn on or off…", "Toʻliq qobiq rejimi: yoqish yoki oʻchirish…"),
     ("restore.nothing", "Lumen has not changed anything in Windows.", "Lumen Windowsda hech narsani oʻzgartirmagan."),
     ("onb.welcome", "Welcome to Lumen", "Lumenga xush kelibsiz"),
     ("onb.welcome_body", "A minute to set things up. Everything here can be changed later in Settings.", "Sozlash uchun bir daqiqa. Hammasini keyin Sozlamalarda oʻzgartirish mumkin."),

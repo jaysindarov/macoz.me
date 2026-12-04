@@ -26,7 +26,8 @@ use lumen_winapi::{dpi, icons, registry, tray};
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 use tracing::{info, warn};
 
-const REFRESH_TIMER: usize = 1;
+// Timer id 1 belongs to the frame timer of `LayeredWindow`.
+const REFRESH_TIMER: usize = 2;
 const ICON: f32 = 48.0;
 
 struct Desktop {

@@ -407,6 +407,7 @@ fn publish_accessibility(app: &mut App) {
             }
             Action::ResetPage => (app.t("ui.reset_page").to_string(), Role::Button),
             Action::Restore => (app.t("restore.button").to_string(), Role::Button),
+            Action::FullShell => (app.t("fullshell.button").to_string(), Role::Button),
             Action::Next => (app.t("ui.next").to_string(), Role::Button),
             Action::Back => (app.t("ui.back").to_string(), Role::Button),
             Action::Finish => (app.t("ui.done").to_string(), Role::Button),

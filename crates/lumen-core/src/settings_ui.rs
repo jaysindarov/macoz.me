@@ -11,6 +11,8 @@ pub enum Action {
     Field(usize),
     ResetPage,
     Restore,
+    /// Turn Full Shell Mode on or off (the watchdog program shows its own warning).
+    FullShell,
     Close,
     Next,
     Back,
@@ -66,6 +68,10 @@ pub fn page_blocks(page: Page) -> Vec<Block> {
         v.push(Block::Body("restore.body"));
         v.push(Block::Space(10.0));
         v.push(Block::Button(Action::Restore, "restore.button"));
+        v.push(Block::Space(24.0));
+        v.push(Block::Body("fullshell.body"));
+        v.push(Block::Space(10.0));
+        v.push(Block::Button(Action::FullShell, "fullshell.button"));
         return v;
     }
     for fld in fields_of(page) {

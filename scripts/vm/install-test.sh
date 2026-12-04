@@ -9,11 +9,11 @@ G='powershell -ExecutionPolicy Bypass -File C:\Users\lumen\lumen\scripts\vm'
 $R 'echo start' >/dev/null
 scripts/vm/vmtype.sh -k l control option shift || true
 sleep 2
-for p in lumen-shell lumen-dock lumen-menubar lumen-panels lumen-spotlight lumen-missioncontrol lumen-settings; do $R -s "taskkill /f /im $p.exe" >/dev/null 2>&1 || true; done
+for p in lumen-shell lumen-dock lumen-menubar lumen-panels lumen-spotlight lumen-missioncontrol lumen-settings lumen-desktop; do $R -s "taskkill /f /im $p.exe" >/dev/null 2>&1 || true; done
 scripts/vm/sync-to-vm.sh | tail -1
 $R 'cd /d C:\Users\lumen\lumen && cargo build --release --workspace 2>&1 | findstr /R "^error Finished"'
 EXES=""
-for n in shell dock menubar panels spotlight missioncontrol settings restore; do EXES="$EXES target\\release\\lumen-$n.exe"; done
+for n in shell dock menubar panels spotlight missioncontrol settings restore guard desktop; do EXES="$EXES target\\release\\lumen-$n.exe"; done
 $R "cd /d C:\\Users\\lumen\\lumen && target\\release\\lumen-pack.exe setup --setup target\\release\\lumen-setup.exe --out C:\\lumen\\Lumen-setup.exe $EXES"
 $R 'rd /s /q %APPDATA%\Lumen' >/dev/null 2>&1 || true
 $R "$G\\guest-install-state.ps1 -Out C:\\lumen\\inst-a.txt"
