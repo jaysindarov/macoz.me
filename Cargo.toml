@@ -8,9 +8,9 @@ edition = "2021"
 rust-version = "1.80"
 
 [workspace.dependencies]
-lumen-core = { path = "crates/lumen-core" }
-lumen-winapi = { path = "crates/lumen-winapi" }
-lumen-ui = { path = "crates/lumen-ui" }
+macoz-core = { path = "crates/macoz-core" }
+macoz-winapi = { path = "crates/macoz-winapi" }
+macoz-ui = { path = "crates/macoz-ui" }
 
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

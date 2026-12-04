@@ -1,0 +1,19 @@
+[package]
+name = "macoz-menubar"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "macoz-menubar"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+macoz-core.workspace = true
+macoz-winapi.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+# Software 2D rasteriser, as in the dock (knowledge.md #24).
+tiny-skia = "0.12.0"

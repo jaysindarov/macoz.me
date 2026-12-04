@@ -1,6 +1,6 @@
-# Print what a UI Automation client (Narrator, Accessibility Insights) sees in a Lumen window:
-#   guest-uia.ps1 -Title 'Lumen Settings'
-param([string]$Title = 'Lumen Settings')
+# Print what a UI Automation client (Narrator, Accessibility Insights) sees in a Macoz window:
+#   guest-uia.ps1 -Title 'Macoz Settings'
+param([string]$Title = 'Macoz Settings')
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $cond = New-Object System.Windows.Automation.PropertyCondition ([System.Windows.Automation.AutomationElement]::NameProperty), $Title

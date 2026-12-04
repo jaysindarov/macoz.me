@@ -1,0 +1,11 @@
+[package]
+name = "macoz-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+macoz-core.workspace = true
+# Software 2D rasteriser, as in the dock and menu bar (knowledge.md #24, #36).
+tiny-skia = "0.12.0"

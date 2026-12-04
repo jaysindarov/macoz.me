@@ -1,9 +1,11 @@
-# Builds, signs and publishes the installer. NOT RUN YET: it needs a code-signing certificate
-# (stored as the secrets below) and a place to host the files; neither exists today.
+# Builds and publishes the installer for x64 and arm64. NOT RUN YET. Signing is optional: with the secrets below
+# set, every program and the installer are signed; without them the installer is built unsigned (Windows
+# SmartScreen will warn about it). Run it by pushing a tag like v0.1.0, or by hand (workflow_dispatch).
 name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 jobs:
   windows:
     strategy:
@@ -12,22 +14,32 @@ jobs:
           - { arch: x64, runs-on: windows-latest }
           - { arch: arm64, runs-on: windows-11-arm }
     runs-on: ${{ matrix.runs-on }}
+    env:
+      CERT_PFX_BASE64: ${{ secrets.CERT_PFX_BASE64 }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Import the signing certificate
+        if: ${{ env.CERT_PFX_BASE64 != '' }}
         shell: pwsh
         run: |
           $bytes = [Convert]::FromBase64String($env:CERT_PFX_BASE64)
           [IO.File]::WriteAllBytes("cert.pfx", $bytes)
           $cert = Import-PfxCertificate -FilePath cert.pfx -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:CERT_PASSWORD -AsPlainText -Force)
-          "LUMEN_SIGN_CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File -Append $env:GITHUB_ENV
+          "MACOZ_SIGN_CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File -Append $env:GITHUB_ENV
         env:
           CERT_PFX_BASE64: ${{ secrets.CERT_PFX_BASE64 }}
           CERT_PASSWORD: ${{ secrets.CERT_PASSWORD }}
       - name: Build, sign, pack
         shell: pwsh
-        run: scripts\package.ps1 -Arch ${{ matrix.arch }} -Sign -Channel ${{ contains(github.ref_name, '-') && 'beta' || 'stable' }} -BaseUrl https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}
+        run: |
+          $sign = @(); if ($env:MACOZ_SIGN_CERT_THUMBPRINT) { $sign = @('-Sign') }
+          scripts\package.ps1 -Arch ${{ matrix.arch }} @sign -Channel ${{ contains(github.ref_name, '-') && 'beta' || 'stable' }} -BaseUrl https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macoz-${{ matrix.arch }}
+          path: dist/*
       - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
         with:
           files: dist/*

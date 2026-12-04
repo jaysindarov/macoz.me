@@ -1,9 +1,9 @@
 # Edit one key of [windows] in the guest's config.toml:  -Key switcher_hotkey -Value 'alt+tab'
 param([string]$Key = "", [string]$Value = "", [switch]$NoPanels)
-$p = "$env:APPDATA\Lumen\config.toml"
+$p = "$env:APPDATA\Macoz\config.toml"
 $t = Get-Content $p -Raw
 if ($NoPanels) {
-  # The package-installed lumen-panels.exe in the VM is an old build; it rejects newer config
+  # The package-installed macoz-panels.exe in the VM is an old build; it rejects newer config
   # sections and resets the file. Keep it off while testing new sections.
   $t = [regex]::Replace($t, '(?s)(\[panels\]\s*enabled = )true', '${1}false')
 } elseif ($Key -ne "") {

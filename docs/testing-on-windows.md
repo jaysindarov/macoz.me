@@ -1,4 +1,4 @@
-# Testing Lumen on a Windows PC
+# Testing Macoz on a Windows PC
 
 Everything in `./scripts/dev-check.sh` already passes on macOS. This document covers the
 part that cannot: **does it link, does it run, and does Windows actually do what we told
@@ -47,14 +47,14 @@ already there.
 One file holds the entire history. **On the Mac**, in the project folder:
 
 ```bash
-git bundle create "$HOME/Desktop/lumen.bundle" --all
+git bundle create "$HOME/Desktop/macoz.bundle" --all
 ```
 
 Copy that file to the Windows machine, then clone it — **with a full path**, because the
 argument is a file, and Git resolves it relative to wherever you are standing:
 
 ```powershell
-git clone C:\Users\<you>\Desktop\lumen.bundle lumen
+git clone C:\Users\<you>\Desktop\macoz.bundle macoz
 ```
 
 Two things that bite here:
@@ -63,8 +63,8 @@ Two things that bite here:
   the literal `~` and tries to create `.\~\Desktop\...`, which fails with
   *"Unable to create … lock: No such file or directory"*. Use `$HOME\Desktop\...` in
   PowerShell, or type the full path.
-- `git clone lumen.bundle lumen` only works if `lumen.bundle` is in the **current**
-  directory. Otherwise you get *"repository 'lumen.bundle' does not exist"*, which is
+- `git clone macoz.bundle macoz` only works if `macoz.bundle` is in the **current**
+  directory. Otherwise you get *"repository 'macoz.bundle' does not exist"*, which is
   Git saying it cannot find that file, not that the bundle is broken.
 
 To send work back, bundle from the Windows side the same way and copy it the other way.
@@ -78,7 +78,7 @@ powershell -ExecutionPolicy Bypass -File scripts\windows-check.ps1
 ```
 
 That builds, runs all 41 tests, and runs `--dump`, which is **read-only** — it changes
-nothing on your system except Lumen's own cache folder. Its output is the single most
+nothing on your system except Macoz's own cache folder. Its output is the single most
 useful thing to send back.
 
 To do it by hand instead:
@@ -92,7 +92,7 @@ cargo test --workspace
 ```
 
 ```powershell
-cargo run -p lumen-shell -- --dump
+cargo run -p macoz-shell -- --dump
 ```
 
 ### What good `--dump` output looks like
@@ -111,34 +111,34 @@ apps whose icons fail, an app count that differs from what the Start menu shows.
 ## 4. Run it for real
 
 ```powershell
-cargo run -p lumen-shell
+cargo run -p macoz-shell
 ```
 
-This is the first point at which Lumen changes your system. It changes exactly one thing:
-**the taskbar is set to auto-hide.** It is recorded in `%APPDATA%\Lumen\restore.json`
-before the change is made, and put back when Lumen quits. Explorer is never touched.
+This is the first point at which Macoz changes your system. It changes exactly one thing:
+**the taskbar is set to auto-hide.** It is recorded in `%APPDATA%\Macoz\restore.json`
+before the change is made, and put back when Macoz quits. Explorer is never touched.
 
 Walk through this list and note anything that misbehaves:
 
 | # | Check | Expected |
 |---|---|---|
 | 1 | Taskbar | slides away; reappears on hover at the screen edge |
-| 2 | Tray icon | a Lumen icon in the notification area |
+| 2 | Tray icon | a Macoz icon in the notification area |
 | 3 | Right-click it → About | correct build number, a plausible window count, and the **focused window's title** |
 | 4 | Open and close a few apps, then About again | the window count tracks reality |
-| 5 | **Ctrl+Alt+Shift+L** | Lumen exits and the taskbar comes straight back |
+| 5 | **Ctrl+Alt+Shift+L** | Macoz exits and the taskbar comes straight back |
 | 6 | Start it again, then right-click → Quit | same |
-| 7 | `%APPDATA%\Lumen\restore.json` after a clean quit | gone or empty — the entry is dropped only once the revert succeeds |
+| 7 | `%APPDATA%\Macoz\restore.json` after a clean quit | gone or empty — the entry is dropped only once the revert succeeds |
 
 ### The Explorer-restart test (the important one)
 
 This is the scenario that makes dock software feel broken, and the one piece of Phase 1
 that cannot be tested any other way.
 
-With Lumen running: Task Manager → Details → `explorer.exe` → End task. The desktop and
+With Macoz running: Task Manager → Details → `explorer.exe` → End task. The desktop and
 taskbar vanish. Start it again with File → Run new task → `explorer.exe`.
 
-Expected, without touching Lumen: **the tray icon comes back, the taskbar re-hides, and
+Expected, without touching Macoz: **the tray icon comes back, the taskbar re-hides, and
 About still reports a sane window count.** If the tray icon is gone, or the taskbar
 stays visible, the watchdog did not fire — the log will say.
 
@@ -152,7 +152,7 @@ this is a dry run of the DPI plumbing.
 ## 4b. If the build dies on `serde`, `proc-macro2`, `quote`, `windows_x86_64_msvc`…
 
 Errors like `could not compile serde (build script)` on third-party crates are **not a
-Lumen bug** — those crates build before any Lumen code is touched. It means rustc cannot
+Macoz bug** — those crates build before any Macoz code is touched. It means rustc cannot
 link, i.e. the toolchain is incomplete. Almost always one of:
 
 1. **C++ build tools not installed.** Build Tools are present but "Desktop development
@@ -166,7 +166,7 @@ link, i.e. the toolchain is incomplete. Almost always one of:
 message yourself, read the **first** error, not the list at the end:
 
 ```powershell
-cargo build -p lumen-core 2>&1 | Select-Object -First 25
+cargo build -p macoz-core 2>&1 | Select-Object -First 25
 ```
 
 ## 4c. "An Application Control policy has blocked this file (os error 4551)"
@@ -200,11 +200,11 @@ the path.
 ## 5. If something goes wrong
 
 ```powershell
-cargo run -p lumen-restore
+cargo run -p macoz-restore
 ```
 
 Reverts everything recorded and tells you what it did. Safe to run twice, and it works
-even if `lumen-shell` will not start. If even that fails, set the taskbar's auto-hide
+even if `macoz-shell` will not start. If even that fails, set the taskbar's auto-hide
 setting back by hand: right-click the taskbar → Taskbar settings.
 
 Nothing here survives a reboot except the taskbar's auto-hide setting, and nothing runs
@@ -215,7 +215,7 @@ at startup yet.
 1. The full `--dump` output.
 2. Any compiler or linker errors, verbatim — this code has never been linked, so these
    are expected and are the most valuable thing you can report.
-3. `%APPDATA%\Lumen\logs\shell.<date>.log`.
+3. `%APPDATA%\Macoz\logs\shell.<date>.log`.
 4. Which of the checks in §4 failed, and what happened instead.
 
 ## Running in a VM instead
@@ -239,7 +239,7 @@ Results go in `docs/phase1-test-report.md`.
 **A. Second monitor** (the VM has one display)
 1. Plug in or enable a second monitor. The dock stays on the primary monitor, is the right
    size, and the work area on *both* monitors is correct (nothing hides under the dock).
-2. In `%APPDATA%\Lumen\config.toml` set `monitor = "focused"` (it applies within a second).
+2. In `%APPDATA%\Macoz\config.toml` set `monitor = "focused"` (it applies within a second).
    Click a window on the other monitor: the dock moves there, icons rescale if the DPI is
    different, and the old monitor gets its space back.
 3. Unplug the monitor with a window on it. The dock returns to the remaining monitor and
@@ -247,17 +247,17 @@ Results go in `docs/phase1-test-report.md`.
 4. Set the two monitors to different scaling (100 % and 150 %). Move the dock between them.
 
 **B. Windows 11 21H2 (build 22000)** — the oldest supported build. No Mica there.
-1. Install Lumen, start `lumen-shell.exe`. Compare the dock side by side with 24H2: same shape,
+1. Install Macoz, start `macoz-shell.exe`. Compare the dock side by side with 24H2: same shape,
    same colours, same animation. Take a screenshot of each.
-2. `lumen-shell --dump` should report `mica=false` and no errors.
+2. `macoz-shell --dump` should report `mica=false` and no errors.
 3. Run sections 4–6 above.
 
 **C. Real hardware, 24 hours** (also the oldest PC you have)
-1. Start `scripts/windows/collect-lumen-stats.ps1 -Hours 24` in a PowerShell window.
+1. Start `scripts/windows/collect-macoz-stats.ps1 -Hours 24` in a PowerShell window.
 2. Use the PC normally: sleep and wake it once, lock and unlock, log off and on, restart
    Explorer once (Task Manager → Windows Explorer → Restart), play a full-screen game or video.
 3. Pass when: the dock is still there and correct; `dock_private_mb`, `handles` and `threads`
-   are flat after the first hour; idle CPU is under 0.5 % in total; after quitting Lumen from
+   are flat after the first hour; idle CPU is under 0.5 % in total; after quitting Macoz from
    the tray the taskbar is back exactly as it was.
 
 **D. A real mouse**
@@ -265,5 +265,5 @@ Drag to reorder, drag out to remove, and drop a program from Explorer onto the d
 tests inject these; a real mouse is the final check.
 
 **E. Running as administrator**
-Start Lumen from an elevated prompt. Everything works except dropping files from a normal
+Start Macoz from an elevated prompt. Everything works except dropping files from a normal
 Explorer window (Windows blocks that; see `knowledge.md` §18).

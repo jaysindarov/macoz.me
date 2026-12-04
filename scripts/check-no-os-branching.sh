@@ -3,7 +3,7 @@
 # Fails the build if a Windows build number is hardcoded anywhere but caps.rs.
 set -euo pipefail
 
-CAPS="crates/lumen-winapi/src/caps.rs"
+CAPS="crates/macoz-winapi/src/caps.rs"
 PATTERN='\b(22000|22621|22631|26100|19041|17763)\b'
 fail=0
 
@@ -17,7 +17,7 @@ while IFS= read -r file; do
 done < <(find crates -name '*.rs' -type f)
 
 if grep -rnE '#\[cfg\((target_os|windows_version)' crates --include='*.rs' | grep -v "$CAPS" ; then
-  echo "error: compile-time OS branching found; use lumen_winapi::Caps instead" >&2
+  echo "error: compile-time OS branching found; use macoz_winapi::Caps instead" >&2
   fail=1
 fi
 

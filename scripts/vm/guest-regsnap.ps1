@@ -1,4 +1,4 @@
-# Snapshot the registry keys Lumen's look touches into one sorted text file, for before/after diffs:
+# Snapshot the registry keys Macoz's look touches into one sorted text file, for before/after diffs:
 #   guest-regsnap.ps1 -Out C:\lumen\snap-a.txt
 param([string]$Out, [string[]]$Keys = @())
 $keys = if ($Keys.Count -gt 0) { $Keys } else { @(

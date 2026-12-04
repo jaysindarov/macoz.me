@@ -2,7 +2,7 @@
 
 **Status:** a design note, not built. Its job is to keep Phase 2 from painting us into a corner;
 shipping it is a later phase. Tray mirroring (`knowledge.md` #34) stays the answer for apps that
-know nothing about Lumen.
+know nothing about Macoz.
 
 ## Why
 
@@ -12,9 +12,9 @@ popover. An app that *wants* to be in the bar should be able to say so and draw 
 
 ## Shape
 
-Out-of-process, over the named pipe the shell already reserves (`lumen_core::ipc::PIPE_NAME`,
+Out-of-process, over the named pipe the shell already reserves (`macoz_core::ipc::PIPE_NAME`,
 one pipe per user session, every message wrapped in `Envelope { schema, payload }`). A plugin is
-any program that connects; nothing runs inside the bar (`lumen-menubar` stays free of third-party
+any program that connects; nothing runs inside the bar (`macoz-menubar` stays free of third-party
 code, so a plugin cannot crash or stall it).
 
 | Message | Direction | Meaning |

@@ -8,7 +8,7 @@ Every shipped asset is listed here with its licence. **No Apple assets, ever**
 | Inter | rsms/inter | SIL OFL 1.1 | UI typeface — not yet vendored |
 | JetBrains Mono | JetBrains | SIL OFL 1.1 | Mono typeface — not yet vendored |
 | Lucide | lucide-icons/lucide | ISC | Base glyphs only — not yet vendored |
-| Lumen app icons | commissioned, original | proprietary, owned by this project | **not yet drawn** — Phase 0 task |
+| Macoz app icons | commissioned, original | proprietary, owned by this project | **not yet drawn** — Phase 0 task |
 | Cursors | original | proprietary | Phase 6 |
 | Sounds | original | proprietary | Phase 6 |
 | Wallpapers | original | proprietary | Phase 6 |

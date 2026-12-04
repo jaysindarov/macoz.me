@@ -8,7 +8,8 @@ Cargo.lock.bak
 .env
 
 # Transfer bundles are built on demand, not tracked
-lumen.bundle
+macoz.bundle
 
 # IDE metadata (JetBrains)
 .idea/
+/site/

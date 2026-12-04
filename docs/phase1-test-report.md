@@ -4,9 +4,9 @@
 24H2 (build 26100) ARM64 · native `aarch64-pc-windows-msvc` build · MSVC 14.44, SDK 10.0.26100,
 Rust 1.100.1. How the VM was built: [`vm-setup.md`](vm-setup.md).
 
-**Scope.** Everything Phase 1 has built so far: the `lumen-shell` background process,
+**Scope.** Everything Phase 1 has built so far: the `macoz-shell` background process,
 taskbar coexistence, the window registry, the app inventory, icons, the tray host, the panic
-hotkey and `lumen-restore`. **Not in scope, because it does not exist yet:** the dock itself
+hotkey and `macoz-restore`. **Not in scope, because it does not exist yet:** the dock itself
 (renderer, magnification, previews, stacks, trash, badges). That is 20 of Phase 1's 25 items.
 
 ## Result: every check passes after six fixes
@@ -27,15 +27,15 @@ hotkey and `lumen-restore`. **Not in scope, because it does not exist yet:** the
 | Explorer killed and restarted | **pass** (after fix 4) | auto-hide re-applied, registry resynced, events keep flowing, no errors |
 | Panic hotkey Ctrl+Alt+Shift+L | **pass** | taskbar restored, ledger emptied, clean exit |
 | Quit from the tray menu | **pass** | taskbar restored, ledger emptied, process gone |
-| Hard kill, then `lumen-restore` | **pass** | ledger kept the user's **original** value although auto-hide had been re-applied over an already-hidden taskbar; [screenshot](phase1/04-lumen-restore-after-crash.png) |
-| VM powered off while Lumen ran | **pass** (unplanned) | stale ledger entry; the next restore cleared it harmlessly |
-| Data folder is `%APPDATA%\Lumen` | **pass** (after fix 6) | config, logs, ledger all there |
+| Hard kill, then `macoz-restore` | **pass** | ledger kept the user's **original** value although auto-hide had been re-applied over an already-hidden taskbar; [screenshot](phase1/04-macoz-restore-after-crash.png) |
+| VM powered off while Macoz ran | **pass** (unplanned) | stale ledger entry; the next restore cleared it harmlessly |
+| Data folder is `%APPDATA%\Macoz` | **pass** (after fix 6) | config, logs, ledger all there |
 
 ## Bugs found, all fixed
 
 1. **App IDs truncated.** Path-based AppsFolder IDs (`{FOLDERID}\path.exe`) were cut at the last
    backslash, so 4 of 5 icons failed and those apps could not have been launched. Now the ID
-   comes from `SIGDN_PARENTRELATIVEPARSING`; the parsing fallback lives in `lumen_core::app_id`.
+   comes from `SIGDN_PARENTRELATIVEPARSING`; the parsing fallback lives in `macoz_core::app_id`.
 2. **Every machine reported as managed**, twice over. A clean install has 18 default policy
    keys, 32 built-in enrollments, and three of those carry a `ProviderID` (`Local`, `Deploy`,
    `Cloud Authority`). Now: domain join via `NetGetJoinInformation`, Entra join via
@@ -47,8 +47,8 @@ hotkey and `lumen-restore`. **Not in scope, because it does not exist yet:** the
    Now deregister-then-register, and resync unconditionally.
 5. **Garbled output** (`—` and `×`): `--dump` output is now ASCII, and the test helper reads
    output as UTF-8.
-6. **Data folder** was `%APPDATA%\Lumen\Lumen\data` (how `ProjectDirs` nests on Windows) while
-   all documentation said `%APPDATA%\Lumen`. Now `%APPDATA%\Lumen`.
+6. **Data folder** was `%APPDATA%\Macoz\Macoz\data` (how `ProjectDirs` nests on Windows) while
+   all documentation said `%APPDATA%\Macoz`. Now `%APPDATA%\Macoz`.
 
 ## Findings that shape the dock (not bugs yet)
 
@@ -85,7 +85,7 @@ supervised by the shell (#25).
 | Explorer windows light the pinned File Explorer item | **pass** (after fix 7) | |
 | Dock killed hard → shell restarts it | **pass** | "exited unexpectedly; restarting it" within 2 s |
 | Quit / panic hotkey → dock closes politely, strip released | **pass** | "close requested" → "appbar removed" → "dock stopped" |
-| Explorer restarted under Lumen → dock re-reserves its edge | **pass** (after fixes 9, 10) | work area 688 before and after |
+| Explorer restarted under Macoz → dock re-reserves its edge | **pass** (after fixes 9, 10) | work area 688 before and after |
 | Taskbar restore survives a later Explorer restart | **pass** (after fix 8) | live and saved both `false` after restart |
 | Idle CPU over 30 s | **pass** | dock 0.00 %, shell 0.10 % of one core (budget: 0.5 % total) |
 | Memory (debug builds) | watch | dock 34 MB, shell 19 MB; budget is dock < 25 MB in release |
@@ -99,10 +99,10 @@ supervised by the shell (#25).
    unambiguous. Tests use the VM's real values.
 8. **Taskbar restore did not survive an Explorer restart.** `ABM_SETSTATE` changes the live
    taskbar; Explorer saves it whenever it likes. An unrelated restart reloaded a stale saved
-   "auto-hide on" after Lumen had restored "off". Restore now also writes the auto-hide bit in
-   `StuckRects3` (`lumen_core::stuck_rects`, tested against the VM's bytes).
+   "auto-hide on" after Macoz had restored "off". Restore now also writes the auto-hide bit in
+   `StuckRects3` (`macoz_core::stuck_rects`, tested against the VM's bytes).
 9. **The elevated dock missed `TaskbarCreated`.** UI Privilege Isolation blocks registered
-   messages from medium-integrity Explorer to a higher-integrity window. Both Lumen windows now
+   messages from medium-integrity Explorer to a higher-integrity window. Both Macoz windows now
    allow it (and the appbar callback) with `ChangeWindowMessageFilterEx`.
 10. **Re-reservation race after an Explorer restart.** The dock re-reserved while the taskbar
     was still visible, landed above it, and stayed there after the shell re-hid the taskbar
@@ -117,7 +117,7 @@ supervised by the shell (#25).
 - No hover labels yet (needs text rendering), no right-click menu, no launch bounce.
 - No backdrop blur: layered windows cannot have one (#24).
 - Store apps can supply only 44×44 icons; they upscale soft.
-- The debug shell's own console shows in the dock as `lumen-shell.exe`; release builds will be
+- The debug shell's own console shows in the dock as `macoz-shell.exe`; release builds will be
   GUI programs.
 - Untested: `ABN_FULLSCREENAPP` hiding (needs a full-screen app), DPI other than 100 %,
   multiple monitors, release-build memory.
@@ -237,12 +237,12 @@ Both "watch" items from this test were settled by the release check below.
 
 # Release build check (2026-12-02)
 
-`cargo build --workspace --release` in the VM (38 s): `lumen-dock.exe` 2.2 MB,
-`lumen-shell.exe` 2.0 MB. Measured against `knowledge.md` §10.
+`cargo build --workspace --release` in the VM (38 s): `macoz-dock.exe` 2.2 MB,
+`macoz-shell.exe` 2.0 MB. Measured against `knowledge.md` §10.
 
 | Budget | Result | Measured |
 |---|---|---|
-| Idle CPU, all Lumen processes < 0.5 % | **pass** | pointer away: dock 0.00 %, shell 0.00 %; pointer resting on the dock: 0.05 % |
+| Idle CPU, all Macoz processes < 0.5 % | **pass** | pointer away: dock 0.00 %, shell 0.00 %; pointer resting on the dock: 0.05 % |
 | Dock memory < 25 MB (private working set) | **pass** | dock 10.0 MB, shell 5.3 MB (after launching apps) |
 | Dock frame ≤ 8 ms | **pass** | average 0.9–1.9 ms, slowest 5.9 ms over bounce and magnification |
 | Dock visible < 1.5 s after start | **pass** | dock ready 128 ms after the shell starts (login itself not measured) |
@@ -342,7 +342,7 @@ Same VM (restarted fresh at the start of this session), debug build.
 
 # Menu bar v1 (Phase 2, 2026-12-02)
 
-Same VM, debug build. Shell starts dock and menu bar; `LUMEN_FAKE_BATTERY=78c` supplies a battery.
+Same VM, debug build. Shell starts dock and menu bar; `MACOZ_FAKE_BATTERY=78c` supplies a battery.
 
 | Check | Result | Evidence |
 |---|---|---|
@@ -362,7 +362,7 @@ the bar, localised names, the other status items.
 
 # Menu bar: calendar popover and status items (Phase 2, 2026-12-02)
 
-Same VM, debug build, `LUMEN_FAKE_BATTERY=78c` and `LUMEN_FAKE_STATUS=wifi:4,bluetooth:on,volume:50,input:EN,dnd`
+Same VM, debug build, `MACOZ_FAKE_BATTERY=78c` and `MACOZ_FAKE_STATUS=wifi:4,bluetooth:on,volume:50,input:EN,dnd`
 (the VM has none of that hardware).
 
 | Check | Result | Evidence |
@@ -421,7 +421,7 @@ Same VM (24H2). The only third-party tray app that runs in it is OneDrive.
 | OneDrive's icon appears in the bar from its registry snapshot | **pass** | |
 | Left click on it opens OneDrive's real flyout | **pass** | [screenshot](phase2/05-menubar-tray-mirror-click.png); log `outcome=Done` |
 | Right click opens OneDrive's real context menu | **pass** (after fix 25) | [screenshot](phase2/06-menubar-tray-mirror-rightclick.png) |
-| Windows' own icons and Lumen's own icon are not mirrored | **pass** | host tests on the VM's real keys |
+| Windows' own icons and Macoz's own icon are not mirrored | **pass** | host tests on the VM's real keys |
 | Explorer killed, then the icon clicked | **pass** | `outcome=NotFound`; calendar still opens, all three processes alive |
 | Explorer restarted | **pass** | icon back, bar and dock recovered |
 | `menubar.tray_mirror = false` | **pass** | no icon |
@@ -441,20 +441,20 @@ third-party tray app, a second monitor.
 
 ---
 
-# Menu bar: Lumen menu and app menu (Phase 2, 2026-12-02)
+# Menu bar: Macoz menu and app menu (Phase 2, 2026-12-02)
 
 Same VM, debug build.
 
 | Check | Result | Evidence |
 |---|---|---|
-| Lumen mark at the left; click → menu under the bar | **pass** | [screenshot](phase2/07-menubar-lumen-menu.png) |
+| Macoz mark at the left; click → menu under the bar | **pass** | [screenshot](phase2/07-menubar-macoz-menu.png) |
 | App name click → Hide / Quit for the app in front | **pass** | [screenshot](phase2/08-menubar-app-menu.png) |
 | Hide minimises the app's windows | **pass** | Notepad |
 | Quit closes the app's windows | **pass** | Notepad process gone, dock icon gone |
-| About Lumen | **pass** | |
+| About Macoz | **pass** | |
 | Show Log Folder opens it in Explorer | **pass** | |
 | Restart… asks first; No (the default) does nothing | **pass** | [screenshot](phase2/09-menubar-confirm-restart.png); no `shutdown.exe` started |
-| Quit Lumen… asks; Yes stops dock and bar, restores the taskbar | **pass** | shell log; taskbar back |
+| Quit Macoz… asks; Yes stops dock and bar, restores the taskbar | **pass** | shell log; taskbar back |
 | Lock Screen, Sleep, Restart, Shut Down, Log Out actually executing | **not run** | would end or interrupt the test VM |
 | Open Settings File | **not run** | opens an editor |
 | Menu item order, confirmations, naming of Windows' host programs | **pass** | host tests (155) |
@@ -498,7 +498,7 @@ host-tested only**, and said so here.
 
 | Check | Result | Evidence |
 |---|---|---|
-| Package installs (self-signed cert, user-approved), panels run with identity | **pass** | log `package=Some("Lumen.Shell_0.1.0.0_arm64__qaenbyf9f17x6")` |
+| Package installs (self-signed cert, user-approved), panels run with identity | **pass** | log `package=Some("Macoz.Shell_0.1.0.0_arm64__qaenbyf9f17x6")` |
 | Control Center opens from its bar icon; Focus and Appearance toggles write the real settings | **pass** | [01](phase3/01-control-center.png); `AppsUseLightTheme`, toasts-enabled |
 | Panel follows an outside change of those settings | **pass** | within one 250 ms tick |
 | Light-dismiss: click outside, Escape | **pass** | |
@@ -509,7 +509,7 @@ host-tested only**, and said so here.
 | Photos: JPEG and PNG, cover-fit, rotates every 30 s | **pass** | picture changed 0→2→1 across opens |
 | Weather: off state with privacy text; on → real forecast (London, 0.1° rounding) with hourly strip | **pass** after fix 2 | [04](phase3/04-widgets-weather-flip-photos.png) |
 | Edit mode: remove, add chips, size badge; layout saved to `widgets.json` | **pass** | [06](phase3/06-widgets-edit-mode.png) |
-| Layout survives restart of the panels process | **pass** | killed `lumen-panels.exe`; supervisor restarted it; same widgets |
+| Layout survives restart of the panels process | **pass** | killed `macoz-panels.exe`; supervisor restarted it; same widgets |
 | Keyboard: Tab moves focus ring, Enter activates (Clear emptied the list) | **pass** | [07](phase3/07-keyboard-focus.png) |
 | Panel taller than the screen is capped and shows a scroll bar | **pass** (drawn) | wheel scrolling **not** driven in the VM (no wheel tool) |
 
@@ -541,10 +541,10 @@ Release build, 30 s idle, no panel open (`scripts/vm/guest-idle-all.ps1`):
 
 | Process | CPU (of one core) | Private memory |
 |---|---|---|
-| lumen-shell | 0.05 % | 8.2 MB |
-| lumen-dock | 0.10 % | 11.1 MB |
-| lumen-menubar | 0.31 % | 10.4 MB |
-| lumen-panels | 0.05 % | 9.1 MB |
+| macoz-shell | 0.05 % | 8.2 MB |
+| macoz-dock | 0.10 % | 11.1 MB |
+| macoz-menubar | 0.31 % | 10.4 MB |
+| macoz-panels | 0.05 % | 9.1 MB |
 | **total** | **0.52 %** | |
 
 **With a panel open** (release, 20 s): Notification Center **0.23 %**, Control Center **0.47 %** of one core.
@@ -579,9 +579,9 @@ VM: Windows 11 24H2 ARM64, small Windows Search index, few installed apps, no ne
 | Search-to-filter, folder merge, open, rename | works | [09](phase4/09-launchpad-search.png), [10](phase4/10-launchpad-folder.png), [13](phase4/13-launchpad-rename.png) |
 | Context menu, uninstall confirm, toast | works | [11](phase4/11-launchpad-menu.png), [12](phase4/12-uninstall-confirm.png) |
 | Layout persists across restarts | works | [15](phase4/15-launchpad-persisted.png) |
-| Uninstall of a system package | Windows refused it; Lumen showed the failure | log |
+| Uninstall of a system package | Windows refused it; Macoz showed the failure | log |
 
-Idle (release): spotlight **0.00 %** CPU, 19.7 MB; all Lumen processes together 0.63 % of one core.
+Idle (release): spotlight **0.00 %** CPU, 19.7 MB; all Macoz processes together 0.63 % of one core.
 
 ## Not verified
 
@@ -598,7 +598,7 @@ real PC's app list.
 2. Build folders outranked real files until the noise penalty reached 250.
 3. A hidden layered window skips `present`; call `unhide()` before the first render.
 4. The main loop sleeps in `pump_one`; worker threads must post a message to wake it.
-5. Running any guest command steals focus and closes Spotlight; the harness sets `LUMEN_NO_AUTOCLOSE`.
+5. Running any guest command steals focus and closes Spotlight; the harness sets `MACOZ_NO_AUTOCLOSE`.
 
 
 # Phase 5, slice 1 — snapping (2026-12-03)
@@ -627,7 +627,7 @@ or the drag lands on the console.
 
 # Phase 5, remaining items (2026-12-03)
 
-Same VM (Windows 11 24H2 ARM64, one display, no touchpad). Host tests: 253 in `lumen-core` (mission grid,
+Same VM (Windows 11 24H2 ARM64, one display, no touchpad). Host tests: 253 in `macoz-core` (mission grid,
 MRU order, gestures, hot-corner dwell, desktop-list parsing).
 
 | Check | Result | Evidence |
@@ -655,11 +655,11 @@ Windows' own snap back on a crash; any non-ARM64 build; gestures on 3 touchpads 
    (two forced restarts). Captures now run on a helper thread with a time budget and skip windows
    `IsHungAppWindow` reports.
 2. Windows 11 24H2 no longer writes `VirtualDesktopIDs` under `HKCU\...\Explorer\VirtualDesktops`, only
-   unordered `Desktops\{guid}` keys. With more than one desktop Lumen cannot map an index to a desktop
+   unordered `Desktops\{guid}` keys. With more than one desktop Macoz cannot map an index to a desktop
    from public data, so Spaces reports `Support::None` and hides its UI.
 3. Alt+Tab and Ctrl+Alt+Tab cannot be registered with `RegisterHotKey`; the default is Alt+` and an
    opt-in keyboard hook handles Alt+Tab itself.
-4. The package-installed `lumen-panels.exe` in the VM is an old build; it rejects any newer config section
+4. The package-installed `macoz-panels.exe` in the VM is an old build; it rejects any newer config section
    (`deny_unknown_fields`) and resets `config.toml` to defaults. Panels are disabled in the VM config
    while testing; the package needs rebuilding for a full run.
 5. `utmctl file push` leaves a file locked in the guest if interrupted; `sync-to-vm.sh` now uses a fresh
@@ -669,15 +669,15 @@ Windows' own snap back on a crash; any non-ARM64 build; gestures on 3 touchpads 
 
 # Phase 6 — system look, settings app, polish (2026-12-03)
 
-Same VM (Windows 11 24H2 ARM64). Host tests: 284 in `lumen-core` (theme maths, sunrise/sunset for Tashkent,
+Same VM (Windows 11 24H2 ARM64). Host tests: 284 in `macoz-core` (theme maths, sunrise/sunset for Tashkent,
 settings model, page model, i18n completeness, look assets, typed restore ledger).
 
 | Check | Result | Evidence |
 |---|---|---|
 | First run opens the walkthrough by itself; Next/Back/Done; Done marks `onboarded` | works | [01](phase6/01-onboarding-welcome.png) |
 | Settings pages show the right fields, controls change `config.toml` at once | works (found and fixed a bug where every row showed the first field) | [02](phase6/02-settings-appearance.png) |
-| Dark + accent `#0a84ff` + Lumen cursors, sounds and wallpaper applied to Windows from the settings app | wallpaper and dark apps changed on screen; 24 registry values changed | [03](phase6/03-appearance-applied-to-windows.png) |
-| **Restore Windows defaults** (confirm, then `lumen-restore`) | wallpaper and theme back | [04](phase6/04-restore-page.png), [05](phase6/05-after-restore.png) |
+| Dark + accent `#0a84ff` + Macoz cursors, sounds and wallpaper applied to Windows from the settings app | wallpaper and dark apps changed on screen; 24 registry values changed | [03](phase6/03-appearance-applied-to-windows.png) |
+| **Restore Windows defaults** (confirm, then `macoz-restore`) | wallpaper and theme back | [04](phase6/04-restore-page.png), [05](phase6/05-after-restore.png) |
 | **Registry diff, before applying vs after restore** (cursors, desktop, sound scheme, personalize, accent, DWM) | **IDENTICAL**; restore ledger empty | `guest-regdiff.ps1` |
 | UI Automation: a real UIA client lists every control with a name, role, position and focus | 14 elements, switch state in the name ("Start when I sign in, On") | `guest-uia.ps1` |
 | Language set to Uzbek: titles, sidebar, rows, notes, buttons | all translated | [06](phase6/06-settings-uzbek.png) |
@@ -699,8 +699,8 @@ settings model, page model, i18n completeness, look assets, typed restore ledger
 1. A `const` table of fields copies on every use, so `ptr::eq` on its elements never matched and every row looked
    like the first; the table is now a `static` and a test pins the General page's three fields.
 2. Windows' own `TranscodedImageCache` changes when the wallpaper does; it matched again after restore here, but it is
-   Windows' to regenerate, so "identical" means the keys Lumen wrote, plus what the diff covers.
-3. The package-installed `lumen-panels.exe` still rejects newer config sections; rebuild the package before testing
+   Windows' to regenerate, so "identical" means the keys Macoz wrote, plus what the diff covers.
+3. The package-installed `macoz-panels.exe` still rejects newer config sections; rebuild the package before testing
    panels with the new config.
 4. `RegisterHotKey` cannot take the settings app's close key, and Esc closes the walkthrough, which marks it done:
    closing early is treated as "seen" so it does not come back every start.
@@ -708,21 +708,21 @@ settings model, page model, i18n completeness, look assets, typed restore ledger
 
 # Phase 7 — release engineering (2026-12-03)
 
-Same VM (Windows 11 Pro 24H2 arm64). Host tests: 304 in `lumen-core` (SHA-256 vectors, installer payload,
+Same VM (Windows 11 Pro 24H2 arm64). Host tests: 304 in `macoz-core` (SHA-256 vectors, installer payload,
 update rules, crash-report scrubber).
 
 | Check | Result | Evidence |
 |---|---|---|
 | Release build of the whole workspace and one packed installer (8 programs, 20.5 MB) | built in the VM | `install-test.sh` |
-| `Lumen-setup.exe --silent` on a PC with no Lumen files and no settings | installs per user, no prompt; adds 9 files, the Apps & features entry, the install marker, the sign-in entry and a Start menu shortcut; Lumen starts and the first-run walkthrough opens | [01](phase7/01-installed-and-running.png) |
-| All Lumen programs running after install | 7 of 7 | `tasklist` |
-| `lumen-setup.exe --uninstall --silent --purge` | everything quit; restore tool ran; nothing left running; shortcut, registry entries and folder removed | `guest-install-state.ps1` diff |
-| **Registry keys and folders before install vs after uninstall** (Run, Uninstall, `Software\Lumen`, `Programs`, Start menu, `%APPDATA%\Lumen`) | **identical** (the second run, after the folder-removal fix) | `guest-regdiff.ps1` |
-| Panic report from a deliberate panic with a fake path, program and window title | written to `crashes\`; path, program, title removed; Lumen source paths kept | below |
-| App zoo (Notepad, Calculator, Explorer, Command Prompt, PowerShell, Control Panel, Task Manager, Character Map) opened with Lumen running | no Lumen process lost, no panic, no crash report | `guest-zoo.ps1`, [02](phase7/02-app-zoo.png) |
+| `Macoz-setup.exe --silent` on a PC with no Macoz files and no settings | installs per user, no prompt; adds 9 files, the Apps & features entry, the install marker, the sign-in entry and a Start menu shortcut; Macoz starts and the first-run walkthrough opens | [01](phase7/01-installed-and-running.png) |
+| All Macoz programs running after install | 7 of 7 | `tasklist` |
+| `macoz-setup.exe --uninstall --silent --purge` | everything quit; restore tool ran; nothing left running; shortcut, registry entries and folder removed | `guest-install-state.ps1` diff |
+| **Registry keys and folders before install vs after uninstall** (Run, Uninstall, `Software\Macoz`, `Programs`, Start menu, `%APPDATA%\Macoz`) | **identical** (the second run, after the folder-removal fix) | `guest-regdiff.ps1` |
+| Panic report from a deliberate panic with a fake path, program and window title | written to `crashes\`; path, program, title removed; Macoz source paths kept | below |
+| App zoo (Notepad, Calculator, Explorer, Command Prompt, PowerShell, Control Panel, Task Manager, Character Map) opened with Macoz running | no Macoz process lost, no panic, no crash report | `guest-zoo.ps1`, [02](phase7/02-app-zoo.png) |
 
 The scrubbed report from the deliberate panic read: `message: test panic while opening <path> in <program>,
-title: "<hidden>"`, with `crates\lumen-settings\src\main.rs:423` as the location.
+title: "<hidden>"`, with `crates\macoz-settings\src\main.rs:423` as the location.
 
 **Not done, and why**
 - **Code signing, SmartScreen reputation, Defender submission:** need a certificate and a publisher identity.
@@ -732,11 +732,11 @@ title: "<hidden>"`, with `crates\lumen-settings\src\main.rs:423` as the location
 - **Crash-report upload:** deliberately absent; there is no server and reports stay on disk.
 - **Compatibility matrix:** one row run (Windows 11 Pro 24H2 arm64, 100 % DPI, one monitor, no touchpad). The rest
   are listed with honest status in `docs/compatibility.md`.
-- **Fresh image, WebView2 removed:** the VM was not re-imaged. WebView2 is not used by Lumen, so the question
-  no longer applies; "clean machine" here means no Lumen files or settings.
+- **Fresh image, WebView2 removed:** the VM was not re-imaged. WebView2 is not used by Macoz, so the question
+  no longer applies; "clean machine" here means no Macoz files or settings.
 - **App zoo:** Chrome, Firefox, Edge, Telegram, Discord, Office, Spotify, Steam, a full-screen game, VS Code and a
   UWP/MSIX app are not installed in the VM, and Edge, Paint and WordPad were missing; only Windows' own programs ran.
-- **Signed MSIX / notification panel through the installer:** the installer installs a `Lumen.Shell.msix` only if
+- **Signed MSIX / notification panel through the installer:** the installer installs a `Macoz.Shell.msix` only if
   the payload carries one; none was built (no certificate), so that path never ran.
 - **Licensing:** undecided.
 - **A stranger without instructions:** nobody but the test harness has done this; the VM run is the nearest check.
@@ -746,6 +746,97 @@ title: "<hidden>"`, with `crates\lumen-settings\src\main.rs:423` as the location
    `raw_arg` fixed it; the second run left nothing behind.
 2. A path with spaces ("secret plan.docx") leaked its tail through the scrubber; it now absorbs up to four words
    until one with a file extension, and a test pins it.
-3. A user called "lumen" turned Lumen's own crate names into `<private>`; the name "lumen" is no longer treated
+3. A user called "macoz" turned Macoz's own crate names into `<private>`; the name "macoz" is no longer treated
    as private.
 4. `guest-zoo.ps1` counted a log line that says "panic hotkey registered" as a panic; the match is now case-sensitive.
+
+
+# Phase 8 — bar SDK and automations (2026-12-03)
+
+Same VM (Windows 11 Pro 24H2 arm64). Host tests: 323 in `macoz-core` (the SDK hub and frame codec, base64, the
+automation parser and scheduler) and 3 in `macoz-sdk` (client against a fake stream).
+
+| Check | Result | Evidence |
+|---|---|---|
+| Demo plugin connects to the bar's pipe | `Welcome { approved: false }` | `demo.log` |
+| Approval question names the program's real file path | shown, nothing drawn until answered | [01](phase8/01-approval-prompt.png) |
+| After **Yes**: the plugin's item (a blue dot) appears in the bar and the plugin hears `Approved` | works | [02](phase8/02-plugin-item-in-bar.png) |
+| Click the item: its menu opens as a native menu under the bar | works | [03](phase8/03-plugin-menu.png) |
+| Choose *Say hello*: the plugin receives `MenuCommand("hello")`; choose *Quit the demo*: it receives `quit`, exits, and its item leaves the bar | works | `demo.log`, screen |
+| Automation hotkey rule (`ctrl+alt+9`: open Notepad, wait, snap left) | ran; Notepad opened and was snapped | [04](phase8/04-automation-hotkey-and-opened.png) |
+| `when_opened = "notepad.exe"` rule | ran when Notepad's window appeared | `windows.log` |
+| Timed rule (`at`, a minute or two ahead) | ran once at its time (`Show(Search)`) | `windows.log` |
+| File re-read when it changes | rules reloaded each minute (`automations loaded rules=3`) | `windows.log` |
+
+In the hotkey test both rules snapped the same window, left then right: a rule that starts while another is
+running queues behind it (documented), and the later snap wins.
+
+**Not built:** the file manager, calendar and mail integrations, phone pairing, Stage Manager layouts, the widget host,
+a widget/plugin gallery, `label` drawing on plugin items, non-Rust bindings.
+
+**Not verified:** the app-menu path with a real window (the bar finds an app menu by the connecting process's id; the
+demo has no window, so only the hub's lookup is unit-tested); two plugins at once; a plugin that stops reading; a plugin
+from a different user or over the network (the pipe's access list says no; not attempted); `appearance` steps and
+`open` steps with web addresses; day-of-week limits; a PC sleeping through a timed rule.
+
+**Findings**
+1. PowerShell's `Set-Content -Encoding UTF8` writes a byte-order mark; the first automations parser rejected it. The parser
+   now ignores a leading BOM (a test pins it). Notepad does the same, so real users would have hit it.
+2. `cargo build --workspace --examples` builds *only* the examples, not the programs, so the VM kept running stale
+   binaries until `--bins` was added; the test scripts now pass both.
+3. A synchronous pipe handle serialises reads and writes, so the pipe uses overlapped I/O and one wait for either.
+
+
+---
+
+# Phase 9 — Full Shell Mode (2026-12-04, VM `lumen-win11`, Windows 11 build 26300 arm64)
+
+Run in the UTM VM only. The VM's guest agent died, so the build and every command went in through the keyboard
+(Win+R, small typed commands that fetched a script from the Mac) and every result was read from screenshots and
+uploaded log files. No physical PC.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Watchdog rules, 20 forced start-up failures with stand-in programs | 20/20 ended at a running stand-in Explorer, 2.2–2.8 s each | `scripts/vm/guest-guard-test.ps1` |
+| Real sign-in with `macoz-guard` as the Winlogon shell | Windows started it; Macoz's bar and dock ran with no Explorer | [03](phase9/03-full-shell-running.png) |
+| Ctrl+Alt+Shift+L | quit Macoz, started Explorer with wallpaper and icons (six times) | [04](phase9/04-panic-hotkey-back-to-explorer.png) |
+| Wallpaper drawn by Macoz, auto-hiding dock | works | [05](phase9/05-full-shell-wallpaper-dock.png) |
+| Work area | `Screen.WorkingArea` = 0,26,1024,742 (bar reserved); a maximized File Explorer starts under the bar | [06](phase9/06-file-explorer-maximized.png) |
+| Window switcher (Win+Tab) | opened with a preview and title | [07](phase9/07-full-shell-switcher.png) |
+| Desktop right-click menu; New Folder | menu shown; the folder appeared as an icon | [08](phase9/08-full-shell-desktop-menu.png), [09](phase9/09-full-shell-desktop-icons.png) |
+| Notepad > Open | common file dialog works | [10](phase9/10-full-shell-file-dialog.png) |
+| Start-up programs | after the fix: `start-up programs started started=2`; OneDrive's notification icons appeared in the bar | [11](phase9/11-full-shell-tray-icons.png) |
+| Packaged app (Outlook) from the dock | launched; its notification icon appeared | [12](phase9/12-full-shell-packaged-app-and-tray.png) |
+
+**Bugs found by running it**
+1. `macoz-desktop` (and the Settings toast) used timer id 1, which `LayeredWindow` keeps for its frame timer: a debug
+   assertion killed the desktop at once, so the desktop was black. Both moved to id 2.
+2. Without Explorer `ShellExecute` cannot open `shell:AppsFolder\...` items: packaged apps (Outlook, Macoz's own
+   panels package) failed, and the shell retried the panels every 16 s. Opening now falls back to
+   `IApplicationActivationManager`, then to the program's real path.
+3. Explorer starts the `Run`/`RunOnce` keys and Startup folders; nothing did in Full Shell Mode. `macoz-shell` now
+   does, once per sign-in (flag in `HKCU\Volatile Environment`), skipping what the user turned off.
+4. The shell logged "Explorer restarted; re-applying shell state" when it received its own `TaskbarCreated`
+   broadcast, and tried to add a tray icon to a taskbar that is itself. Skipped in Full Shell Mode.
+5. The taskbar window's handler panicked with `RefCell already borrowed` at start-up (twice before the shell came
+   up) when a program's appbar message arrived while the handler was waiting on another program: the work-area change
+   was *sent* to every window. It is now posted, and a re-entrant message is answered "not handled".
+6. A running `macoz-guard` (it supervises Explorer for the whole session) locks its exe, so a rebuild in the same
+   session failed; the test script renames the running exe first.
+
+**Not verified**
+- Clicks on mirrored notification icons reaching their programs; icon menus and tooltips.
+- The appbar *reply* path (rectangle written back into the caller's shared memory).
+- Windows Settings (`ms-settings:` and the Settings app): **does not open** in Full Shell Mode; no error.
+- Spotlight's web-search result shows a Windows error box (partly off-screen, top-left) in this VM, which has no
+  browser; not diagnosed.
+- Desktop: double-click open, Delete/Properties menu items, drag and drop, multi-monitor.
+- Alt+Tab (the low-level hook path), Win+E/Win+R/Win+L/Win+D (Explorer handles Win+R and Win+D; they do nothing now).
+- Windows' own system tray (volume, network, battery) is gone; Control Center covers part of it.
+- Safe Mode, `guard.disabled`, `macoz-restore` from Task Manager, 20 forced failures with the real shell.
+- Physical hardware, x64, any other Windows build.
+
+**Harness findings:** the UTM guest agent stops answering (`Port is not connected`) and cannot be revived without a
+reboot; typed keystrokes get dropped or repeat when the guest is busy right after boot (`scripts/vm/vmtype-slow.sh`
+sends small chunks); a stuck Shift is cleared by sending Shift+key twice; pushing 59 MB through the agent stalls, so
+the sync leaves out `docs/`, `design/` and `.claude/`.

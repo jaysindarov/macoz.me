@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Save a PNG of the Lumen test VM's screen.   usage: vmshot.sh <output.png>
+# Save a PNG of the Macoz test VM's screen.   usage: vmshot.sh <output.png>
 set -euo pipefail
 VM=${LUMEN_VM:-lumen-win11}
 osascript -e 'on run argv' \

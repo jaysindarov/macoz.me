@@ -1,4 +1,4 @@
-# Build, test and inspect Lumen on Windows. Changes nothing on your system.
+# Build, test and inspect Macoz on Windows. Changes nothing on your system.
 # See docs/testing-on-windows.md for the manual checks this cannot do.
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
@@ -8,7 +8,7 @@ rustc --version
 cargo --version
 
 # Preflight. "could not compile <crate> (build script)" on serde, proc-macro2, quote and
-# friends is never a Lumen bug: those crates build before any Lumen code does. It means
+# friends is never a Macoz bug: those crates build before any Macoz code does. It means
 # rustc cannot link, which is a toolchain problem, and these checks name which one.
 Write-Host "`n==> preflight: can rustc link?" -ForegroundColor Cyan
 $problems = @()
@@ -79,13 +79,13 @@ Step "formatting" { cargo fmt --all -- --check }
 Step "build (the first time this code has ever been linked)" { cargo build --workspace }
 Step "tests" { cargo test --workspace }
 
-$dump = Join-Path $env:TEMP "lumen-dump.txt"
-Step "read-only inspection" { cargo run --quiet -p lumen-shell -- --dump | Tee-Object -FilePath $dump }
+$dump = Join-Path $env:TEMP "macoz-dump.txt"
+Step "read-only inspection" { cargo run --quiet -p macoz-shell -- --dump | Tee-Object -FilePath $dump }
 
 Write-Host "`nSaved to $dump - send this back." -ForegroundColor Green
 Write-Host "Nothing on your system has been changed yet."
 Write-Host "Next, the parts that need eyes:" -ForegroundColor Yellow
-Write-Host "  cargo run -p lumen-shell      # taskbar auto-hides, tray icon appears"
+Write-Host "  cargo run -p macoz-shell      # taskbar auto-hides, tray icon appears"
 Write-Host "  Ctrl+Alt+Shift+L              # panic exit: taskbar must come straight back"
-Write-Host "  cargo run -p lumen-restore    # undo, if anything is left behind"
+Write-Host "  cargo run -p macoz-restore    # undo, if anything is left behind"
 Write-Host "Then work through the checklist in docs/testing-on-windows.md section 4."

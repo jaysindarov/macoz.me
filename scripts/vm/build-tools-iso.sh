@@ -19,5 +19,5 @@ cp -R "$MP"/. "$WORK"/
 chmod -R u+w "$WORK"
 cp "$ANSWER" "$WORK/Autounattend.xml"
 
-mkisofs -quiet -J -R -V LUMENTOOLS -o "$OUT" "$WORK"
+mkisofs -quiet -J -R -V MACOZTOOLS -o "$OUT" "$WORK"
 echo "built $OUT ($(du -h "$OUT" | cut -f1)), answer file: $(shasum -a 256 "$WORK/Autounattend.xml" | cut -c1-12)"

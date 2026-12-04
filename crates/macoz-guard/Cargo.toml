@@ -1,0 +1,17 @@
+[package]
+name = "macoz-guard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "macoz-guard"
+path = "src/main.rs"
+
+[dependencies]
+macoz-core.workspace = true
+macoz-winapi.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+tracing.workspace = true

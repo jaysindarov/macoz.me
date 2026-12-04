@@ -1,5 +1,5 @@
-# CPU of every Lumen process over 30 s with no panel open, and their memory.
-$names = 'lumen-shell','lumen-dock','lumen-menubar','lumen-panels','lumen-spotlight','lumen-missioncontrol'
+# CPU of every Macoz process over 30 s with no panel open, and their memory.
+$names = 'macoz-shell','macoz-dock','macoz-menubar','macoz-panels','macoz-spotlight','macoz-missioncontrol'
 $a = @{}; foreach ($n in $names) { $a[$n] = (Get-Process $n -ErrorAction SilentlyContinue).CPU }
 Start-Sleep -Seconds 30
 $sum = 0

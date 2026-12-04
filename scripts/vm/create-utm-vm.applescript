@@ -1,4 +1,4 @@
--- Create the Lumen test VM in UTM: Windows 11 ARM64, UEFI + TPM, hardware accelerated.
+-- Create the Macoz test VM in UTM: Windows 11 ARM64, UEFI + TPM, hardware accelerated.
 -- usage: osascript create-utm-vm.applescript <windows.iso> <tools-and-answer.iso> [name]
 --
 -- Drive order matters: the Windows ISO first (the only bootable disc), the tools+answer disc

@@ -1,0 +1,17 @@
+[package]
+name = "macoz-shell"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "macoz-shell"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+macoz-core.workspace = true
+macoz-winapi.workspace = true
+anyhow.workspace = true
+tracing.workspace = true

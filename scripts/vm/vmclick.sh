@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Click in the Lumen test VM at screen pixel x y.   usage: vmclick.sh <x> <y> [left|right]
+# Click in the Macoz test VM at screen pixel x y.   usage: vmclick.sh <x> <y> [left|right]
 set -euo pipefail
 VM=${LUMEN_VM:-lumen-win11}; BTN=${3:-left}
 osascript -e 'on run argv' \
