@@ -164,6 +164,14 @@ fn main() -> Result<()> {
         lumen_core::ipc::DESKTOP_WINDOW_CLASS,
     )?;
     if full.is_some() {
+        // Explorer normally starts the Run keys and Startup folders at sign-in; now it is up to us. Wait a moment so
+        // the taskbar window and the tray list are ready for programs that put an icon there.
+        let _ = std::thread::Builder::new()
+            .name("lumen-startup".into())
+            .spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                lumen_winapi::startup::run_once_per_sign_in();
+            });
         desktop.start();
         host.set_timer(
             supervisor::DESKTOP_CHECK_TIMER,

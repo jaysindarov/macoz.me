@@ -37,6 +37,7 @@ pub mod recycle_bin;
 pub mod registry;
 pub mod search_index;
 pub mod shellreg;
+pub mod startup;
 pub mod status;
 pub mod taskbar;
 pub mod taskbar_watch;

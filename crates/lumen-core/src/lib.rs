@@ -40,6 +40,7 @@ pub mod settings_ui;
 pub mod sha256;
 pub mod snap;
 pub mod spaces;
+pub mod startup;
 pub mod stuck_rects;
 pub mod text;
 pub mod theme;

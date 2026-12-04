@@ -231,8 +231,55 @@ fn shell_open(target: &str) -> Result<()> {
         )
     };
     // ShellExecuteW returns a fake HINSTANCE; <= 32 means failure.
-    if result.0 as isize <= 32 {
-        anyhow::bail!("ShellExecuteW refused to open {target}");
+    if result.0 as isize > 32 {
+        return Ok(());
+    }
+    // Without Explorer (Full Shell Mode) the `shell:AppsFolder` namespace cannot open an item. A packaged app
+    // can still be started through the activation manager, and a classic program from its real path.
+    if let Some(aumid) = target.strip_prefix(&format!("{APPS_FOLDER}\\")) {
+        if activate_packaged(aumid).is_ok() {
+            return Ok(());
+        }
+        if let Some(path) = known_folder_target(aumid) {
+            if open_path(&path) {
+                return Ok(());
+            }
+        }
+    }
+    anyhow::bail!("ShellExecuteW refused to open {target}");
+}
+
+/// Start a packaged app by AppUserModelID with `IApplicationActivationManager`; needs no Explorer.
+fn activate_packaged(aumid: &str) -> Result<()> {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_LOCAL_SERVER};
+    use windows::Win32::UI::Shell::{
+        ApplicationActivationManager, IApplicationActivationManager, AO_NONE,
+    };
+    // SAFETY: the caller holds a COM apartment; the strings outlive the call.
+    unsafe {
+        let manager: IApplicationActivationManager =
+            CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)
+                .context("creating the activation manager")?;
+        manager
+            .ActivateApplication(&HSTRING::from(aumid), PCWSTR::null(), AO_NONE)
+            .context("activating the app")?;
     }
     Ok(())
+}
+
+/// `ShellExecuteW` a plain file path; true when Windows accepted it.
+fn open_path(path: &str) -> bool {
+    let wide = HSTRING::from(path);
+    // SAFETY: the string outlives the call.
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR::null(),
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    result.0 as isize > 32
 }
