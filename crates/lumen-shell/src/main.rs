@@ -378,6 +378,13 @@ impl Shell<'_> {
     /// The shell-hook registration itself survives the restart, but events can be missed
     /// while Explorer is down, so the registry is always rebuilt from enumeration.
     fn on_explorer_restart(&mut self) {
+        if self.full.is_some() {
+            // Full Shell Mode: `TaskbarCreated` is our own taskbar window announcing itself. There is no Explorer
+            // and no Windows taskbar to put back, only the window list to rebuild.
+            info!("taskbar window announced itself; refreshing the window list");
+            self.registry.resync(self.windows);
+            return;
+        }
         warn!("Explorer restarted; re-applying shell state");
 
         if let Err(err) = self.tray.refresh() {

@@ -237,14 +237,18 @@ fn shell_open(target: &str) -> Result<()> {
     // Without Explorer (Full Shell Mode) the `shell:AppsFolder` namespace cannot open an item. A packaged app
     // can still be started through the activation manager, and a classic program from its real path.
     if let Some(aumid) = target.strip_prefix(&format!("{APPS_FOLDER}\\")) {
-        if activate_packaged(aumid).is_ok() {
-            return Ok(());
-        }
+        let activation = match activate_packaged(aumid) {
+            Ok(()) => return Ok(()),
+            Err(err) => format!("{err:#}"),
+        };
         if let Some(path) = known_folder_target(aumid) {
             if open_path(&path) {
                 return Ok(());
             }
         }
+        anyhow::bail!(
+            "ShellExecuteW refused to open {target}; the activation manager said: {activation}"
+        );
     }
     anyhow::bail!("ShellExecuteW refused to open {target}");
 }
@@ -262,7 +266,7 @@ fn activate_packaged(aumid: &str) -> Result<()> {
                 .context("creating the activation manager")?;
         manager
             .ActivateApplication(&HSTRING::from(aumid), PCWSTR::null(), AO_NONE)
-            .context("activating the app")?;
+            .map_err(|e| anyhow::anyhow!("activating the app: {e}"))?;
     }
     Ok(())
 }
