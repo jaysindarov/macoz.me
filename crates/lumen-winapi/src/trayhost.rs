@@ -109,7 +109,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             kind: cds.dwData,
             bytes,
         };
-        let answer = HANDLER.with(|h| h.borrow_mut().as_mut().map(|f| f(&data)));
+        // A message sent to us while the handler is already running (it can happen while the handler waits on another
+        // program) must not panic on the borrow: answer "not handled" and let the sender try again.
+        let answer = HANDLER.with(|h| {
+            h.try_borrow_mut()
+                .ok()
+                .and_then(|mut slot| slot.as_mut().map(|f| f(&data)))
+        });
         if let Some(a) = answer {
             return a;
         }
@@ -145,7 +151,7 @@ pub fn write_appbar_rect(shared: u32, pid: u32, rect: lumen_core::geometry::Rect
 pub fn set_work_area(rect: lumen_core::geometry::Rect) -> bool {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SystemParametersInfoW, SPIF_SENDCHANGE, SPI_SETWORKAREA,
+        PostMessageW, SystemParametersInfoW, HWND_BROADCAST, SPI_SETWORKAREA, WM_SETTINGCHANGE,
     };
     let mut r = RECT {
         left: rect.left,
@@ -153,14 +159,15 @@ pub fn set_work_area(rect: lumen_core::geometry::Rect) -> bool {
         right: rect.right,
         bottom: rect.bottom,
     };
-    // SAFETY: `r` is a live local RECT.
+    // SAFETY: `r` is a live local RECT. The change is announced with a posted broadcast instead of
+    // `SPIF_SENDCHANGE`: that one waits for every window, including programs that are at this moment waiting for
+    // us to answer an appbar message, and the two would block each other.
     unsafe {
-        SystemParametersInfoW(
-            SPI_SETWORKAREA,
-            0,
-            &mut r as *mut RECT as *mut _,
-            SPIF_SENDCHANGE,
-        ) != 0
+        let ok = SystemParametersInfoW(SPI_SETWORKAREA, 0, &mut r as *mut RECT as *mut _, 0) != 0;
+        if ok {
+            PostMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, SPI_SETWORKAREA as usize, 0);
+        }
+        ok
     }
 }
 
