@@ -5,7 +5,7 @@
   VM mode optimisations, guest tools at first logon), extended to also answer the disk,
   edition, licence and account screens. ARM64 only.
 
-  Account: local administrator "lumen" with NO password, auto-logon. Acceptable only because
+  Account: local administrator "macoz" with NO password, auto-logon. Acceptable only because
   this VM is disposable and sits on UTM's private NAT. Never reuse this file for a real PC.
   The product key is Microsoft's published generic KMS client setup key for Windows 11 Pro:
   it selects the edition and does not activate Windows.
@@ -75,7 +75,7 @@
 
   <settings pass="specialize">
     <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-      <ComputerName>LUMEN-VM</ComputerName>
+      <ComputerName>MACOZ-VM</ComputerName>
     </component>
     <component name="Microsoft-Windows-Security-SPP-UX" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
       <SkipAutoActivation>true</SkipAutoActivation>
@@ -104,9 +104,9 @@
       <UserAccounts>
         <LocalAccounts>
           <LocalAccount wcm:action="add">
-            <Name>lumen</Name>
-            <DisplayName>lumen</DisplayName>
-            <Description>Lumen test VM administrator (no password, disposable VM only)</Description>
+            <Name>macoz</Name>
+            <DisplayName>macoz</DisplayName>
+            <Description>Macoz test VM administrator (no password, disposable VM only)</Description>
             <Group>Administrators</Group>
             <Password>
               <Value></Value>
@@ -118,7 +118,7 @@
       <AutoLogon>
         <Enabled>true</Enabled>
         <LogonCount>9999</LogonCount>
-        <Username>lumen</Username>
+        <Username>macoz</Username>
         <Password>
           <Value></Value>
           <PlainText>true</PlainText>

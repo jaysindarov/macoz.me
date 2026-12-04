@@ -1,0 +1,13 @@
+[package]
+name = "macoz-sdk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Add a status item or an app menu to the Macoz menu bar from your own program."
+
+[dependencies]
+macoz-core.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]

@@ -1,6 +1,6 @@
 # Automations
 
-Small "when this happens, do that" rules in `%APPDATA%\Lumen\automations.toml`. Lumen reads the
+Small "when this happens, do that" rules in `%APPDATA%\Macoz\automations.toml`. Macoz reads the
 file at start and once a minute (a file with a mistake is refused, the reason is in the log, and the
 earlier rules keep running).
 
@@ -40,4 +40,4 @@ Steps run in order; each step is exactly one of:
 - A rule does not start again within 5 seconds of its last start (a program opening several windows
   at once runs it once).
 - A rule that is still running is not interrupted; the next one queues behind it.
-- The window manager (`lumen-missioncontrol`) must be running, and `windows.enabled` on.
+- The window manager (`macoz-missioncontrol`) must be running, and `windows.enabled` on.

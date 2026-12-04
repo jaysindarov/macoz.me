@@ -21,7 +21,7 @@ jobs:
           $bytes = [Convert]::FromBase64String($env:CERT_PFX_BASE64)
           [IO.File]::WriteAllBytes("cert.pfx", $bytes)
           $cert = Import-PfxCertificate -FilePath cert.pfx -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString $env:CERT_PASSWORD -AsPlainText -Force)
-          "LUMEN_SIGN_CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File -Append $env:GITHUB_ENV
+          "MACOZ_SIGN_CERT_THUMBPRINT=$($cert.Thumbprint)" | Out-File -Append $env:GITHUB_ENV
         env:
           CERT_PFX_BASE64: ${{ secrets.CERT_PFX_BASE64 }}
           CERT_PASSWORD: ${{ secrets.CERT_PASSWORD }}

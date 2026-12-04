@@ -7,8 +7,8 @@ tar -xf C:\lumen\src-http.tar -C C:\Users\lumen\lumen
 St 'synced'
 Set-Location C:\Users\lumen\lumen
 # A running guard (it supervises Explorer for the whole session) locks its exe, but a running exe can be renamed.
-Get-ChildItem target\debug\lumen-guard-old-* -ErrorAction SilentlyContinue | Remove-Item -ErrorAction SilentlyContinue
-Rename-Item target\debug\lumen-guard.exe "lumen-guard-old-$(Get-Random).exe" -ErrorAction SilentlyContinue
+Get-ChildItem target\debug\macoz-guard-old-* -ErrorAction SilentlyContinue | Remove-Item -ErrorAction SilentlyContinue
+Rename-Item target\debug\macoz-guard.exe "macoz-guard-old-$(Get-Random).exe" -ErrorAction SilentlyContinue
 cargo build --workspace --bins --examples *> C:\lumen\deploy.log
 if ($LASTEXITCODE -ne 0) {
   St 'build-failed'
@@ -16,6 +16,6 @@ if ($LASTEXITCODE -ne 0) {
   exit 1
 }
 St 'build-ok'
-& C:\Users\lumen\lumen\target\debug\lumen-guard.exe --enable --yes
+& C:\Users\lumen\lumen\target\debug\macoz-guard.exe --enable --yes
 St 'enabled-rebooting'
 shutdown /r /t 5

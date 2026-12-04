@@ -1,0 +1,15 @@
+[package]
+name = "macoz-restore"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "macoz-restore"
+path = "src/main.rs"
+
+[dependencies]
+macoz-core.workspace = true
+macoz-winapi.workspace = true
+anyhow.workspace = true

@@ -1,15 +1,15 @@
-# Lumen bar SDK
+# Macoz bar SDK
 
-Put a status item in the Lumen menu bar, or show your own menu under your app's name, from any
+Put a status item in the Macoz menu bar, or show your own menu under your app's name, from any
 program. It replaces the earlier design sketches (`docs/status-item-plugin-api-sketch.md`).
 
 ## What it is
 
-A program connects to the per-user named pipe `\\.\pipe\LumenBar` and exchanges length-prefixed JSON
-(`u32` little-endian byte count, then `{"schema":1,"payload":{...}}`). The Rust crate `lumen-sdk`
+A program connects to the per-user named pipe `\\.\pipe\MacozBar` and exchanges length-prefixed JSON
+(`u32` little-endian byte count, then `{"schema":1,"payload":{...}}`). The Rust crate `macoz-sdk`
 wraps it; any language that can open a pipe and write JSON can use it. Run the demo:
 
-    cargo run -p lumen-sdk --example bar-demo
+    cargo run -p macoz-sdk --example bar-demo
 
 ## Messages
 
@@ -31,7 +31,7 @@ menu), `menu_command {command}`, `app_menu_command {command}`.
 
 ## Rules the bar enforces
 
-- **The person decides.** The first time a program connects, Lumen asks (naming the program's file,
+- **The person decides.** The first time a program connects, Macoz asks (naming the program's file,
   read from the pipe, not from what the plugin claims). Until they say yes the item and menu stay
   hidden. The answer is remembered as `id|program path` in `config.toml` (`menubar.approved_plugins`),
   so another program cannot borrow an approved id. A "no" is not asked again this session.

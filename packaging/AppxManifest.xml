@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Package identity for the Lumen panels process.
+  Package identity for the Macoz panels process.
 
   Windows only lets a process with package identity read other apps' notifications
-  (UserNotificationListener), so lumen-panels.exe runs from this package. The other Lumen
+  (UserNotificationListener), so macoz-panels.exe runs from this package. The other Macoz
   processes stay unpackaged. See docs/packaging.md and knowledge.md #37.
 -->
 <Package
@@ -14,14 +14,14 @@
   xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
   IgnorableNamespaces="uap uap3 rescap desktop6">
 
-  <Identity Name="Lumen.Shell" Publisher="CN=Lumen Test" Version="0.1.0.0" ProcessorArchitecture="@ARCH@" />
+  <Identity Name="Macoz.Shell" Publisher="CN=Macoz Test" Version="0.1.0.0" ProcessorArchitecture="@ARCH@" />
 
   <Properties>
-    <DisplayName>Lumen</DisplayName>
-    <PublisherDisplayName>Lumen</PublisherDisplayName>
+    <DisplayName>Macoz</DisplayName>
+    <PublisherDisplayName>Macoz</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
-    <!-- Config, logs and the badge file live in the real %APPDATA%\Lumen, shared with the other
-         Lumen processes: do not redirect this package's writes. -->
+    <!-- Config, logs and the badge file live in the real %APPDATA%\Macoz, shared with the other
+         Macoz processes: do not redirect this package's writes. -->
     <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
     <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
   </Properties>
@@ -35,10 +35,10 @@
   </Resources>
 
   <Applications>
-    <Application Id="LumenPanels" Executable="lumen-panels.exe" EntryPoint="Windows.FullTrustApplication">
+    <Application Id="MacozPanels" Executable="macoz-panels.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
-        DisplayName="Lumen Panels"
-        Description="Control Center, notifications and widgets for Lumen"
+        DisplayName="Macoz Panels"
+        Description="Control Center, notifications and widgets for Macoz"
         BackgroundColor="#1c1c1e"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png"

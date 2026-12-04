@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# knowledge.md §4 — all unsafe lives in lumen-winapi. Everything else forbids it.
+# knowledge.md §4 — all unsafe lives in macoz-winapi. Everything else forbids it.
 set -euo pipefail
 
 fail=0
 for crate in crates/*/; do
   name=$(basename "$crate")
-  [ "$name" = "lumen-winapi" ] && continue
+  [ "$name" = "macoz-winapi" ] && continue
 
   entry=""
   [ -f "$crate/src/lib.rs" ] && entry="$crate/src/lib.rs"
@@ -18,5 +18,5 @@ for crate in crates/*/; do
   fi
 done
 
-[ "$fail" -eq 0 ] && echo "ok: unsafe is confined to lumen-winapi"
+[ "$fail" -eq 0 ] && echo "ok: unsafe is confined to macoz-winapi"
 exit "$fail"

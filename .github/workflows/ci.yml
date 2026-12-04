@@ -12,7 +12,7 @@ jobs:
           targets: aarch64-pc-windows-msvc, x86_64-pc-windows-msvc
           components: clippy, rustfmt
       - run: cargo fmt --all --check
-      - run: cargo test -p lumen-core
+      - run: cargo test -p macoz-core
       - run: RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc
       - run: RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets --target aarch64-pc-windows-msvc
       - run: bash scripts/check-unsafe-boundary.sh

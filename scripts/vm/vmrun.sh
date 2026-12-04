@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run a command inside the Lumen test VM and print its output.
+# Run a command inside the Macoz test VM and print its output.
 #   vmrun.sh <cmd.exe command line>        as user "lumen" in the desktop session (default)
 #   vmrun.sh -s <cmd.exe command line>     as SYSTEM through the guest agent (installers, services)
 # Needs the UTM guest tools in the guest and C:\lumen\run-as-user.ps1 pushed once (see vm-setup.md).

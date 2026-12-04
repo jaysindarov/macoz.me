@@ -15,5 +15,5 @@ do = [ { show = "search" } ]
 name = "Opened: calc to the right"
 when_opened = "notepad.exe"
 do = [ { snap = "right_half" } ]
-"@ | Set-Content "$env:APPDATA\Lumen\automations.toml" -Encoding UTF8
+"@ | Set-Content "$env:APPDATA\Macoz\automations.toml" -Encoding UTF8
 "timed rule at $t"

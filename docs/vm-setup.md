@@ -1,8 +1,8 @@
-# Setting up a Windows 11 VM to test Lumen
+# Setting up a Windows 11 VM to test Macoz
 
 Why a VM: Windows 11's Smart App Control blocks the unsigned build scripts cargo compiles
 and runs (`os error 4551`, see `testing-on-windows.md` section 4c). In a throwaway VM you
-can switch it off without touching your real PC, and Lumen's first runs, which hide the
+can switch it off without touching your real PC, and Macoz's first runs, which hide the
 taskbar and watch every window, happen somewhere a snapshot can undo them.
 
 Pick the host that matches your hardware:
@@ -87,7 +87,7 @@ on real Windows for free.
 With no remote, use a bundle. On the machine that has the repo:
 
 ```
-git bundle create <full path>\lumen.bundle --all
+git bundle create <full path>\macoz.bundle --all
 ```
 
 Get the file into the VM (Hyper-V: enhanced session copy and paste; VirtualBox: shared
@@ -95,17 +95,17 @@ folder or drag and drop; UTM: drag and drop onto the window), then clone it **us
 full path**, as in section 2 of `testing-on-windows.md`:
 
 ```powershell
-git clone C:\Users\<you>\Desktop\lumen.bundle lumen
+git clone C:\Users\<you>\Desktop\macoz.bundle macoz
 ```
 
-**e. Take a snapshot now**, before Lumen has touched anything. Hyper-V: Checkpoint.
+**e. Take a snapshot now**, before Macoz has touched anything. Hyper-V: Checkpoint.
 VirtualBox: Take Snapshot. UTM: Clone the VM, or Take Snapshot on a QEMU-backed one.
-When Lumen has left the VM in a strange state, you roll back instead of debugging it.
+When Macoz has left the VM in a strange state, you roll back instead of debugging it.
 
 **f. Run the check script:**
 
 ```powershell
-cd lumen
+cd macoz
 ```
 
 ```powershell
@@ -138,7 +138,7 @@ utmctl exec lumen-win11 --cmd cmd.exe /c ver
 Files travel over stdin and stdout, which suits a git bundle or a log:
 
 ```bash
-utmctl file push lumen-win11 'C:\Users\Public\lumen.bundle' < lumen.bundle
+utmctl file push lumen-win11 'C:\Users\Public\macoz.bundle' < macoz.bundle
 ```
 
 ```bash
@@ -156,7 +156,7 @@ back with `exec` (`VerifiedAndReputablePolicyState` under
 
 | Script | Does |
 |---|---|
-| `vmrun.sh '<cmd>'` | run a `cmd.exe` line as user `lumen` in the desktop session; `-s` runs it as SYSTEM |
+| `vmrun.sh '<cmd>'` | run a `cmd.exe` line as user `macoz` in the desktop session; `-s` runs it as SYSTEM |
 | `sync-to-vm.sh` | copy the working tree into `C:\Users\lumen\lumen` (keeps the guest's `target\`) |
 | `vmshot.sh out.png` | screenshot the VM |
 | `vmtype.sh 'text'` / `vmtype.sh -k l control option shift` | type a line, or send one key with modifiers |

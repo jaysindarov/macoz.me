@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Type into the Lumen test VM.
+# Type into the Macoz test VM.
 #   vmtype.sh "text"                      types text, then Enter (backslashes stay literal)
 #   vmtype.sh -k <key> [modifiers...]     one key with modifiers, e.g. -k l control option shift
 #                                         names: esc (a bare "escape" would type the word)

@@ -17,8 +17,8 @@ RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets --target x86_64-p
 echo "==> typecheck + lint: aarch64-pc-windows-msvc"
 RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets --target aarch64-pc-windows-msvc
 
-echo "==> host tests (lumen-core)"
-cargo test -p lumen-core
+echo "==> host tests (macoz-core)"
+cargo test -p macoz-core
 
 echo
 echo "All host-side checks passed."

@@ -1,4 +1,4 @@
-# plan.md — Project Lumen development plan
+# plan.md — Project Macoz development plan
 
 > Target: **Windows 11 Home + Pro, build 22000+, x64 + arm64.** Windows 10 is out of scope.
 > Read `knowledge.md` first (stack, API map, hard constraints, safety rules).
@@ -15,7 +15,7 @@ Legend: `[ ]` todo · `[~]` in progress · `[x]` done · **R:** risk · **X:** e
 
 > Scaffolded and committed 2026-11-30. Typechecks, lints and formats clean for
 > **both** `x86_64-pc-windows-msvc` and `aarch64-pc-windows-msvc` (checked from macOS —
-> checking does not link), and `lumen-core`'s 7 unit tests pass. **Never linked or run**:
+> checking does not link), and `macoz-core`'s 7 unit tests pass. **Never linked or run**:
 > that needs Windows. Everything still unticked below needs Windows hardware, a designer,
 > or money.
 
@@ -27,23 +27,23 @@ design system. Nothing visual yet. This phase prevents 80% of later pain.
 - [ ] **Build the VM test bench now, not at release** (`knowledge.md` §17.5):
       Win11 Home 24H2, Win11 Pro 24H2, Win11 22H2, and one 21H2 image for the
       no-Mica + classic-tray path. 21H2 is the one that catches capability-gating bugs
-- [ ] **Take a snapshot of every VM before Lumen ever touches the shell**
-- [x] **`lumen-winapi::caps`** — the OS capability module (`knowledge.md` §17):
+- [ ] **Take a snapshot of every VM before Macoz ever touches the shell**
+- [x] **`macoz-winapi::caps`** — the OS capability module (`knowledge.md` §17):
       `RtlGetVersion` build detection, feature probing over version checks, `Caps` struct,
       `managed_device` policy detection. Built once at startup, immutable, queried everywhere.
       Nothing else in the codebase is allowed to check a Windows version
 - [x] Lint/CI guard: fail the build on any `#[cfg]` or literal build-number check outside
-      `lumen-winapi::caps`
+      `macoz-winapi::caps`
 - [x] `tokens.json` carries one material set with a `mica` → `acrylic` → `custom`
       resolution chain, picked from `caps` at startup
 - [x] `git init`, Cargo workspace, crate skeletons per `knowledge.md` §4
-- [x] `lumen-winapi` crate: the only `unsafe` crate; `#![forbid(unsafe_code)]` everywhere else
-- [x] `lumen-core`: config (`config.toml` + serde), logging (`tracing` to file), paths,
+- [x] `macoz-winapi` crate: the only `unsafe` crate; `#![forbid(unsafe_code)]` everywhere else
+- [x] `macoz-core`: config (`config.toml` + serde), logging (`tracing` to file), paths,
       error types — *hot reload and the token loader land with the first surface*
-- [~] Named-pipe IPC: versioned message enum **defined** (`lumen_core::ipc`); server and
+- [~] Named-pipe IPC: versioned message enum **defined** (`macoz_core::ipc`); server and
       client transport land with the first surface in Phase 1
-- [x] `lumen-shell`: tray icon, quit, autostart toggle, **panic hotkey Ctrl+Alt+Shift+L**
-- [x] `restore.json` write-through module + `lumen-restore.exe` stub (safety rules §11)
+- [x] `macoz-shell`: tray icon, quit, autostart toggle, **panic hotkey Ctrl+Alt+Shift+L**
+- [x] `restore.json` write-through module + `macoz-restore.exe` stub (safety rules §11)
 - [x] GitHub Actions: `windows-latest`, build x64 + arm64 from one tree, clippy, fmt, tests
 - [ ] Installer probes for WebView2 and chains the Evergreen bootstrapper if absent —
       preinstalled on Win11, but removable by users and enterprise images
@@ -66,7 +66,7 @@ and the 21H2 image; `caps` reports correct values on each; panic hotkey works ev
 
 > **Shell services built and tested on real Windows** (2026-12-01, Windows 11 24H2 ARM64 VM):
 > taskbar coexistence, Explorer-restart watchdog, window registry, app inventory, icons,
-> tray host, panic hotkey, `lumen-restore`. Every check passes after six fixes. Full results:
+> tray host, panic hotkey, `macoz-restore`. Every check passes after six fixes. Full results:
 > [`docs/phase1-test-report.md`](docs/phase1-test-report.md).
 > **Dock v1 built and tested on Windows** (2026-12-02): pinned + running items, magnification,
 > launch / focus / minimize, crash restart, Explorer-restart recovery, 0.00 % idle CPU. Five more
@@ -89,12 +89,12 @@ Core
       at 32px and ignores packaged apps), PNG disk cache keyed by app id + size
 - [x] Window registry service: `RegisterShellHookWindow` events + `EnumWindows` seed;
       filter `DWMWA_CLOAKED` ghosts; map HWND → app identity → process
-      *(both services live in `lumen-shell` — Phases 2, 4, 5 depend on them)*
+      *(both services live in `macoz-shell` — Phases 2, 4, 5 depend on them)*
 
 Visual parity with the reference
 - [x] Renderer: **v1 is software** (`tiny-skia` into a layered window, `knowledge.md` #24):
       rounded translucent slab, pinned items, drop shadow, hover labels. Backdrop blur needs the later GPU path
-- [x] Running-indicator dots under active apps (window→app matching rules in `lumen_core::dock`)
+- [x] Running-indicator dots under active apps (window→app matching rules in `macoz_core::dock`)
 - [~] **Separators**: pinned │ running done; minimized + Trash section with those features
 - [ ] **Notification badges** (the red "1") — per-app unread counts from the Phase 3
       notification listener; stub the count source until then
@@ -147,7 +147,7 @@ Interaction
       report). Accelerated soak in the VM passed: 24 cycles of Explorer restarts, display changes,
       full-screen windows and app launches, no growth after the first launch
       (`docs/phase1/soak-2026-12-02.csv`). **Still needed: 24 hours on real hardware and the
-      oldest PC available** — checklist C, with `scripts/windows/collect-lumen-stats.ps1`
+      oldest PC available** — checklist C, with `scripts/windows/collect-macoz-stats.ps1`
 
 **R:** always-on-top fights other always-on-top apps and the real taskbar re-asserting
 itself after an Explorer restart — the watchdog above is not optional.
@@ -187,7 +187,7 @@ not per-app menus (`knowledge.md` §7.1, §15.1).
       21H2 classic-toolbar path is not built):
       - [x] **Icons, names and the running check** from `HKCU\Control Panel\NotifyIconSettings`
             (Windows keeps a PNG snapshot, the executable and the tooltip per icon), kept to
-            programs that are running; Windows' own and Lumen's icons are left out
+            programs that are running; Windows' own and Macoz's icons are left out
             (`docs/phase2/05-…`)
       - [x] **Left click** → UI Automation `Invoke` on the real tray button (opens the app's own
             flyout); an icon in the hidden-icons flyout is reached by opening that first
@@ -200,9 +200,9 @@ not per-app menus (`knowledge.md` §7.1, §15.1).
             when Windows last saved it
       - [x] **Hide an icon**: `menubar.hidden_tray_icons = ["OneDrive.exe"]`, applied live
       - [ ] Order as in the tray, Windows' own icons (Security, update)
-- [x] **App-name chip + Lumen commands menu**: a Lumen mark at the far left opens About,
+- [x] **App-name chip + Macoz commands menu**: a Macoz mark at the far left opens About,
       Open Settings File, Show Log Folder, Lock Screen, Sleep, Restart…, Shut Down…, Log Out…,
-      Quit Lumen (the ones that close programs ask first, with No as the default); the app
+      Quit Macoz (the ones that close programs ask first, with No as the default); the app
       name opens Hide / Quit for the app in front. Windows' own hosts get names ("Start", not
       `StartMenuExperienceHost`) (`docs/phase2/07-…`, `08-…`, `09-…`). Restart, Shut Down, Log
       Out, Lock and Sleep were **not run** in the VM
@@ -232,7 +232,7 @@ has no hardware to run it on (said plainly on each line).
 
 Packaging + notifications
 - [x] MSIX package identity + `userNotificationListener` capability (`packaging/`,
-      `scripts/windows/lumen-package.ps1`, `docs/packaging.md`); test certificate only
+      `scripts/windows/macoz-package.ps1`, `docs/packaging.md`); test certificate only
 - [~] `UserNotificationListener`: access, history, group by app, dismiss one/all and click
       through to the source app **run in the VM**; the *denied* and *policy-blocked* states are
       host-tested only (the consent registry value does not deny it, and there is no domain-joined image)
@@ -242,7 +242,7 @@ Packaging + notifications
 Widget framework
 - [x] Widget host: 2-column canvas, S / M / L, drag-reorder, resize, **Edit** mode, per-widget
       settings (flip 12/24 h, °C/°F, weather on/off, photo folder in `widgets.json`), layout saved
-      in `%APPDATA%\Lumen\widgets.json`; the panel scrolls when taller than the screen
+      in `%APPDATA%\Macoz\widgets.json`; the panel scrolls when taller than the screen
 - [~] Built-in widgets (all draw; what each needs from hardware is noted):
       - [~] Battery rings — laptop battery plus paired Bluetooth devices that report
             `BatteryLifePercent`; classic headsets show "unknown". No battery or Bluetooth in the VM
@@ -375,11 +375,11 @@ unavailable" instead of crashing; gestures verified on 3 different precision tou
 Phase 6 status (2026-12-03): all items built; deviations in `knowledge.md` #42. The settings app is native
 (not Tauri); its live preview is real for the dock and the Windows look and "next start" for the rest;
 rounded corners/Mica on **our own** surfaces are not possible (layered windows), only on foreign windows;
-UIA, high contrast and keyboard navigation cover the settings app, not yet every Lumen surface; the
+UIA, high contrast and keyboard navigation cover the settings app, not yet every Macoz surface; the
 second language (Uzbek) covers the settings app, not the menu bar or dock text; uninstall (the installer)
 is Phase 7, so the registry diff was run through the restore tool, not an uninstaller.
 
-**X:** uninstall + `lumen-restore.exe` return the machine to bit-identical Windows
+**X:** uninstall + `macoz-restore.exe` return the machine to bit-identical Windows
 defaults, verified by registry diff.
 
 ---
@@ -397,7 +397,7 @@ defaults, verified by registry diff.
       with/without precision touchpad
 - [~] Clean-machine install test on a freshly imaged Win11 box with WebView2 removed
 - [~] App-zoo smoke test (`knowledge.md` §15.7)
-- [~] Docs site: what Lumen does, **what Windows will not let it do** (explicit),
+- [~] Docs site: what Macoz does, **what Windows will not let it do** (explicit),
       FAQ, uninstall guide
 - [ ] Licensing/trial mechanics if paid
 
@@ -408,7 +408,7 @@ done:** code-signing certificate and signing, Velopack (deliberately not adopted
 deltas, SmartScreen reputation, every compatibility row except Windows 11 Pro 24H2 arm64, a freshly imaged machine,
 the app zoo beyond a few Windows programs, licensing (undecided). Reports/crash upload: none.
 
-**X:** a stranger on a clean Windows 11 laptop installs, uses and uninstalls Lumen
+**X:** a stranger on a clean Windows 11 laptop installs, uses and uninstalls Macoz
 without reading anything, and the machine is fine afterwards.
 
 ---
@@ -419,7 +419,7 @@ without reading anything, and the machine is fine afterwards.
 - [~] Third-party widget + status-item SDK, published, with a gallery  (status-item SDK built and run; widget host not built; no gallery)
 - [ ] Calendar/mail account integrations for the widgets (Graph, Google)
 - [~] Stage-Manager-style layouts, Shortcuts-equivalent automation  (automations built and run; Stage Manager layouts not built)
-- [x] "Lumen Menu SDK" so apps can publish a real menu to our menu bar  (protocol, bar side and client built; the live app-menu path is unit-tested only)
+- [x] "Macoz Menu SDK" so apps can publish a real menu to our menu bar  (protocol, bar side and client built; the live app-menu path is unit-tested only)
 - [ ] Continuity-style phone pairing
 
 Phase 8 status (2026-12-03): the bar SDK (`docs/sdk.md`) and automations (`docs/automations.md`) are built and were run in the
@@ -432,14 +432,14 @@ Stage Manager layouts, widget host.
 
 Only start this once 1.0 is stable and Coexist Mode is proven.
 
-- [ ] `lumen-shell.exe` registered as the per-user Winlogon shell
+- [ ] `macoz-shell.exe` registered as the per-user Winlogon shell
 - [ ] Own `Shell_TrayWnd`: receive `Shell_NotifyIcon` directly → **perfect status items**,
       real tooltips and context menus, no scraping
 - [ ] Provide desktop window, wallpaper, desktop icons, desktop context menu, drag-and-drop
 - [ ] Provide Alt-Tab / Win+Tab replacements (Explorer's are gone)
 - [ ] Verify file dialogs and Explorer file windows still work
 - [ ] **Recovery, mandatory before any release:** watchdog restoring `explorer.exe` after
-      N failed starts, `lumen-restore.exe` runnable from Task Manager → Run new task,
+      N failed starts, `macoz-restore.exe` runnable from Task Manager → Run new task,
       documented Safe Mode path, tested on a VM with snapshots
 
 **R:** a failure here is a black screen on someone's PC. Ship it behind a warning dialog,
@@ -448,9 +448,9 @@ a required reboot-recovery explanation, and nothing less.
 working Explorer desktop without user expertise.
 
 Phase 9 status (2026-12-04, in progress; `knowledge.md` section 19 has the handover and section 12 decision #45):
-- [x] Recovery watchdog `lumen-guard` + registration through the restore ledger + `lumen-restore` starting Explorer:
+- [x] Recovery watchdog `macoz-guard` + registration through the restore ledger + `macoz-restore` starting Explorer:
       20/20 stand-in forced failures and one real Winlogon give-up recovered in the VM.
-- [x] `lumen-shell` as the per-user Winlogon shell: ran for real in the VM (bar, dock, wallpaper, no Explorer);
+- [x] `macoz-shell` as the per-user Winlogon shell: ran for real in the VM (bar, dock, wallpaper, no Explorer);
       the panic hotkey returned to Explorer every time (six times in this session).
 - [x] Own `Shell_TrayWnd` (appbars, notification icons): ran in the VM. Work area read 0,26,1024,742, a maximized
       File Explorer started below the bar; OneDrive and Outlook notification icons appeared in the bar.
@@ -459,10 +459,10 @@ Phase 9 status (2026-12-04, in progress; `knowledge.md` section 19 has the hando
       Open/Delete menus, drag-drop: not tried.
 - [x] Alt-Tab / Win+Tab: a switcher opened in Full Shell Mode (Win+Tab through UTM). Alt+Tab itself not tried.
 - [x] File dialogs and Explorer file windows: Notepad's Open dialog and a File Explorer window worked.
-- [x] Start-up programs (Run keys, Startup folders) started by Lumen once per sign-in (found missing; fixed).
+- [x] Start-up programs (Run keys, Startup folders) started by Macoz once per sign-in (found missing; fixed).
 - [x] Packaged apps launch without Explorer (activation manager); Outlook launched. **Windows Settings does not
       open** in Full Shell Mode (no window, no error): open issue.
-- [ ] Safe Mode path, `guard.disabled`, `lumen-restore` from Task Manager: untested.
+- [ ] Safe Mode path, `guard.disabled`, `macoz-restore` from Task Manager: untested.
 - [ ] 20 forced failures with the real shell (not the stand-in): not done.
 - [x] Settings entry with warning, packaging lists, recovery guide, decision #45; [ ] Phase 9 test report finished,
       README refresh.
@@ -479,7 +479,7 @@ Phase 0 ──┬─> Phase 1 (dock) ──┬─> Phase 2 (menu bar + status it
                                             └──────────> Phase 6 ──> Phase 7 ──> 8 / 9
 ```
 
-- Phase 1's **app inventory** and **window registry** are services in `lumen-shell` and
+- Phase 1's **app inventory** and **window registry** are services in `macoz-shell` and
   are dependencies of Phases 2, 4 and 5. Do not bury them inside the dock.
 - Phase 3's dock badges feed back into Phase 1 — leave the badge count plumbed but stubbed.
 - Phases 4 and 5 are independent of each other and can run in parallel with help.
@@ -498,13 +498,13 @@ Phase 0 ──┬─> Phase 1 (dock) ──┬─> Phase 2 (menu bar + status it
 
 1. Never kill `explorer.exe` (until Phase 9, and only with the recovery story tested).
 2. Every system write goes through the restore-recording module.
-3. All `unsafe` stays in `lumen-winapi`.
+3. All `unsafe` stays in `macoz-winapi`.
 4. No Apple assets, ever.
 5. Any feature depending on an undocumented API ships behind a feature flag with a
    degraded fallback — and degrades to "unavailable", never to a crash.
 6. Measure against the perf budget at the end of every phase.
 7. **Windows 11 only (build 22000+), Home and Pro, one binary per architecture.**
-   Capability checks go through `lumen-winapi::caps` at runtime — never `#[cfg]`,
+   Capability checks go through `macoz-winapi::caps` at runtime — never `#[cfg]`,
    never a separate build per Windows release.
 8. **Every phase's exit criteria must pass on 21H2 as well as 24H2.** A feature an older
    build cannot do is removed from the UI there, never greyed out.

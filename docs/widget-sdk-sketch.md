@@ -47,8 +47,8 @@ my-widget/
 
 ## Why WebView and not a native plugin
 
-A native DLL runs in the panels process with Lumen's rights. A WebView page cannot. Distribution
-is a folder (or a zip) the user drops in `%APPDATA%\Lumen\widgets\`, no installer, no code
+A native DLL runs in the panels process with Macoz's rights. A WebView page cannot. Distribution
+is a folder (or a zip) the user drops in `%APPDATA%\Macoz\widgets\`, no installer, no code
 signing for the widget itself.
 
 ## Open questions (answer when this is built)
@@ -61,7 +61,7 @@ signing for the widget itself.
 
 ## Update (Phase 8, 2026-12-03): what changed since this sketch
 
-This note assumed WebView2. Lumen no longer uses WebView2 (`knowledge.md` #36 and #42), so a widget
+This note assumed WebView2. Macoz no longer uses WebView2 (`knowledge.md` #36 and #42), so a widget
 host built on it would reintroduce a runtime, a second UI stack and a per-widget browser process.
 The bar SDK (`docs/sdk.md`) shows the cheaper shape: a widget is a program that connects to a pipe
 and sends a **PNG per size** plus its manifest; the host draws that bitmap in the card, forwards

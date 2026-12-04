@@ -1,7 +1,7 @@
-# knowledge.md — Project Lumen
+# knowledge.md — Project Macoz
 
 > Persistent engineering memory. Read this first in any new session.
-> Codename **Lumen**. Product goal: a **Windows 11** desktop app suite that replaces
+> Codename **Macoz**. Product goal: a **Windows 11** desktop app suite that replaces
 > the Windows shell surfaces (taskbar, notifications, app launching, window
 > management, theming) with a macOS-grade minimalist experience.
 > Last updated: 2026-11-30
@@ -115,18 +115,18 @@ Supporting crates to standardise on: `tokio` (async, current-thread per surface)
 ## 4. Repo layout (target)
 
 ```
-lumen/
+macoz/
   Cargo.toml                # workspace
   crates/
-    lumen-core/             # config, IPC client/server, theme tokens, logging, errors
-    lumen-winapi/           # ALL unsafe Win32/COM/WinRT wrapped in safe APIs. No unsafe outside this crate.
-    lumen-shell/             # background service: shell hooks, window registry, virtual desktops, hotkeys
-    lumen-dock/             # dock surface (tier 1)
-    lumen-menubar/          # menu bar surface (tier 1)
-    lumen-panels/           # Control Center + Notification Center (Tauri)
-    lumen-spotlight/        # search surface (Tauri)
-    lumen-missioncontrol/   # expose grid (tier 1, DWM thumbnails)
-    lumen-settings/         # settings app (Tauri)
+    macoz-core/             # config, IPC client/server, theme tokens, logging, errors
+    macoz-winapi/           # ALL unsafe Win32/COM/WinRT wrapped in safe APIs. No unsafe outside this crate.
+    macoz-shell/             # background service: shell hooks, window registry, virtual desktops, hotkeys
+    macoz-dock/             # dock surface (tier 1)
+    macoz-menubar/          # menu bar surface (tier 1)
+    macoz-panels/           # Control Center + Notification Center (Tauri)
+    macoz-spotlight/        # search surface (Tauri)
+    macoz-missioncontrol/   # expose grid (tier 1, DWM thumbnails)
+    macoz-settings/         # settings app (Tauri)
   assets/                   # ORIGINAL icons, cursors, sounds, wallpapers (see §8)
   design/                   # Figma exports, motion specs, design tokens json
   installer/                # MSIX manifest, bootstrapper, signing scripts
@@ -134,22 +134,22 @@ lumen/
   knowledge.md  plan.md
 ```
 
-Rule: **all `unsafe` lives in `lumen-winapi`.** Every other crate is
+Rule: **all `unsafe` lives in `macoz-winapi`.** Every other crate is
 `#![forbid(unsafe_code)]`. This is the single most important structural rule.
 
 ---
 
 ## 5. Architecture
 
-- **One background process (`lumen-shell`)** owns global state: window registry,
+- **One background process (`macoz-shell`)** owns global state: window registry,
   shell hook messages, virtual desktop state, global hotkeys, config, and the
   tray/recovery UI. It is the only process allowed to install hooks.
 - **Each surface is its own process**, so a dock crash doesn't take down notifications.
-  Surfaces are supervised and restarted by `lumen-shell` with backoff.
+  Surfaces are supervised and restarted by `macoz-shell` with backoff.
 - **IPC:** Windows named pipes, length-prefixed JSON (serde) in v1; switch to a binary
   codec only if profiling demands it. Schema versioned from commit 1.
-- **Config:** single `%APPDATA%\Lumen\config.toml`, hot-reloaded via `notify`.
-  Settings app writes it; `lumen-shell` broadcasts changes over IPC.
+- **Config:** single `%APPDATA%\Macoz\config.toml`, hot-reloaded via `notify`.
+  Settings app writes it; `macoz-shell` broadcasts changes over IPC.
 - **Design tokens** (`design/tokens.json`) are the single source of colours, radii,
   blurs, type scale, spring constants — consumed by both the Rust renderer and the
   WebView CSS. Never hardcode a colour in a surface.
@@ -194,7 +194,7 @@ Virtual desktops / Spaces
 Notifications
 - `Windows.UI.Notifications.Management.UserNotificationListener`.
   **Requires the `userNotificationListener` capability → requires package identity.**
-  Consequence: Lumen must ship as an **MSIX (packaged full-trust Win32)**, or carry a
+  Consequence: Macoz must ship as an **MSIX (packaged full-trust Win32)**, or carry a
   sparse package for identity. This is a hard packaging constraint, decided early.
 - User must grant access; handle denial without breaking the panel.
 
@@ -252,7 +252,7 @@ Windows physically does not expose.
    Windows has no such protocol. Best effort is scraping a focused window's menu via
    UI Automation, which fails for Office, Electron, Chrome, Qt and most modern apps.
    → **Substitute:** our menu bar is a status bar (clock, status items, popovers) plus
-   an app-name chip with Lumen-provided commands. Market it that way. Optional
+   an app-name chip with Macoz-provided commands. Market it that way. Optional
    experimental UIA menu extraction, off by default.
 2. **No restyling other apps' internals without injection.** Win32 common controls
    need a patched `uxtheme.dll` (SecureUxTheme-class hacks) to accept unsigned
@@ -320,13 +320,13 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
   question.
 - Required on the Windows box: Rust stable + MSVC toolchain, Visual Studio Build Tools,
   Windows SDK, WebView2 Evergreen runtime, Windows Terminal, and **a VM snapshot taken
-  before the first time Lumen touches the shell** (see §11).
+  before the first time Macoz touches the shell** (see §11).
 
 ---
 
 ## 10. Performance & quality budget (treat as acceptance criteria)
 
-- Idle total CPU across all Lumen processes: **< 0.5%** on a 4-core laptop.
+- Idle total CPU across all Macoz processes: **< 0.5%** on a 4-core laptop.
 - Total resident memory: **< 150 MB** with all surfaces loaded; dock alone < 25 MB. Measured as
   **private working set** (Task Manager's Memory column), on release builds: the plain working set
   also counts shared system DLLs, and launching an app through the shell adds ~10 MB of them.
@@ -344,12 +344,12 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 
 1. **Never kill or replace `explorer.exe`.** Auto-hide the taskbar; never delete it.
 2. Every system change (registry, taskbar state, cursors, theme) is written through one
-   module that records the previous value to `%APPDATA%\Lumen\restore.json`.
-3. Ship `lumen-restore.exe`: a tiny standalone binary that reverts **everything** and
+   module that records the previous value to `%APPDATA%\Macoz\restore.json`.
+3. Ship `macoz-restore.exe`: a tiny standalone binary that reverts **everything** and
    can run even if the main app won't start. Document it in the installer.
 4. Global panic hook: any surface panic → log, restore taskbar visibility, show a
    tray balloon, restart surface. A crash must never leave the user with no taskbar.
-5. Hotkey **Ctrl+Alt+Shift+L = panic exit** (restore shell, quit Lumen) hardcoded.
+5. Hotkey **Ctrl+Alt+Shift+L = panic exit** (restore shell, quit Macoz) hardcoded.
 6. Uninstall reverts all system changes and asks nothing beyond confirmation.
 7. No telemetry without explicit opt-in; no personal data (file names, window titles,
    app usage) ever leaves the machine.
@@ -362,10 +362,10 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 |---|---|---|---|
 | 1 | 2026-11-30 | Rust + windows-rs as core language | WinRT+Win32+COM coverage, no runtime, always-on process |
 | 2 | 2026-11-30 | Two-tier UI: wgpu for dock/menubar/expose, Tauri 2 (WebView2) for panels/settings | motion fidelity where it's seen, iteration speed where it isn't |
-| 3 | 2026-11-30 | Multi-process, supervised by `lumen-shell` | one surface crashing must not kill the shell experience |
+| 3 | 2026-11-30 | Multi-process, supervised by `macoz-shell` | one surface crashing must not kill the shell experience |
 | 4 | 2026-11-30 | MSIX packaged full-trust distribution | `userNotificationListener` capability needs package identity |
 | 5 | 2026-11-30 | No DLL injection, no uxtheme patching in v1 | update fragility, AV flags, support cost |
-| 6 | 2026-11-30 | All unsafe confined to `lumen-winapi` | the only way this stays maintainable |
+| 6 | 2026-11-30 | All unsafe confined to `macoz-winapi` | the only way this stays maintainable |
 | 7 | 2026-11-30 | Zero Apple assets; Inter + original icon set | license + trade-dress risk |
 | 8 | 2026-11-30 | Velopack for updates | handles Windows update semantics; not worth hand-rolling |
 | 9 | 2026-11-30 | Dock ships first as the standalone proof | highest visible value per unit of work |
@@ -379,33 +379,33 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 | 17 | 2026-11-30 | Installer probes WebView2 and chains the bootstrapper if absent | preinstalled on Win11 but removable by users/enterprise; every Tauri surface depends on it |
 | 18 | 2026-11-30 | Both `windows-sys` and `windows` crates, deliberately | `windows-sys` gives raw, stable signatures for plain Win32 (windows, messages, the tray) with no generics to guess at; the `windows` crate is required for COM and WinRT (shell namespace, notification listener). Using one for everything costs either COM ergonomics or compile time |
 | 19 | 2026-11-30 | App identity is the AppUserModelID, from `shell:AppsFolder` | the only enumeration that lists Win32 and MSIX apps uniformly, and the same id launches both — the dock never needs to know which kind an item is |
-| 20 | 2026-11-30 | Every piece of logic that need not touch Win32 lives in `lumen-core`, behind traits where it needs facts from Windows (`WindowSource`) | makes the registry, geometry, pixel and cache logic testable on any machine — 41 tests run on macOS instead of 13, and only a ten-line adapter is untestable off Windows |
+| 20 | 2026-11-30 | Every piece of logic that need not touch Win32 lives in `macoz-core`, behind traits where it needs facts from Windows (`WindowSource`) | makes the registry, geometry, pixel and cache logic testable on any machine — 41 tests run on macOS instead of 13, and only a ten-line adapter is untestable off Windows |
 | 21 | 2026-11-30 | Test Phase 1 in a Windows 11 ARM64 VM under UTM on the dev Mac, driven with `utmctl` | Smart App Control blocks cargo build scripts on the real Windows PC (os error 4551); a throwaway VM can have it off and be snapshotted. ARM64 is a tested target in CI, and Phase 1 behaviour does not depend on architecture. Setup in `docs/vm-setup.md` |
-| 22 | 2026-12-01 | Pure logic that Windows facts feed (app IDs, managed-device rules) lives in `lumen-core`, tested with values read from a real install | the first Windows run disproved three of my assumptions; tests built from observed data stop them coming back |
-| 23 | 2026-12-01 | Data folder is `%APPDATA%\Lumen` via `BaseDirs`, not `ProjectDirs` | `ProjectDirs` nests as `%APPDATA%\Lumen\Lumen\data` on Windows, contradicting every doc |
+| 22 | 2026-12-01 | Pure logic that Windows facts feed (app IDs, managed-device rules) lives in `macoz-core`, tested with values read from a real install | the first Windows run disproved three of my assumptions; tests built from observed data stop them coming back |
+| 23 | 2026-12-01 | Data folder is `%APPDATA%\Macoz` via `BaseDirs`, not `ProjectDirs` | `ProjectDirs` nests as `%APPDATA%\Macoz\Macoz\data` on Windows, contradicting every doc |
 | 24 | 2026-12-02 | **Revises #2 for the dock:** dock v1 renders in software (`tiny-skia`) into a per-pixel-alpha layered window (`UpdateLayeredWindow`), not `wgpu` | the only test machine (UTM VM) has no GPU; layered windows give exact transparency with click-through on transparent pixels and are what established Windows docks use. Cost: no backdrop blur (layered windows cannot have one) and CPU work that grows with dock size. Rendering sits behind one function, so a GPU/DirectComposition path can replace it when the perf budget (§10) says so |
 | 25 | 2026-12-02 | Dock v1 reads the window registry and app inventory itself; the shell spawns and restarts the dock process. Named-pipe IPC waits until a second surface needs shared state | one consumer does not justify a protocol; process isolation (#3) is kept |
 | 26 | 2026-12-02 | The taskbar stays auto-hidden; when it slides up the dock rises above it ("steps aside"). Followed by a WinEvent move hook, a 1 s safety read at rest and a 200 ms read while the taskbar is up | the user's choice over hiding the taskbar or letting it cover the dock. The hook alone proved unreliable on Windows 11 (§18), and one window-rect read a second costs nothing measurable (dock idle 0.05 %) |
 | 27 | 2026-12-02 | **Revises #2 for dock v1 text:** hover labels rasterise with `ab_glyph` from fonts Windows already has (Segoe UI Variable, then Segoe UI; CJK/Korean/Indic/symbol fonts loaded only when a name needs them), not `cosmic-text` + bundled Inter | a label is one short line; `ab_glyph` is pure Rust and small, and needs no font shipped before packaging exists. Cost: no shaping, so joined/reordered scripts (Arabic, Indic) render wrongly; a CJK fallback costs ~20 MB once loaded. `cosmic-text` + Inter return with the menu bar, which needs real text layout |
 | 28 | 2026-12-02 | Dock right-click menu v1 is a native Win32 popup (`TrackPopupMenu`), opened above the icon | Windows 11 themes it and it handles keyboard, accessibility and screen edges for free; a custom-drawn macOS-style menu needs the text stack the menu bar will bring (#27). Cost: looks like Windows, not macOS |
-| 29 | 2026-12-02 | The dock's Trash is the Windows Recycle Bin, named "Recycle Bin"; emptying goes through `SHEmptyRecycleBinW` with Windows' own confirmation | Windows users know it by that name and its confirmation dialog; Lumen never deletes anything permanently on its own |
+| 29 | 2026-12-02 | The dock's Trash is the Windows Recycle Bin, named "Recycle Bin"; emptying goes through `SHEmptyRecycleBinW` with Windows' own confirmation | Windows users know it by that name and its confirmation dialog; Macoz never deletes anything permanently on its own |
 | 30 | 2026-12-02 | The dock's first run copies the Windows taskbar's pins instead of using a fixed list; programs dropped on the dock are pinned, and programs without a Start-menu entry are stored as `path:<exe>` pins. A config file that predates the `taskbar_imported` setting counts as already imported | people should not rebuild their dock by hand; a user's saved pins must never be overwritten by an import. `WM_DROPFILES` (not `IDropTarget`) for v1: it is enough to receive files, at the cost of no live gap while dragging |
 | 31 | 2026-12-02 | The running dock re-reads `config.toml` once a second (a file-time check, nothing else) and **never** moves or rewrites it on a parse error; `load_or_create` (which does) is for start-up only. Auto-hide reveals the dock when the Windows taskbar slides up. Left/right dock placement is deferred | a person editing the file mid-typo must not lose it; the Windows taskbar sits on the screen rows an auto-hide dock would watch for the pointer, so its own reveal is the reliable signal. A vertical dock is a layout and renderer change that menus, drag and labels all depend on, and no later phase needs it |
-| 32 | 2026-12-02 | The menu bar is its own process (`lumen-menubar`), started and supervised by the shell like the dock (one generic `Supervisor`), a top-edge appbar drawn with the same software renderer and system fonts. It wakes for the clock once a minute (a timer aimed at the minute change), for the battery every 30 s, and for shell-hook events | same reasons as #3/#24/#25; a timer aimed at the next minute is the cheapest correct clock, and nothing in the bar needs to run faster |
+| 32 | 2026-12-02 | The menu bar is its own process (`macoz-menubar`), started and supervised by the shell like the dock (one generic `Supervisor`), a top-edge appbar drawn with the same software renderer and system fonts. It wakes for the clock once a minute (a timer aimed at the minute change), for the battery every 30 s, and for shell-hook events | same reasons as #3/#24/#25; a timer aimed at the next minute is the cheapest correct clock, and nothing in the bar needs to run faster |
 | 33 | 2026-12-02 | Menu bar popovers are drawn inside the bar's own layered window (the window grows downward while one is open) and light-dismissed by a 60 ms timer that runs only while it is open; status items open `ms-settings:` pages until Phase 3's Control Center exists | a separate popover window needs focus handling a never-foreground surface cannot have; pointer capture does not work for such a surface (§18); a timer that exists only while a popover is open respects the no-polling-at-rest budget |
 | 34 | 2026-12-02 | Tray mirroring takes the icon list from `HKCU\Control Panel\NotifyIconSettings` plus the process list, and uses UI Automation only to click; it never enumerates Explorer's tray to build the list, and it runs on a worker thread | the registry already has each icon's PNG, executable and tooltip, so no pixel scraping and no UI Automation on the hot path; opening the hidden-icons flyout just to list it would flash UI every refresh; a hung Explorer must not hang the bar |
-| 35 | 2026-12-02 | The Lumen menu and app menu are native Win32 popup menus under the bar; every command that closes the user's programs asks first (Yes/No, No default, topmost), and Quit Lumen works by posting a message to the shell's host window | native menus need no new popover work and behave like Windows' own; a missed click on Shut Down must not lose someone's work; the menu bar must not stop the shell by any route but the shell's own clean exit |
-| 36 | 2026-12-02 | The Control Center and Notification Center are one process, `lumen-panels`, with one hidden layered window drawn by the software renderer (tiny-skia), like the dock and bar; the menu bar wakes it with `WM_APP+10` / `+11`. It reads Windows on worker threads and sends finished snapshots back over a channel, and it runs a refresh tick (250 ms) only while a panel is open. **This revises #2 for panels**: no XAML Islands / WinUI | the menu bar, dock and popovers already share one renderer, one font stack and one light-dismiss design; XAML Islands would add a second UI stack, a runtime dependency and a never-foreground focus problem for a window that must not take focus. The 250 ms tick is a deliberate deviation from "no polling faster than 1 s" (the budget is for idle): nothing runs while the panels are closed |
-| 37 | 2026-12-02 | `UserNotificationListener` needs package identity, so `lumen-panels.exe` ships in a sparse-style MSIX (`packaging/AppxManifest.xml`, family `Lumen.Shell_…`, `runFullTrust`, `userNotificationListener`), launched by the shell as `shell:AppsFolder\<family>!LumenPanels` and judged alive by its window class. Without the package the panel says so in plain words and the rest of Lumen is unaffected. Dock badges travel through `%APPDATA%\Lumen\badges.json` (written atomically by the panels process, read by the dock on its 1 s safety tick) | Windows grants the listener only to a packaged process; a packaged process does not get the harness's environment, so logging and config come from files. A file is the simplest channel between two processes that must never block each other, and the dock already has a 1 s tick. Test builds sign with a self-signed certificate the user approved in the VM (§18); a release needs a real certificate |
-| 38 | 2026-12-02 | Widgets are built in (seven kinds), laid out by pure code in `lumen-core` (2-column packing, S/M/L, Edit mode, drag-reorder) and saved to `%APPDATA%\Lumen\widgets.json`; unknown kinds from a newer file are dropped, a broken file gives the default. **Weather is off until the user turns it on**; it then sends **only** coordinates rounded to 0.1° to Open-Meteo (no key, no account), through Windows' own HTTP client, and refreshes at most every 15 minutes while the panel is open. Photos reads a local folder (Pictures by default) and decodes JPEG at reduced size so a 12-megapixel photo never sits in memory | a widget that phones home must ask first and say where; 0.1° is about a neighbourhood, not a street; the layout is in logical pixels so it cannot depend on DPI. The third-party widget SDK is a design only (`docs/widget-sdk-sketch.md`) |
-| 39 | 2026-12-03 | Spotlight and Launchpad are one process, `lumen-spotlight`: one input layered window with two modes, hotkeys Ctrl+Space (search) and Ctrl+Alt+Space (Launchpad, `launchpad_hotkey`), woken by `WM_APP+12/+13` from the menu bar and dock. Search is pure code in `lumen-core` (providers, fuzzy, frecency, calculator, units, settings, clipboard, web); Files uses Windows Search over OLE DB and says so when the index is stale or off. **Privacy:** frecency stays in a local file; clipboard history is a setting, keeps text only in memory and skips items marked private; currency rates are opt-in and off by default (the fetch is not built); nothing is sent anywhere by default. Launchpad layout (pages, folders, category overrides) is `%APPDATA%\Lumen\launchpad.json`; categories come from `crates/lumen-core/data/categories.toml`, then keyword heuristics, then Other. Uninstall: packaged apps through `Remove-AppxPackage`, others through the ARP `UninstallString`, always after a confirm | one process idles at 0.00 % CPU and about 20 MB and avoids a second window stack; search logic stays host-testable; a search box that quietly phones home or stores what you copied would break the project's privacy stance |
-| 40 | 2026-12-03 | Window management is one process, `lumen-missioncontrol` (class `LumenWindows`, supervised by the shell). Snapping is pure geometry in `lumen-core::snap` (layouts on a 1/6 grid, repeat-arrow cycles, drag zones, monitor transfer) and the process applies it with `SetWindowPos`, widened by the invisible frame found from `DWMWA_EXTENDED_FRAME_BOUNDS` so neighbours touch. Drag-to-edge uses a WinEvent (`EVENT_SYSTEM_MOVESIZESTART/END`) plus a 16 ms timer that exists only during a drag; **no low-level mouse or keyboard hook**. While drag-to-snap is on, Windows' own edge snapping (`SPI_SETWINARRANGING`) is turned off, not persisted, and put back on exit, because the two fight. Every feature has its own `[windows]` switch | a hook-free design keeps anti-cheat and a Windows update from breaking the basics; snapping must be exact to the pixel or it looks broken; the native snap changes the window size before we see the drop |
-| 41 | 2026-12-03 | The rest of Phase 5 lives in the same process and uses only public surfaces. **Switcher:** Windows refuses `RegisterHotKey` for Alt+Tab and Ctrl+Alt+Tab, so the default is **Alt+`** (hold Alt, press the key to walk the list, let go to switch, Shift reverses); replacing Alt+Tab itself needs a low-level keyboard hook (`takeover_alt_tab`, **off by default**, sees one key, removed on exit). Cards use `PrintWindow(PW_RENDERFULLCONTENT)` pictures taken when it opens — a snapshot, not a live DWM thumbnail. **Spaces:** the desktop list and current desktop come from `HKCU\...\Explorer\VirtualDesktops`, a window's desktop from the documented `IVirtualDesktopManager`, switching/adding from Ctrl+Win shortcuts sent as input; the private `IVirtualDesktopManagerInternal` is **not used**, so moving other programs' windows between desktops is not offered (`spaces::Support::Basic`). **Mission Control / App Exposé / Spaces bar:** a full-screen grid, pictures kept from the last time a window was visible stand in for windows on other desktops (they are cloaked), the bar shows the composite taken when each desktop was last in front. **Chrome:** `DWMWA_CAPTION_COLOR/TEXT_COLOR/BORDER_COLOR/WINDOW_CORNER_PREFERENCE` on other programs' windows, undone on exit. **Traffic lights:** experimental, off, per-program blocklist, Ctrl+Alt+Shift+T kills them for the session; buttons post `WM_SYSCOMMAND`. **Gestures:** precision-touchpad HID reports through `RegisterRawInputDevices` (a copy; no hook), classified by pure code in `lumen-core::gesture`; they do nothing without a precision touchpad. **Hot corners:** a 120 ms cursor check that exists only while a corner action is set (a deliberate exception to the no-polling rule, opt-in) | everything that could break on a Windows update or upset anti-cheat is either avoided (private virtual-desktop interface) or opt-in (keyboard hook, traffic lights, corners); pictures taken at open time are honest about not being live |
-| 42 | 2026-12-03 | **Settings app is native, not Tauri/WebView2** (`lumen-settings`, the same tiny-skia renderer and input window as Spotlight): a table of fields over `config.toml` (`lumen-core::settings_model`, dotted paths through `toml::Value`, a value that would make the file invalid is refused), a page model that is pure and tested (`settings_ui`), and a visible **Restore Windows defaults** button that switches Lumen's look off in the config and runs `lumen-restore`. It writes each change immediately, so the dock and other file watchers show it live; fields marked "next start" say so. A first-run walkthrough (`--onboarding`, started by the shell until `general.onboarded`) covers language, dark/light, dock hiding, notification access, the panic hotkey and the restore tool. **Windows look** (dark/light/sunrise-sunset, accent, Lumen's own cursors, sounds, wallpaper) is opt-in per item, applied by `lumen-winapi::look::sync` (shell at start and every minute, settings on each change), and **every write goes through the restore ledger with its previous typed value first** (`Change::Registry`); `lumen-restore` and a normal Lumen exit put them back. Assets are generated from code (`lumen-core::look`: PNG-in-CUR cursors, synthesized WAVs, a gradient wallpaper), no Apple material. Sunrise/sunset uses a typed-in location, never the OS location. **Backdrop** (`windows.backdrop`: Mica/Acrylic/Mica Alt) and dark frames are set on foreign windows with `DWMWA_SYSTEMBACKDROP_TYPE` where the build has it (`Caps::mica`), and our own surfaces keep drawing their own translucent look (they are layered windows, which DWM cannot give Mica). **Accessibility:** high contrast switches the settings app to an opaque black/white/yellow palette, `animations = auto` follows Windows' "Animation effects" (the dock stops bouncing and magnifying), the whole settings app works from the keyboard. **Localisation:** `lumen-core::i18n` string table with English and Uzbek (Latin; unreviewed by a native speaker), picked from `general.language` or Windows' locale | the project already has one renderer and one input-window pattern, and a web view would add a runtime, a toolchain and a second UI stack for a settings list; a settings app that can silently break the config, or a theme feature that cannot be undone exactly, would break the project's first rule (§11) |
-| 43 | 2026-12-03 | **Release engineering without Velopack or WebView2.** One installer `.exe`: `lumen-setup` with the program files appended by `lumen-pack` (a checksummed flat archive, names that could escape the folder refused). It installs per user (`%LOCALAPPDATA%\Programs\Lumen`, the Apps & features entry, an install marker, a sign-in entry and a Start menu shortcut, all in HKCU), keeps the replaced version in `Lumen.previous`, and `--uninstall` quits Lumen, runs `lumen-restore --quiet`, removes everything it added and asks (default no) before deleting settings. Start-at-sign-in is reconciled by the shell with the `start_at_login` setting **only when the install marker exists**. **Updates:** `lumen-core::update` holds the rules (stable/beta channels, never a downgrade, stable never offered a pre-release, HTTPS and SHA-256 required) and a JSON feed per channel written by `lumen-pack feed`; **the background downloader and delta packages are not built**, and Velopack is not adopted: it brings a .NET packer and its own bootstrapper, and cannot be run or checked from this machine, while a 150-line installer can be tested in the VM. Revisit when a signing certificate and a download host exist. **Crash reports:** every process writes a scrubbed report (paths, program names, window titles, user and PC names removed; Lumen's own source paths kept) to `%APPDATA%\Lumen\crashes`; nothing is ever sent. **No WebView2:** nothing in Lumen uses it (#36, #42), so the installer does not chain it and the shell no longer warns about it. **No self-signed certificates in an installer:** the notification panel needs a signed MSIX, which the installer installs only if the payload carries one | the project's rule is that a stranger can install, use and uninstall it and the PC is fine; an installer that quietly trusts its own certificate, or an updater that cannot be tested, breaks that. A scrubber that is wrong leaks someone's file names, so it is a tested pure function, not a regex someone hopes about |
-| 44 | 2026-12-03 | **Phase 8 scope and shape.** Built: the **bar SDK** (status items and app menus, `lumen-core::sdk` protocol + `Hub`, `lumen-winapi::pipe`, `lumen-menubar::plugins`, the `lumen-sdk` crate with a demo) and **automations** (`lumen-core::automation`, run by `lumen-missioncontrol`). The bar SDK follows the status-item sketch: a per-user named pipe (current user and SYSTEM only, remote clients refused), length-prefixed JSON with a `schema`, nothing trusted (every length limited, icon must be a PNG), **a plugin shows nothing until the person approves it**, and the approval is remembered as `id|program path` with the path read from the pipe so another program cannot reuse an id. Pipe I/O is overlapped so one thread can wait for data and for something to send; a synchronous handle would let a pending read block every write. The "Lumen Menu SDK" is the same pipe: `SetAppMenu` publishes a menu the bar shows under the app's name when a window of that process is in front. Automations are a TOML file of rules (hotkey, time, or program-opened triggers; open, snap, appearance, show and wait steps), with **no run-a-command step**. **Not built, on purpose:** the Finder-style file manager (a project of its own), calendar and mail integrations (need real accounts and an OAuth app to test), phone pairing, Stage Manager layouts, and the WebView widget host (WebView2 is gone, #36/#42; `docs/widget-sdk-sketch.md` now says how it would change). | a status item or menu that any program can add is the first place a stranger's code touches the bar, so the person must say yes, the bar must draw it, and the bar must never wait on it; an automation file is a way to run programs, so it can open things the way a double-click does and nothing more |
+| 35 | 2026-12-02 | The Macoz menu and app menu are native Win32 popup menus under the bar; every command that closes the user's programs asks first (Yes/No, No default, topmost), and Quit Macoz works by posting a message to the shell's host window | native menus need no new popover work and behave like Windows' own; a missed click on Shut Down must not lose someone's work; the menu bar must not stop the shell by any route but the shell's own clean exit |
+| 36 | 2026-12-02 | The Control Center and Notification Center are one process, `macoz-panels`, with one hidden layered window drawn by the software renderer (tiny-skia), like the dock and bar; the menu bar wakes it with `WM_APP+10` / `+11`. It reads Windows on worker threads and sends finished snapshots back over a channel, and it runs a refresh tick (250 ms) only while a panel is open. **This revises #2 for panels**: no XAML Islands / WinUI | the menu bar, dock and popovers already share one renderer, one font stack and one light-dismiss design; XAML Islands would add a second UI stack, a runtime dependency and a never-foreground focus problem for a window that must not take focus. The 250 ms tick is a deliberate deviation from "no polling faster than 1 s" (the budget is for idle): nothing runs while the panels are closed |
+| 37 | 2026-12-02 | `UserNotificationListener` needs package identity, so `macoz-panels.exe` ships in a sparse-style MSIX (`packaging/AppxManifest.xml`, family `Macoz.Shell_…`, `runFullTrust`, `userNotificationListener`), launched by the shell as `shell:AppsFolder\<family>!MacozPanels` and judged alive by its window class. Without the package the panel says so in plain words and the rest of Macoz is unaffected. Dock badges travel through `%APPDATA%\Macoz\badges.json` (written atomically by the panels process, read by the dock on its 1 s safety tick) | Windows grants the listener only to a packaged process; a packaged process does not get the harness's environment, so logging and config come from files. A file is the simplest channel between two processes that must never block each other, and the dock already has a 1 s tick. Test builds sign with a self-signed certificate the user approved in the VM (§18); a release needs a real certificate |
+| 38 | 2026-12-02 | Widgets are built in (seven kinds), laid out by pure code in `macoz-core` (2-column packing, S/M/L, Edit mode, drag-reorder) and saved to `%APPDATA%\Macoz\widgets.json`; unknown kinds from a newer file are dropped, a broken file gives the default. **Weather is off until the user turns it on**; it then sends **only** coordinates rounded to 0.1° to Open-Meteo (no key, no account), through Windows' own HTTP client, and refreshes at most every 15 minutes while the panel is open. Photos reads a local folder (Pictures by default) and decodes JPEG at reduced size so a 12-megapixel photo never sits in memory | a widget that phones home must ask first and say where; 0.1° is about a neighbourhood, not a street; the layout is in logical pixels so it cannot depend on DPI. The third-party widget SDK is a design only (`docs/widget-sdk-sketch.md`) |
+| 39 | 2026-12-03 | Spotlight and Launchpad are one process, `macoz-spotlight`: one input layered window with two modes, hotkeys Ctrl+Space (search) and Ctrl+Alt+Space (Launchpad, `launchpad_hotkey`), woken by `WM_APP+12/+13` from the menu bar and dock. Search is pure code in `macoz-core` (providers, fuzzy, frecency, calculator, units, settings, clipboard, web); Files uses Windows Search over OLE DB and says so when the index is stale or off. **Privacy:** frecency stays in a local file; clipboard history is a setting, keeps text only in memory and skips items marked private; currency rates are opt-in and off by default (the fetch is not built); nothing is sent anywhere by default. Launchpad layout (pages, folders, category overrides) is `%APPDATA%\Macoz\launchpad.json`; categories come from `crates/macoz-core/data/categories.toml`, then keyword heuristics, then Other. Uninstall: packaged apps through `Remove-AppxPackage`, others through the ARP `UninstallString`, always after a confirm | one process idles at 0.00 % CPU and about 20 MB and avoids a second window stack; search logic stays host-testable; a search box that quietly phones home or stores what you copied would break the project's privacy stance |
+| 40 | 2026-12-03 | Window management is one process, `macoz-missioncontrol` (class `MacozWindows`, supervised by the shell). Snapping is pure geometry in `macoz-core::snap` (layouts on a 1/6 grid, repeat-arrow cycles, drag zones, monitor transfer) and the process applies it with `SetWindowPos`, widened by the invisible frame found from `DWMWA_EXTENDED_FRAME_BOUNDS` so neighbours touch. Drag-to-edge uses a WinEvent (`EVENT_SYSTEM_MOVESIZESTART/END`) plus a 16 ms timer that exists only during a drag; **no low-level mouse or keyboard hook**. While drag-to-snap is on, Windows' own edge snapping (`SPI_SETWINARRANGING`) is turned off, not persisted, and put back on exit, because the two fight. Every feature has its own `[windows]` switch | a hook-free design keeps anti-cheat and a Windows update from breaking the basics; snapping must be exact to the pixel or it looks broken; the native snap changes the window size before we see the drop |
+| 41 | 2026-12-03 | The rest of Phase 5 lives in the same process and uses only public surfaces. **Switcher:** Windows refuses `RegisterHotKey` for Alt+Tab and Ctrl+Alt+Tab, so the default is **Alt+`** (hold Alt, press the key to walk the list, let go to switch, Shift reverses); replacing Alt+Tab itself needs a low-level keyboard hook (`takeover_alt_tab`, **off by default**, sees one key, removed on exit). Cards use `PrintWindow(PW_RENDERFULLCONTENT)` pictures taken when it opens — a snapshot, not a live DWM thumbnail. **Spaces:** the desktop list and current desktop come from `HKCU\...\Explorer\VirtualDesktops`, a window's desktop from the documented `IVirtualDesktopManager`, switching/adding from Ctrl+Win shortcuts sent as input; the private `IVirtualDesktopManagerInternal` is **not used**, so moving other programs' windows between desktops is not offered (`spaces::Support::Basic`). **Mission Control / App Exposé / Spaces bar:** a full-screen grid, pictures kept from the last time a window was visible stand in for windows on other desktops (they are cloaked), the bar shows the composite taken when each desktop was last in front. **Chrome:** `DWMWA_CAPTION_COLOR/TEXT_COLOR/BORDER_COLOR/WINDOW_CORNER_PREFERENCE` on other programs' windows, undone on exit. **Traffic lights:** experimental, off, per-program blocklist, Ctrl+Alt+Shift+T kills them for the session; buttons post `WM_SYSCOMMAND`. **Gestures:** precision-touchpad HID reports through `RegisterRawInputDevices` (a copy; no hook), classified by pure code in `macoz-core::gesture`; they do nothing without a precision touchpad. **Hot corners:** a 120 ms cursor check that exists only while a corner action is set (a deliberate exception to the no-polling rule, opt-in) | everything that could break on a Windows update or upset anti-cheat is either avoided (private virtual-desktop interface) or opt-in (keyboard hook, traffic lights, corners); pictures taken at open time are honest about not being live |
+| 42 | 2026-12-03 | **Settings app is native, not Tauri/WebView2** (`macoz-settings`, the same tiny-skia renderer and input window as Spotlight): a table of fields over `config.toml` (`macoz-core::settings_model`, dotted paths through `toml::Value`, a value that would make the file invalid is refused), a page model that is pure and tested (`settings_ui`), and a visible **Restore Windows defaults** button that switches Macoz's look off in the config and runs `macoz-restore`. It writes each change immediately, so the dock and other file watchers show it live; fields marked "next start" say so. A first-run walkthrough (`--onboarding`, started by the shell until `general.onboarded`) covers language, dark/light, dock hiding, notification access, the panic hotkey and the restore tool. **Windows look** (dark/light/sunrise-sunset, accent, Macoz's own cursors, sounds, wallpaper) is opt-in per item, applied by `macoz-winapi::look::sync` (shell at start and every minute, settings on each change), and **every write goes through the restore ledger with its previous typed value first** (`Change::Registry`); `macoz-restore` and a normal Macoz exit put them back. Assets are generated from code (`macoz-core::look`: PNG-in-CUR cursors, synthesized WAVs, a gradient wallpaper), no Apple material. Sunrise/sunset uses a typed-in location, never the OS location. **Backdrop** (`windows.backdrop`: Mica/Acrylic/Mica Alt) and dark frames are set on foreign windows with `DWMWA_SYSTEMBACKDROP_TYPE` where the build has it (`Caps::mica`), and our own surfaces keep drawing their own translucent look (they are layered windows, which DWM cannot give Mica). **Accessibility:** high contrast switches the settings app to an opaque black/white/yellow palette, `animations = auto` follows Windows' "Animation effects" (the dock stops bouncing and magnifying), the whole settings app works from the keyboard. **Localisation:** `macoz-core::i18n` string table with English and Uzbek (Latin; unreviewed by a native speaker), picked from `general.language` or Windows' locale | the project already has one renderer and one input-window pattern, and a web view would add a runtime, a toolchain and a second UI stack for a settings list; a settings app that can silently break the config, or a theme feature that cannot be undone exactly, would break the project's first rule (§11) |
+| 43 | 2026-12-03 | **Release engineering without Velopack or WebView2.** One installer `.exe`: `macoz-setup` with the program files appended by `macoz-pack` (a checksummed flat archive, names that could escape the folder refused). It installs per user (`%LOCALAPPDATA%\Programs\Macoz`, the Apps & features entry, an install marker, a sign-in entry and a Start menu shortcut, all in HKCU), keeps the replaced version in `Macoz.previous`, and `--uninstall` quits Macoz, runs `macoz-restore --quiet`, removes everything it added and asks (default no) before deleting settings. Start-at-sign-in is reconciled by the shell with the `start_at_login` setting **only when the install marker exists**. **Updates:** `macoz-core::update` holds the rules (stable/beta channels, never a downgrade, stable never offered a pre-release, HTTPS and SHA-256 required) and a JSON feed per channel written by `macoz-pack feed`; **the background downloader and delta packages are not built**, and Velopack is not adopted: it brings a .NET packer and its own bootstrapper, and cannot be run or checked from this machine, while a 150-line installer can be tested in the VM. Revisit when a signing certificate and a download host exist. **Crash reports:** every process writes a scrubbed report (paths, program names, window titles, user and PC names removed; Macoz's own source paths kept) to `%APPDATA%\Macoz\crashes`; nothing is ever sent. **No WebView2:** nothing in Macoz uses it (#36, #42), so the installer does not chain it and the shell no longer warns about it. **No self-signed certificates in an installer:** the notification panel needs a signed MSIX, which the installer installs only if the payload carries one | the project's rule is that a stranger can install, use and uninstall it and the PC is fine; an installer that quietly trusts its own certificate, or an updater that cannot be tested, breaks that. A scrubber that is wrong leaks someone's file names, so it is a tested pure function, not a regex someone hopes about |
+| 44 | 2026-12-03 | **Phase 8 scope and shape.** Built: the **bar SDK** (status items and app menus, `macoz-core::sdk` protocol + `Hub`, `macoz-winapi::pipe`, `macoz-menubar::plugins`, the `macoz-sdk` crate with a demo) and **automations** (`macoz-core::automation`, run by `macoz-missioncontrol`). The bar SDK follows the status-item sketch: a per-user named pipe (current user and SYSTEM only, remote clients refused), length-prefixed JSON with a `schema`, nothing trusted (every length limited, icon must be a PNG), **a plugin shows nothing until the person approves it**, and the approval is remembered as `id|program path` with the path read from the pipe so another program cannot reuse an id. Pipe I/O is overlapped so one thread can wait for data and for something to send; a synchronous handle would let a pending read block every write. The "Macoz Menu SDK" is the same pipe: `SetAppMenu` publishes a menu the bar shows under the app's name when a window of that process is in front. Automations are a TOML file of rules (hotkey, time, or program-opened triggers; open, snap, appearance, show and wait steps), with **no run-a-command step**. **Not built, on purpose:** the Finder-style file manager (a project of its own), calendar and mail integrations (need real accounts and an OAuth app to test), phone pairing, Stage Manager layouts, and the WebView widget host (WebView2 is gone, #36/#42; `docs/widget-sdk-sketch.md` now says how it would change). | a status item or menu that any program can add is the first place a stranger's code touches the bar, so the person must say yes, the bar must draw it, and the bar must never wait on it; an automation file is a way to run programs, so it can open things the way a double-click does and nothing more |
 
-| 45 | 2026-12-04 | **Full Shell Mode shape (Phase 9).** `lumen-guard` is the per-user Winlogon shell (`HKCU\...\Winlogon\Shell`, never HKLM): it starts `lumen-shell --full-shell`, restarts it, and starts Explorer after 3 fast failures (<20 s), in Safe Mode, or when `%APPDATA%\Lumen\guard.disabled` exists; it never exits (a session ends with its shell). Recovery layers, in order: the watchdog (~3 s), Ctrl+Alt+Shift+L, `lumen-restore.exe` from Task Manager, Safe Mode, `guard.disabled`, a SYSTEM script that deletes the value. **Quitting Lumen in Full Shell Mode removes the registration** (the shell's exit reverts the `shell.*` ledger), so the next sign-in is plain Explorer: the safe choice, documented in Settings. The shell hosts `Shell_TrayWnd` (appbar + notification-icon `WM_COPYDATA`) so other programs keep working; icons are mirrored into the bar; `lumen-desktop` draws wallpaper and icons on `Progman`. Switch is a button on the Settings Restore page that runs `lumen-guard --enable/--disable` (which shows the warning). The uninstaller never kills `lumen-guard`. |
+| 45 | 2026-12-04 | **Full Shell Mode shape (Phase 9).** `macoz-guard` is the per-user Winlogon shell (`HKCU\...\Winlogon\Shell`, never HKLM): it starts `macoz-shell --full-shell`, restarts it, and starts Explorer after 3 fast failures (<20 s), in Safe Mode, or when `%APPDATA%\Macoz\guard.disabled` exists; it never exits (a session ends with its shell). Recovery layers, in order: the watchdog (~3 s), Ctrl+Alt+Shift+L, `macoz-restore.exe` from Task Manager, Safe Mode, `guard.disabled`, a SYSTEM script that deletes the value. **Quitting Macoz in Full Shell Mode removes the registration** (the shell's exit reverts the `shell.*` ledger), so the next sign-in is plain Explorer: the safe choice, documented in Settings. The shell hosts `Shell_TrayWnd` (appbar + notification-icon `WM_COPYDATA`) so other programs keep working; icons are mirrored into the bar; `macoz-desktop` draws wallpaper and icons on `Progman`. Switch is a button on the Settings Restore page that runs `macoz-guard --enable/--disable` (which shows the warning). The uninstaller never kills `macoz-guard`. |
 ---
 
 ## 13. Open questions (answer as we learn)
@@ -414,7 +414,7 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 - [ ] Monetization: one-time license + trial, or free dock with paid suite?
 - [ ] Settings app: Tauri now, or defer and ship a config.toml + tray menu in v0.1?
 - [ ] Is the "Cmd-key profile" worth the anti-cheat/low-level-hook risk at all?
-- [ ] Product name (must survive a trademark search; "Lumen" is a placeholder).
+- [ ] Product name (must survive a trademark search; "Macoz" is a placeholder).
 - [ ] Full Shell Mode: ship it at all, or stay Coexist-only forever?
 - [ ] Minimum build: hold at 22000, or raise to 22621 and make Mica mandatory?
 - [ ] Weather + calendar widgets need network/accounts — own proxy, or direct API keys?
@@ -433,7 +433,7 @@ WebView2, MSIX tooling, and nothing can be *tested*). So:
 - **Mica / Acrylic** — Windows 11 system backdrop materials (vibrancy equivalents).
 - **MSIX** — modern Windows package format; grants package identity and capabilities.
 - **Shell hook** — mechanism to receive window create/destroy/activate events.
-- **Surface** — one Lumen UI process (dock, menu bar, panel, …).
+- **Surface** — one Macoz UI process (dock, menu bar, panel, …).
 - **UIA** — UI Automation, Windows' accessibility API; our only (partial) route to
   another app's menus.
 
@@ -458,12 +458,12 @@ Full Shell Mode (§16) · **N** = not possible, substitute required.
 | Clock + date, calendar popover | F | our own |
 | Battery % + charging bolt | F | `GetSystemPowerStatus`, WinRT `Battery` for detail |
 | Wi-Fi glyph + network list | F | `WlanOpenHandle`/`WlanGetAvailableNetworkList` |
-| Do Not Disturb / Focus moon | P | read Windows focus state with `SHQueryUserNotificationState`; our own DND suppresses Lumen alerts. Setting Windows' own Focus Assist is undocumented — don't promise it |
+| Do Not Disturb / Focus moon | P | read Windows focus state with `SHQueryUserNotificationState`; our own DND suppresses Macoz alerts. Setting Windows' own Focus Assist is undocumented — don't promise it |
 | Spotlight glyph | F | ours |
 | Control Center glyph | F | ours |
 | Location-in-use arrow | P | poll `HKCU\…\CapabilityAccessManager\ConsentStore\location\*` `LastUsedTimeStart/Stop` (2 s). Same trick gives **mic and camera in-use dots** — a privacy feature worth shipping |
 | **Third-party status items** (Telegram, Claude, WPS…) | **P / S** | see 15.1.1 — the single hardest item in the whole product |
-| Per-app menus (File Edit View Window Help) | **N** | no protocol on Windows (§7.1). Substitute: app chip + Lumen commands; opt-in UIA scrape; long-shot "Lumen Menu SDK" apps can publish to |
+| Per-app menus (File Edit View Window Help) | **N** | no protocol on Windows (§7.1). Substitute: app chip + Macoz commands; opt-in UIA scrape; long-shot "Macoz Menu SDK" apps can publish to |
 
 #### 15.1.1 Getting other apps' tray icons into our menu bar
 
@@ -572,7 +572,7 @@ custom context menu — that is the class that breaks mirror mode.
 ## 16. Full Shell Mode (opt-in, Phase 9) — the "do it properly" escape hatch
 
 Replacing the Windows shell means setting
-`HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell` to `lumen-shell.exe`
+`HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\Shell` to `macoz-shell.exe`
 instead of `explorer.exe` (per-user, no system-wide change needed). Prior art: Cairo
 Shell, bbLean, Emerge Desktop.
 
@@ -588,9 +588,9 @@ What it costs — we must then provide, or deliberately delegate:
 - Alt-Tab and Win+Tab (Explorer's are gone)
 - File dialogs still work (they're `comdlg32`, not Explorer) — verify
 - Explorer windows still open for file browsing — verify
-- Recovery: if `lumen-shell.exe` fails to start, the user gets a **black screen**.
+- Recovery: if `macoz-shell.exe` fails to start, the user gets a **black screen**.
   Mandatory mitigations: watchdog that restores `explorer.exe` after N failed starts,
-  `lumen-restore.exe` runnable from Task Manager → Run new task, and a documented
+  `macoz-restore.exe` runnable from Task Manager → Run new task, and a documented
   Safe Mode path. **Do not ship this without that recovery story tested.**
 
 Decision: default install is **Coexist Mode** (Explorer alive, taskbar auto-hidden).
@@ -616,7 +616,7 @@ Where possible, prefer **feature probing over version checks**: call the API, ch
 `HRESULT`, cache the result. Version numbers are the fallback, not the first choice.
 
 ```rust
-// lumen-winapi::caps — built once at startup, immutable, queried everywhere
+// macoz-winapi::caps — built once at startup, immutable, queried everywhere
 pub struct Caps {
     pub build: u32,              // real build via RtlGetVersion
     pub supported: bool,         // build >= 22000
@@ -741,7 +741,7 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
 - Explorer saves taskbar state (`StuckRects3`, byte 8, bit 0 = auto-hide) on its own schedule,
   not when `ABM_SETSTATE` changes it. A restore must write the saved bit too, or a later Explorer
   restart or sign-in brings back a stale value.
-- **UIPI:** a higher-integrity (elevated) Lumen does not receive Explorer's `TaskbarCreated`
+- **UIPI:** a higher-integrity (elevated) Macoz does not receive Explorer's `TaskbarCreated`
   broadcast or appbar notifications unless each window allows them with
   `ChangeWindowMessageFilterEx`. A window owning a tray icon seems to get `TaskbarCreated` anyway.
 - Appbars must follow `ABN_POSCHANGED`: after an Explorer restart the taskbar is briefly visible,
@@ -753,7 +753,7 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
 
 **Following the auto-hidden taskbar (2026-12-02)**
 - Auto-hidden, the taskbar rect is the bar moved down to leave a 2 px sliver on screen; revealed,
-  it sits fully on screen. `lumen_core::dock::taskbar_lift` turns that into how far to rise.
+  it sits fully on screen. `macoz_core::dock::taskbar_lift` turns that into how far to rise.
 - `EVENT_OBJECT_LOCATIONCHANGE` from an out-of-context hook on the tray window is **not**
   delivered promptly: a hide arrived 20+ s late (only when something else woke the thread), and
   after an Explorer restart a reveal never arrived. Treat it as a hint and poll as a backstop.
@@ -783,7 +783,7 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
 - A popup menu's modal loop keeps dispatching the frame timer while the dock cannot drain its
   queue. Queued `Frame` events must be coalesced, or closing a menu after a minute replays
   thousands of frames back to back (96 % CPU for a minute). Pointer moves are coalesced too.
-- The dock keeps a busy-loop detector (`LoadWatch` in `lumen-dock`): event counts and its own
+- The dock keeps a busy-loop detector (`LoadWatch` in `macoz-dock`): event counts and its own
   handling time per 10 s, logged at debug when busy and as a warning when it looks runaway.
 - A debug build spends ~20 ms per dock frame (tiny-skia unoptimised, 1024×136): animations
   run at about half rate. Judge animation smoothness and CPU only on release builds.
@@ -819,14 +819,14 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
 - The taskbar's pins are in `HKCU\...\Explorer\Taskband\Favorites` (binary), partly mirrored as
   `.lnk` files in `%APPDATA%\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar`.
   The folder holds only classic apps (File Explorer in the VM); Store apps such as Outlook exist
-  only inside the blob, as AppUserModelIDs. The blob has no readable layout, so Lumen finds the
+  only inside the blob, as AppUserModelIDs. The blob has no readable layout, so Macoz finds the
   UTF-16 strings in order (both byte alignments) and keeps those that match an installed app's
   ID or a `.lnk` name that matches an app's display name. Tested on the VM's real blob.
 - **UIPI blocks drag and drop** from a medium-integrity Explorer to a high-integrity (elevated)
-  window. Lumen allows `WM_DROPFILES` and `WM_COPYGLOBALDATA` through, but that did not help in
+  window. Macoz allows `WM_DROPFILES` and `WM_COPYGLOBALDATA` through, but that did not help in
   the VM, where the test harness runs everything elevated: drops arrived only after relaunching
-  Lumen at medium integrity (`runas /trustlevel:0x20000`), which is how a normal login starts it.
-  A user who runs Lumen as administrator cannot drop from Explorer.
+  Macoz at medium integrity (`runas /trustlevel:0x20000`), which is how a normal login starts it.
+  A user who runs Macoz as administrator cannot drop from Explorer.
 - Tests that need a drop: inject the drag in the guest (`drag.ps1`), hide the harness console and
   focus the Explorer window first (the console `vmrun.sh` opens covers it), or post a synthetic
   `WM_DROPFILES` (`postdrop.ps1`: `GlobalAlloc(GMEM_SHARE)` DROPFILES block, `PostMessage`).
@@ -858,7 +858,7 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
 - The window must be on its monitor **before** the edge is reserved (Windows reserves on the
   window's monitor): render (which moves it), then `reserve`, as in the dock.
 - `GetSystemPowerStatus`: `BatteryFlag` 128 = no battery (item hidden), 255 = unknown; plugged in
-  and below 100 % counts as charging. The VM has no battery; `LUMEN_FAKE_BATTERY=78c` (percent,
+  and below 100 % counts as charging. The VM has no battery; `MACOZ_FAKE_BATTERY=78c` (percent,
   `c` = charging) shows one for screenshots.
 - 12/24-hour comes from `HKCU\Control Panel\International\iTime`, not the locale name.
 - Day and month names are English only until the settings window brings localisation.
@@ -880,7 +880,7 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
   `GetKeyboardLayout` of the foreground thread (the item shows only with 2+ layouts); Do Not
   Disturb from `Notifications\Settings\NOC_GLOBAL_SETTING_TOASTS_ENABLED` = 0 (the value is
   absent until it has been toggled once, so absent means off). VM readings: wired, no battery, no
-  Bluetooth, no audio, one layout, DND off. `LUMEN_FAKE_STATUS` fills in hardware for screenshots.
+  Bluetooth, no audio, one layout, DND off. `MACOZ_FAKE_STATUS` fills in hardware for screenshots.
 - Release in the VM: menu bar 0.21 % of one core, dock 0.16 %, shell 0.00 % (total 0.37 %, budget
   0.5 %). The 10 s status refresh (WinRT network read, audio endpoint, a 1.5 s-bounded Bluetooth
   read every 30 s) is the likely cost; event subscriptions are the fix if it must go lower.
@@ -891,7 +891,7 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
   `\` written as `#`. Each has `LastUsedTimeStart` and `LastUsedTimeStop` (QWORD FILETIME). In use
   means start set and later than stop (Windows zeroes stop when use begins). Names shown to people
   drop the publisher prefix and hash (`Microsoft.WindowsCamera_8wekyb3d8bbwe` → `WindowsCamera`).
-- These records are written by Windows when an app opens the device, so they cover apps Lumen has
+- These records are written by Windows when an app opens the device, so they cover apps Macoz has
   never heard of; a classic app that bypasses the capability broker (rare) would not show.
 - A 2 s registry poll (4 key walks) was chosen over `RegNotifyChangeKeyValue`: the notification
   fires on every write under the store and needs a watcher thread per sensor. If the bar's idle
@@ -921,7 +921,7 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
 - Not handled: an icon whose app changes it at run time (the snapshot is Windows' last saved
   copy); two apps with the same file name; Windows' own icons are deliberately left out.
 
-**Lumen menu and app menu (2026-12-02)**
+**Macoz menu and app menu (2026-12-02)**
 - `TrackPopupMenu` with `TPM_TOPALIGN | TPM_LEFTALIGN` at the bar's bottom edge hangs a menu
   under the bar; the menu bar window is never foreground, so `menu::popup_placed` makes it
   foreground for the menu (as the dock's does) and hands focus back.
@@ -929,7 +929,7 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
   **before** opening it.
 - `MessageBoxW` from a surface that is never in front needs `MB_SETFOREGROUND | MB_TOPMOST` or it
   can open behind the user's windows; `MB_DEFBUTTON2` with `MB_YESNO` makes No the default.
-- Quit Lumen posts `WM_APP+3` to the `LumenShellHost` window; the shell treats it as the tray's
+- Quit Macoz posts `WM_APP+3` to the `MacozShellHost` window; the shell treats it as the tray's
   Quit, so the usual order runs (stop dock and bar, release strips, restore the taskbar).
 - Hide/Quit act on every window of the program (same executable), not just the front one. Closing
   is `WM_CLOSE`, so an app with unsaved work asks, as its own close button would.
@@ -952,7 +952,7 @@ file said before. Details and evidence: `docs/phase1-test-report.md`.
 **Phase 3 facts (2026-12-02)**
 - `UserNotification.AppInfo()` fails with `E_NOTIMPL` for toasts posted under another app's
   AUMID that has no registered display info; real apps are fine. Test toasts therefore use
-  registered test apps (`HKCU\Software\Classes\AppUserModelId\Lumen.Test.*`) or PowerShell's AUMID.
+  registered test apps (`HKCU\Software\Classes\AppUserModelId\Macoz.Test.*`) or PowerShell's AUMID.
 - Flipping `ConsentStore\userNotificationListener` in the registry does **not** deny the listener
   (Windows keeps the real grant elsewhere), so the denied state is host-tested only.
 - A never-foreground window gets no keyboard events, so panel keyboard navigation polls
@@ -979,10 +979,10 @@ be read first. Everything below was true when the section was written; check `gi
 | Thing | State |
 |---|---|
 | Repo | `/Users/jaysindar/something`, GitHub `jaysindarov/macoz.me` (the name does not match the project; the repo is the right one, the human created it) |
-| `master` | contains Phases 0–7. The human **pushed and merged PR #1** (`lumen-phases-3-to-7`, merge commit `c9fefeb`). |
-| `lumen-phase-8` (current branch, local only) | `5df075b` Phase 8 (bar SDK + automations, committed) and `4608684` Phase 9 work in progress (committed). **Not pushed.** This sandbox's `gh`/git got `403 Permission denied` on push; the human pushes. Ask them to push `lumen-phase-8` and open a PR (title idea: "Phases 8 and 9 (WIP): bar SDK, automations, Full Shell Mode"). |
+| `master` | contains Phases 0–7. The human **pushed and merged PR #1** (`macoz-phases-3-to-7`, merge commit `c9fefeb`). |
+| `macoz-phase-8` (current branch, local only) | `5df075b` Phase 8 (bar SDK + automations, committed) and `4608684` Phase 9 work in progress (committed). **Not pushed.** This sandbox's `gh`/git got `403 Permission denied` on push; the human pushes. Ask them to push `macoz-phase-8` and open a PR (title idea: "Phases 8 and 9 (WIP): bar SDK, automations, Full Shell Mode"). |
 | Working tree | clean when this was written |
-| Host tests | `cargo test -p lumen-core` = **344 pass**; `cargo test -p lumen-sdk` = 3 + 1 doctest |
+| Host tests | `cargo test -p macoz-core` = **344 pass**; `cargo test -p macoz-sdk` = 3 + 1 doctest |
 | Lints | `RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets --target {aarch64,x86_64}-pc-windows-msvc` clean; `scripts/check-unsafe-boundary.sh` and `scripts/check-no-os-branching.sh` pass |
 | Never done | the code has **never been linked or run on x64**, only aarch64 in the UTM VM |
 
@@ -1008,7 +1008,7 @@ Reports with evidence: `docs/phase1-test-report.md` (all phases, appended in ord
   Verified: snap hotkeys (letter keys only), drag-to-edge, Mission Control, Exposé, click-to-focus, a hot corner,
   the switcher opening/rendering (log only, never on screen), traffic lights drawn. **Not verified:** the
   switcher on screen, the snap ghost preview on screen, arrow-key hotkeys, touchpad gestures (no touchpad; the
-  HID reading code in `lumen-winapi/src/touchpad.rs` has never run), title-bar recolour (no visible effect seen),
+  HID reading code in `macoz-winapi/src/touchpad.rs` has never run), title-bar recolour (no visible effect seen),
   traffic-light button clicks, Mica on foreign windows, Spaces on a multi-desktop 24H2 PC (Spaces turns itself off
   there: Windows 24H2 does not write `VirtualDesktopIDs`), next-monitor, DPI > 100 %, windows run as admin.
 - **Phase 6** (settings app, theme/accent, cursors/sounds/wallpaper, onboarding, UIA, reduced motion, Uzbek):
@@ -1030,20 +1030,20 @@ Reports with evidence: `docs/phase1-test-report.md` (all phases, appended in ord
 ### 19.3 Phase 9 — exactly where it stopped
 
 **Verified in the VM (evidence in `docs/phase9/`, report section still to write):**
-1. `lumen-guard` watchdog rules, host-tested (`lumen-core/src/guard.rs`, 7 tests incl. a 20-round simulation).
+1. `macoz-guard` watchdog rules, host-tested (`macoz-core/src/guard.rs`, 7 tests incl. a 20-round simulation).
 2. `scripts/vm/guest-guard-test.ps1`: 20 forced start-up failures (exit 2, panic, killed hang, a clean quit as the
    last round) each ended at a running stand-in "Explorer" in 2.2–2.8 s (**20/20**). The stand-in programs are
-   `crates/lumen-guard/examples/fake-shell.rs` and `fake-explorer.rs`.
-3. A **real** Winlogon test: `lumen-guard --enable --yes`, reboot. Windows honoured the per-user
+   `crates/macoz-guard/examples/fake-shell.rs` and `fake-explorer.rs`.
+3. A **real** Winlogon test: `macoz-guard --enable --yes`, reboot. Windows honoured the per-user
    `HKCU\...\Winlogon\Shell` value (this VM: Windows 11 build 26300 "26H2", arm64) and started the guard. The first
    run's shell died at once (it could not add its own tray icon without a taskbar); the guard gave up after 3 fast
    failures, removed the registration, started Explorer. No human help. (`01`, `02` screenshots may be missing; `03`
    and `04` exist.)
-4. After fixing that (`TrayIcon::detached`), a real sign-in ran **Lumen's menu bar and dock with no Explorer and no
+4. After fixing that (`TrayIcon::detached`), a real sign-in ran **Macoz's menu bar and dock with no Explorer and no
    Windows taskbar** (`docs/phase9/03-full-shell-running.png`), and **Ctrl+Alt+Shift+L** returned to Explorer with
    the wallpaper and desktop icons back (`04`). The shell logged the real `Shell_NotifyIcon` and appbar messages.
 
-**Decoded wire formats (from real traffic, now in `lumen-core/src/fullshell.rs`):**
+**Decoded wire formats (from real traffic, now in `macoz-core/src/fullshell.rs`):**
 - Appbar (`WM_COPYDATA` `dwData == 0`, 64 bytes): `APPBARDATA` 40 bytes (cbSize, hWnd (32-bit value), callback,
   edge, 16-byte rect, 64-bit lParam), `dwMessage` at 40, **64-bit shared-memory handle at 48**, **process id at 56**.
   The 4-byte shared-handle offset used in the first draft was wrong; fixed, with a test from a real message
@@ -1056,7 +1056,7 @@ Reports with evidence: `docs/phase1-test-report.md` (all phases, appended in ord
 **Update (same day, second session): the "never run" pieces now ran in the VM** — full list and screenshots in
 `docs/phase1-test-report.md` (Phase 9 section, `docs/phase9/05..12`). Short version:
 - **Works:** taskbar window (`Shell_TrayWnd`) with a correct work area (maximized windows start under the bar),
-  notification icons mirrored into the bar (OneDrive, Outlook), `lumen-desktop` (wallpaper, icons, menu, New Folder),
+  notification icons mirrored into the bar (OneDrive, Outlook), `macoz-desktop` (wallpaper, icons, menu, New Folder),
   switcher on Win+Tab, File Explorer windows and common file dialogs, packaged apps (after a fix), start-up programs
   (after a fix), Settings page button (code only, not clicked in the VM).
 - **Fixed by running it:** timer id 1 clash (desktop died), `shell:AppsFolder` launching without Explorer, no start-up
@@ -1068,24 +1068,24 @@ Reports with evidence: `docs/phase1-test-report.md` (all phases, appended in ord
   worked anyway because their rectangles are computed locally); Win+D/Win+R/Win+E and Alt+Tab untested.
 - **Harness changes:** the guest agent is dead for good once it says `Port is not connected`; use the keyboard route:
   serve files from the Mac (`python3 -m http.server 8099 --bind 0.0.0.0` in a folder with `src.tar` + `boot.ps1`, and
-  an upload server on 8100), type `Win+R`, `cmd`, then `curl -so c:\lumen\boot.ps1 192.168.64.1:8099/boot.ps1` and
-  `powershell -ep bypass -f c:\lumen\boot.ps1` with `scripts/vm/vmtype-slow.sh` (small chunks; a busy guest drops or
+  an upload server on 8100), type `Win+R`, `cmd`, then `curl -so c:\macoz\boot.ps1 192.168.64.1:8099/boot.ps1` and
+  `powershell -ep bypass -f c:\macoz\boot.ps1` with `scripts/vm/vmtype-slow.sh` (small chunks; a busy guest drops or
   repeats keys; clear a stuck Shift with `vmtype.sh -k a shift` twice). `boot.ps1` extracts the tree, renames a running
-  `lumen-guard.exe` (it locks the exe), builds, runs `lumen-guard --enable --yes`, reboots, and reports each stage with
+  `macoz-guard.exe` (it locks the exe), builds, runs `macoz-guard --enable --yes`, reboots, and reports each stage with
   `curl /st/<stage>` so the Mac log shows progress. Inside a Full Shell session, Spotlight `>cmd /k ...` opens a console.
   The helpers are in `scripts/vm/http/` (`serve.sh`, `boot.ps1`, `u.cmd`, `upload-server.py`).
 
 **Known design facts / decisions to confirm:**
-- Quitting Lumen in Full Shell Mode **removes the registration** (the shell's normal exit calls `look::revert_all`,
+- Quitting Macoz in Full Shell Mode **removes the registration** (the shell's normal exit calls `look::revert_all`,
   which also reverts `shell.*`). Result: a plain quit or the panic hotkey means the next sign-in is plain Explorer.
   The guard's "ExplorerThisSession" path therefore rarely leaves the registration in place. Decide whether that is
   wanted (it is the safe choice) and document it in the Settings text.
-- Guard rules (`lumen_core::guard`): a run shorter than 20 s ending non-zero is a fast failure; 3 in a row give up;
+- Guard rules (`macoz_core::guard`): a run shorter than 20 s ending non-zero is a fast failure; 3 in a row give up;
   a run ≥ 60 s is healthy and resets the count; exit code 0 = "Quit" → Explorer for the session; Safe Mode
-  (`SM_CLEANBOOT`) and an empty `%APPDATA%\Lumen\guard.disabled` file go straight to Explorer; the persisted
-  count lives in `%APPDATA%\Lumen\guard.json` and is cleared by a 60-second timer thread. The guard must never
+  (`SM_CLEANBOOT`) and an empty `%APPDATA%\Macoz\guard.disabled` file go straight to Explorer; the persisted
+  count lives in `%APPDATA%\Macoz\guard.json` and is cleared by a 60-second timer thread. The guard must never
   exit (a Windows session ends when its shell exits), so after giving up it supervises Explorer forever.
-- `lumen-guard --explorer <path>` exists **for tests only** (runs that program instead of Explorer).
+- `macoz-guard --explorer <path>` exists **for tests only** (runs that program instead of Explorer).
 
 **Still to do for Phase 9 (development):**
 1. (Mostly done, see the update above; remaining:) test in a real Full Shell session: appbar replies and work area
@@ -1094,22 +1094,22 @@ Reports with evidence: `docs/phase1-test-report.md` (all phases, appended in ord
    in File Explorer" (does explorer.exe start as a *second shell* when our `Shell_TrayWnd` exists? must not),
    common file dialogs, launching apps by `shell:AppsFolder`, Win+E/Win+R/Win+L/Ctrl+Shift+Esc, Start menu (gone:
    Launchpad/Spotlight replace it), Windows' own tray icons (volume/network come from Explorer's system tray and
-   will be missing; Control Center covers some), toasts/Action Center, sign-out/lock/switch-user from the Lumen menu.
+   will be missing; Control Center covers some), toasts/Action Center, sign-out/lock/switch-user from the Macoz menu.
 2. Verify the appbar reply format (`write_appbar_rect`), or replace it (another approach: the bars compute their own
    rectangles and ignore the reply).
-3. Add `lumen-guard` and `lumen-desktop` to: `scripts/package.ps1` program list, `scripts/vm/install-test.sh`
-   (EXES list), `lumen-setup`'s `stop_lumen` name list, the installer docs; supervise nothing else.
+3. Add `macoz-guard` and `macoz-desktop` to: `scripts/package.ps1` program list, `scripts/vm/install-test.sh`
+   (EXES list), `macoz-setup`'s `stop_macoz` name list, the installer docs; supervise nothing else.
 4. A Settings entry (Restore page or a new "Advanced" page) with a **warning dialog** to turn Full Shell Mode on/off
-   (CLI today: `lumen-guard --enable [--yes]`, `--disable`, `--status`), and an onboarding mention (or deliberately none).
+   (CLI today: `macoz-guard --enable [--yes]`, `--disable`, `--status`), and an onboarding mention (or deliberately none).
 5. Desktop polish: remember icon positions, drag, multi-select, rename, This PC / Recycle Bin icons, multi-monitor.
 6. Real-session forced-failure tests (the plan's acceptance is "20 forced-failure tests (kill the shell at start-up)
    all recover"): only the stand-in version ran 20×; the real Winlogon path ran once. Repeat with the real
-   `lumen-shell.exe`, killing it at sign-in ~20 times (script it; each iteration is a reboot).
-7. Safe Mode path, `guard.disabled` path, and `lumen-restore` run from Task Manager "Run new task" during a real
+   `macoz-shell.exe`, killing it at sign-in ~20 times (script it; each iteration is a reboot).
+7. Safe Mode path, `guard.disabled` path, and `macoz-restore` run from Task Manager "Run new task" during a real
    black screen: never exercised.
 8. Documentation: decision **#45** in §12 (Full Shell Mode shape: guard as the registered shell; recovery layers;
    quit removes the registration), a Phase 9 section in `docs/phase1-test-report.md`, a user-facing recovery guide in
-   `docs/site/` (Safe Mode, Task Manager, `guard.disabled`, `lumen-restore`), update `plan.md` Phase 9 block and the
+   `docs/site/` (Safe Mode, Task Manager, `guard.disabled`, `macoz-restore`), update `plan.md` Phase 9 block and the
    "R/X" line honestly, refresh `README.md` (its Status section still describes Phase 1).
 
 **The plan itself says** Phase 9 "only starts once 1.0 is stable and Coexist Mode is proven". Neither has been
@@ -1117,7 +1117,7 @@ proven on real hardware. Ship nothing of Phase 9 without a physical-PC pass and 
 
 ### 19.4 Test-harness knowledge (this cost hours; read before touching the VM)
 
-VM: UTM, name `lumen-win11`, Windows 11 Pro arm64 build 26300, local admin `lumen` with no password, auto-logon,
+VM: UTM, name `lumen-win11`, Windows 11 Pro arm64 build 26300, local admin `macoz` with no password, auto-logon,
 1024×768 single display. Repo is synced to `C:\Users\lumen\lumen`. Scripts: `scripts/vm/*`; `docs/vm-setup.md`,
 `docs/testing-on-windows.md`.
 
@@ -1128,7 +1128,7 @@ VM: UTM, name `lumen-win11`, Windows 11 Pro arm64 build 26300, local admin `lume
   **Do all guest work in short bursts right after boot**, or start a *detached* guest pipeline
   (`scripts/vm/guest-deploy-fullshell.ps1`: build, `--enable`, reboot) from `scripts/vm/boot-and-deploy.sh`
   (restart VM → wait for agent → sync → start the pipeline). This script was running when the session ended and was
-  killed before it started the pipeline: **the VM was left in Explorer mode with no Lumen registered and no Lumen
+  killed before it started the pipeline: **the VM was left in Explorer mode with no Macoz registered and no Macoz
   processes running.**
 - A forced VM stop (`utmctl stop --force`) triggers Windows Update/recovery and a long boot (10–15 min). Prefer
   `utmctl stop lumen-win11 --request`.
@@ -1136,26 +1136,26 @@ VM: UTM, name `lumen-win11`, Windows 11 Pro arm64 build 26300, local admin `lume
   the reliable way to look at and drive a Full Shell session. `vmtype.sh -k l control option shift` = the panic hotkey.
   Special keys: pass the character (`$'\e'`, `$'\t'`, `$'\r'`); arrows cannot be sent.
 - **`cargo build --workspace --examples` builds ONLY examples**, not the programs. Use `--bins --examples` (bit us
-  three times). `scripts/vm/quick-cycle.sh` and `sdk-test.sh` already do; `spot-cycle.sh` waits for `lumen-panels`
+  three times). `scripts/vm/quick-cycle.sh` and `sdk-test.sh` already do; `spot-cycle.sh` waits for `macoz-panels`
   and hangs when panels are disabled in the config.
 - Source sync (`sync-to-vm.sh`) now pushes a uniquely named tar (an interrupted push leaves the old name locked).
   A sync that fails prints nothing useful: check `findstr` on a changed file in the VM.
 - `vmrun.sh` quoting: nested quotes break; put logic in a `scripts/vm/guest-*.ps1` file and run it with
   `powershell -ExecutionPolicy Bypass -File ...`. Never `sleep N` followed by more commands in the tool (blocked);
   use a Monitor/until-loop or `run_in_background`.
-- The VM's **package-installed `lumen-panels.exe` is an old build**; it rejects newer config sections
+- The VM's **package-installed `macoz-panels.exe` is an old build**; it rejects newer config sections
   (`deny_unknown_fields`) and rewrites `config.toml` to defaults (moving the old one to `config.toml.bad`). The test
   config has `[panels] enabled = false` for that reason (`scripts/vm/guest-windows-config.ps1 -NoPanels`). Rebuild
-  the package (`scripts/windows/lumen-package.ps1 -Install`, which trusts a self-signed cert: a decision for the
+  the package (`scripts/windows/macoz-package.ps1 -Install`, which trusts a self-signed cert: a decision for the
   human) before testing panels with the current config.
 - Many screenshots show a leftover harness console window and the Settings walkthrough (it opens whenever
   `general.onboarded` is false, which a config reset sets).
 - VM leftovers: two extra virtual desktops (from clicking "+"), `C:\lumen\*` test folders (`guardtest`, tars, snaps),
-  `C:\Users\lumen\AppData\Roaming\Lumen\{crashes,look,logs,tray.json…}`, Notepad/Explorer windows from tests.
+  `C:\Users\lumen\AppData\Roaming\Macoz\{crashes,look,logs,tray.json…}`, Notepad/Explorer windows from tests.
   `config.toml` there has windows features partly enabled (traffic lights, hot corners) from Phase 5 tests.
 - Recovery net if the VM ever boots to a black screen: Ctrl+Alt+Shift+L; else wait (guard gives up in ~3 s);
   else `scripts/vm/guest-recover-shell.ps1` as SYSTEM removes the per-user shell value; else
-  `lumen-restore.exe`; else create `%APPDATA%\Lumen\guard.disabled`.
+  `macoz-restore.exe`; else create `%APPDATA%\Macoz\guard.disabled`.
 
 ### 19.5 What is left, as one list (development)
 
@@ -1167,14 +1167,14 @@ VM: UTM, name `lumen-win11`, Windows 11 Pro arm64 build 26300, local admin `lume
    - Spotlight currency conversion rate fetch (opt-in) is not implemented.
    - Menu bar and dock text are English only; only the settings app is translated.
    - High contrast, UIA names and full keyboard navigation cover the settings app only, not the dock/bar/panels.
-   - Mica/rounded corners cannot apply to Lumen's own layered windows (documented limitation).
-   - `lumen-core` still carries `Caps.webview2` (unused now).
+   - Mica/rounded corners cannot apply to Macoz's own layered windows (documented limitation).
+   - `macoz-core` still carries `Caps.webview2` (unused now).
    - Automations: no UI; the file is hand-edited (`docs/automations.md`).
    - The switcher shows captures taken at open, not live thumbnails.
 4. **Release engineering** (needs the human): a code-signing certificate, a download host and update feed, a signed
    MSIX for the notification panel, Velopack or a downloader decision (#43), SmartScreen/Defender submissions, a
-   publisher identity, a licensing decision, a trademark search for the "Lumen" name (still a placeholder).
-5. **Housekeeping:** push `lumen-phase-8`, open the PR; refresh `README.md`; update `plan.md` Phase 9; decide the
+   publisher identity, a licensing decision, a trademark search for the "Macoz" name (still a placeholder).
+5. **Housekeeping:** push `macoz-phase-8`, open the PR; refresh `README.md`; update `plan.md` Phase 9; decide the
    quit-removes-registration behaviour; add decision #45.
 
 ### 19.6 What is left (testing)
@@ -1197,12 +1197,12 @@ VM: UTM, name `lumen-win11`, Windows 11 Pro arm64 build 26300, local admin `lume
 
 ### 19.7 Where to start tomorrow (suggested order)
 
-1. `git status`, `git log --oneline -5`; confirm the branch is `lumen-phase-8` and clean. Ask the human whether
-   `lumen-phase-8` was pushed/merged (they said they would push). Make a fresh branch from `master` if it was merged.
-2. `cargo test -p lumen-core` and both clippy targets (see 19.1) to confirm the green baseline.
+1. `git status`, `git log --oneline -5`; confirm the branch is `macoz-phase-8` and clean. Ask the human whether
+   `macoz-phase-8` was pushed/merged (they said they would push). Make a fresh branch from `master` if it was merged.
+2. `cargo test -p macoz-core` and both clippy targets (see 19.1) to confirm the green baseline.
 3. Bring the VM up cleanly: `utmctl stop lumen-win11 --request`, `utmctl start lumen-win11`; do **not** poll the agent
    in a loop. Run `scripts/vm/boot-and-deploy.sh` (or do the steps by hand in one quick burst). It builds the current
-   tree in the VM, runs `lumen-guard --enable --yes`, reboots into Full Shell Mode, and from then on use only
+   tree in the VM, runs `macoz-guard --enable --yes`, reboots into Full Shell Mode, and from then on use only
    `vmshot.sh` / `vmtype.sh` / `vmclick.sh`. Keep the recovery net (19.4) in mind.
 4. In that session check, in this order, taking a screenshot of each: bar + dock visible; **work area** (open a
    window and maximize it: it must not cover the bar or dock); wallpaper and desktop icons; a tray icon from a

@@ -219,7 +219,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
-name = "lumen-core"
+name = "macoz-core"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
@@ -235,163 +235,163 @@ dependencies = [
 ]
 
 [[package]]
-name = "lumen-desktop"
+name = "macoz-desktop"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "lumen-core",
- "lumen-ui",
- "lumen-winapi",
+ "macoz-core",
+ "macoz-ui",
+ "macoz-winapi",
  "tiny-skia",
  "tracing",
 ]
 
 [[package]]
-name = "lumen-dock"
+name = "macoz-dock"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "lumen-core",
- "lumen-winapi",
+ "macoz-core",
+ "macoz-winapi",
  "tiny-skia",
  "tracing",
 ]
 
 [[package]]
-name = "lumen-guard"
+name = "macoz-guard"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "lumen-core",
- "lumen-winapi",
+ "macoz-core",
+ "macoz-winapi",
  "serde_json",
  "tracing",
 ]
 
 [[package]]
-name = "lumen-menubar"
+name = "macoz-menubar"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "lumen-core",
- "lumen-winapi",
+ "macoz-core",
+ "macoz-winapi",
  "serde_json",
  "tiny-skia",
  "tracing",
 ]
 
 [[package]]
-name = "lumen-missioncontrol"
+name = "macoz-missioncontrol"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "lumen-core",
- "lumen-ui",
- "lumen-winapi",
+ "macoz-core",
+ "macoz-ui",
+ "macoz-winapi",
  "tiny-skia",
  "tracing",
 ]
 
 [[package]]
-name = "lumen-pack"
+name = "macoz-pack"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "lumen-core",
+ "macoz-core",
  "serde_json",
 ]
 
 [[package]]
-name = "lumen-panels"
+name = "macoz-panels"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "jpeg-decoder",
- "lumen-core",
- "lumen-ui",
- "lumen-winapi",
+ "macoz-core",
+ "macoz-ui",
+ "macoz-winapi",
  "png 0.17.16",
  "tiny-skia",
  "tracing",
 ]
 
 [[package]]
-name = "lumen-restore"
+name = "macoz-restore"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "lumen-core",
- "lumen-winapi",
+ "macoz-core",
+ "macoz-winapi",
 ]
 
 [[package]]
-name = "lumen-sdk"
+name = "macoz-sdk"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "lumen-core",
+ "macoz-core",
 ]
 
 [[package]]
-name = "lumen-settings"
+name = "macoz-settings"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "lumen-core",
- "lumen-ui",
- "lumen-winapi",
+ "macoz-core",
+ "macoz-ui",
+ "macoz-winapi",
  "tiny-skia",
  "tracing",
 ]
 
 [[package]]
-name = "lumen-setup"
+name = "macoz-setup"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "lumen-core",
- "lumen-winapi",
+ "macoz-core",
+ "macoz-winapi",
  "tracing",
 ]
 
 [[package]]
-name = "lumen-shell"
+name = "macoz-shell"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "lumen-core",
- "lumen-winapi",
+ "macoz-core",
+ "macoz-winapi",
  "serde_json",
  "tracing",
 ]
 
 [[package]]
-name = "lumen-spotlight"
+name = "macoz-spotlight"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "lumen-core",
- "lumen-ui",
- "lumen-winapi",
+ "macoz-core",
+ "macoz-ui",
+ "macoz-winapi",
  "png 0.17.16",
  "tiny-skia",
  "tracing",
 ]
 
 [[package]]
-name = "lumen-ui"
+name = "macoz-ui"
 version = "0.1.0"
 dependencies = [
- "lumen-core",
+ "macoz-core",
  "tiny-skia",
 ]
 
 [[package]]
-name = "lumen-winapi"
+name = "macoz-winapi"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "lumen-core",
+ "macoz-core",
  "serde_json",
  "tracing",
  "windows",
