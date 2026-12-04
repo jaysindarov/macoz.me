@@ -23,15 +23,15 @@ Up C:\lumen\Macoz-setup.exe Macoz-setup-arm64.exe
 St 'installer-uploaded'
 # install
 Remove-Item "$env:APPDATA\Macoz" -Recurse -Force -ErrorAction SilentlyContinue
-Start-Process C:\lumen\Macoz-setup.exe -ArgumentList '--silent' -Wait
+Start-Process C:\lumen\Macoz-setup.exe -ArgumentList '--silent'   # no -Wait: it waits for Macoz itself, which the installer starts
 Start-Sleep 15
 $dir = "$env:LOCALAPPDATA\Programs\Macoz"
 St ("installed-files-" + (Get-ChildItem $dir -ErrorAction SilentlyContinue | Measure-Object).Count)
 St ("running-" + ((Get-Process | Where-Object { $_.Name -like 'macoz*' } | ForEach-Object { $_.Name }) -join ','))
 St ("run-key-" + ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).PSObject.Properties.Name -join ','))
 # uninstall
-Start-Process "$dir\macoz-setup.exe" -ArgumentList '--uninstall','--silent','--purge' -Wait
-Start-Sleep 10
+Start-Process "$dir\macoz-setup.exe" -ArgumentList '--uninstall','--silent','--purge'
+Start-Sleep 20
 St ("after-uninstall-dir-exists-" + (Test-Path $dir))
 St ("after-uninstall-running-" + ((Get-Process | Where-Object { $_.Name -like 'macoz*' } | ForEach-Object { $_.Name }) -join ','))
 St ("after-uninstall-appdata-" + (Test-Path "$env:APPDATA\Macoz"))
