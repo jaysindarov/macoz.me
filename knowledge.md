@@ -1073,8 +1073,7 @@ Reports with evidence: `docs/phase1-test-report.md` (all phases, appended in ord
   repeats keys; clear a stuck Shift with `vmtype.sh -k a shift` twice). `boot.ps1` extracts the tree, renames a running
   `lumen-guard.exe` (it locks the exe), builds, runs `lumen-guard --enable --yes`, reboots, and reports each stage with
   `curl /st/<stage>` so the Mac log shows progress. Inside a Full Shell session, Spotlight `>cmd /k ...` opens a console.
-  These two helper files live in the session scratchpad, not the repo: recreate them from this paragraph (the idea is
-  the whole trick: a fetch of one script over HTTP).
+  The helpers are in `scripts/vm/http/` (`serve.sh`, `boot.ps1`, `u.cmd`, `upload-server.py`).
 
 **Known design facts / decisions to confirm:**
 - Quitting Lumen in Full Shell Mode **removes the registration** (the shell's normal exit calls `look::revert_all`,
