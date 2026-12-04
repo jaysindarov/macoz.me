@@ -12,3 +12,4 @@ macoz.bundle
 
 # IDE metadata (JetBrains)
 .idea/
+/site/

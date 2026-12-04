@@ -7,6 +7,12 @@ built as native shell surfaces rather than a theme pack.
 > Codename "Macoz" is a placeholder pending a trademark search.
 > Macoz is **not** affiliated with or endorsed by Apple. It ships no Apple assets.
 
+## Install (users)
+
+Download `Macoz-<version>-<arch>.exe` from the website or the GitHub release, run it, done: it installs for you only, needs no
+administrator rights, starts at sign-in, and **Ctrl+Alt+Shift+L** quits it and gives you Windows back. See `docs/site/`
+(built into a website by `scripts/build-site.py`).
+
 ## Status
 
 > **Update (2026-12-04):** the notes below describe Phase 1. The project is much further along: dock, menu bar, Spotlight,
