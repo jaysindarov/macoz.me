@@ -447,17 +447,25 @@ a required reboot-recovery explanation, and nothing less.
 **X:** 20 forced-failure tests (kill the shell process at startup) all recover to a
 working Explorer desktop without user expertise.
 
-Phase 9 status (2026-12-04, work in progress, see `knowledge.md` section 19 for the full handover):
+Phase 9 status (2026-12-04, in progress; `knowledge.md` section 19 has the handover and section 12 decision #45):
 - [x] Recovery watchdog `lumen-guard` + registration through the restore ledger + `lumen-restore` starting Explorer:
-      built; 20/20 stand-in forced failures and one real Winlogon give-up recovered in the VM.
-- [~] `lumen-shell` as the per-user Winlogon shell: ran for real (bar + dock, no Explorer); panic hotkey returned to Explorer.
-- [~] Own `Shell_TrayWnd` (appbars, notification icons): written, **never run**.
-- [~] Desktop window, wallpaper, icons, context menu, drag-drop: written (`lumen-desktop`), **never run**.
-- [~] Alt-Tab and Win+Tab replacements: written, **never run in Full Shell Mode**.
-- [ ] File dialogs / Explorer file windows verified in Full Shell Mode.
+      20/20 stand-in forced failures and one real Winlogon give-up recovered in the VM.
+- [x] `lumen-shell` as the per-user Winlogon shell: ran for real in the VM (bar, dock, wallpaper, no Explorer);
+      the panic hotkey returned to Explorer every time (six times in this session).
+- [x] Own `Shell_TrayWnd` (appbars, notification icons): ran in the VM. Work area read 0,26,1024,742, a maximized
+      File Explorer started below the bar; OneDrive and Outlook notification icons appeared in the bar.
+      Clicks on those icons reaching the program: **not verified**. The appbar *reply* path (`write_appbar_rect`): not verified.
+- [x] Desktop window, wallpaper, icons, context menu: ran (wallpaper, "New Folder" made an icon). Double-click,
+      Open/Delete menus, drag-drop: not tried.
+- [x] Alt-Tab / Win+Tab: a switcher opened in Full Shell Mode (Win+Tab through UTM). Alt+Tab itself not tried.
+- [x] File dialogs and Explorer file windows: Notepad's Open dialog and a File Explorer window worked.
+- [x] Start-up programs (Run keys, Startup folders) started by Lumen once per sign-in (found missing; fixed).
+- [x] Packaged apps launch without Explorer (activation manager); Outlook launched. **Windows Settings does not
+      open** in Full Shell Mode (no window, no error): open issue.
 - [ ] Safe Mode path, `guard.disabled`, `lumen-restore` from Task Manager: untested.
 - [ ] 20 forced failures with the real shell (not the stand-in): not done.
-- [ ] Settings entry with warning, installer/package updates, docs, decision #45, test report.
+- [x] Settings entry with warning, packaging lists, recovery guide, decision #45; [ ] Phase 9 test report finished,
+      README refresh.
 
 ---
 

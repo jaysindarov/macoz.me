@@ -785,3 +785,58 @@ from a different user or over the network (the pipe's access list says no; not a
 2. `cargo build --workspace --examples` builds *only* the examples, not the programs, so the VM kept running stale
    binaries until `--bins` was added; the test scripts now pass both.
 3. A synchronous pipe handle serialises reads and writes, so the pipe uses overlapped I/O and one wait for either.
+
+
+---
+
+# Phase 9 — Full Shell Mode (2026-12-04, VM `lumen-win11`, Windows 11 build 26300 arm64)
+
+Run in the UTM VM only. The VM's guest agent died, so the build and every command went in through the keyboard
+(Win+R, small typed commands that fetched a script from the Mac) and every result was read from screenshots and
+uploaded log files. No physical PC.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Watchdog rules, 20 forced start-up failures with stand-in programs | 20/20 ended at a running stand-in Explorer, 2.2–2.8 s each | `scripts/vm/guest-guard-test.ps1` |
+| Real sign-in with `lumen-guard` as the Winlogon shell | Windows started it; Lumen's bar and dock ran with no Explorer | [03](phase9/03-full-shell-running.png) |
+| Ctrl+Alt+Shift+L | quit Lumen, started Explorer with wallpaper and icons (six times) | [04](phase9/04-panic-hotkey-back-to-explorer.png) |
+| Wallpaper drawn by Lumen, auto-hiding dock | works | [05](phase9/05-full-shell-wallpaper-dock.png) |
+| Work area | `Screen.WorkingArea` = 0,26,1024,742 (bar reserved); a maximized File Explorer starts under the bar | [06](phase9/06-file-explorer-maximized.png) |
+| Window switcher (Win+Tab) | opened with a preview and title | [07](phase9/07-full-shell-switcher.png) |
+| Desktop right-click menu; New Folder | menu shown; the folder appeared as an icon | [08](phase9/08-full-shell-desktop-menu.png), [09](phase9/09-full-shell-desktop-icons.png) |
+| Notepad > Open | common file dialog works | [10](phase9/10-full-shell-file-dialog.png) |
+| Start-up programs | after the fix: `start-up programs started started=2`; OneDrive's notification icons appeared in the bar | [11](phase9/11-full-shell-tray-icons.png) |
+| Packaged app (Outlook) from the dock | launched; its notification icon appeared | [12](phase9/12-full-shell-packaged-app-and-tray.png) |
+
+**Bugs found by running it**
+1. `lumen-desktop` (and the Settings toast) used timer id 1, which `LayeredWindow` keeps for its frame timer: a debug
+   assertion killed the desktop at once, so the desktop was black. Both moved to id 2.
+2. Without Explorer `ShellExecute` cannot open `shell:AppsFolder\...` items: packaged apps (Outlook, Lumen's own
+   panels package) failed, and the shell retried the panels every 16 s. Opening now falls back to
+   `IApplicationActivationManager`, then to the program's real path.
+3. Explorer starts the `Run`/`RunOnce` keys and Startup folders; nothing did in Full Shell Mode. `lumen-shell` now
+   does, once per sign-in (flag in `HKCU\Volatile Environment`), skipping what the user turned off.
+4. The shell logged "Explorer restarted; re-applying shell state" when it received its own `TaskbarCreated`
+   broadcast, and tried to add a tray icon to a taskbar that is itself. Skipped in Full Shell Mode.
+5. The taskbar window's handler panicked with `RefCell already borrowed` at start-up (twice before the shell came
+   up) when a program's appbar message arrived while the handler was waiting on another program: the work-area change
+   was *sent* to every window. It is now posted, and a re-entrant message is answered "not handled".
+6. A running `lumen-guard` (it supervises Explorer for the whole session) locks its exe, so a rebuild in the same
+   session failed; the test script renames the running exe first.
+
+**Not verified**
+- Clicks on mirrored notification icons reaching their programs; icon menus and tooltips.
+- The appbar *reply* path (rectangle written back into the caller's shared memory).
+- Windows Settings (`ms-settings:` and the Settings app): **does not open** in Full Shell Mode; no error.
+- Spotlight's web-search result shows a Windows error box (partly off-screen, top-left) in this VM, which has no
+  browser; not diagnosed.
+- Desktop: double-click open, Delete/Properties menu items, drag and drop, multi-monitor.
+- Alt+Tab (the low-level hook path), Win+E/Win+R/Win+L/Win+D (Explorer handles Win+R and Win+D; they do nothing now).
+- Windows' own system tray (volume, network, battery) is gone; Control Center covers part of it.
+- Safe Mode, `guard.disabled`, `lumen-restore` from Task Manager, 20 forced failures with the real shell.
+- Physical hardware, x64, any other Windows build.
+
+**Harness findings:** the UTM guest agent stops answering (`Port is not connected`) and cannot be revived without a
+reboot; typed keystrokes get dropped or repeat when the guest is busy right after boot (`scripts/vm/vmtype-slow.sh`
+sends small chunks); a stuck Shift is cleared by sending Shift+key twice; pushing 59 MB through the agent stalls, so
+the sync leaves out `docs/`, `design/` and `.claude/`.

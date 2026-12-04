@@ -995,7 +995,7 @@ be honest about what the VM cannot verify; never `kill explorer.exe` except in d
 ### 19.2 Phase by phase (what exists, what was proven, what was not)
 
 Reports with evidence: `docs/phase1-test-report.md` (all phases, appended in order) and screenshots under
-`docs/phase{1..9}/`. Decisions: §12 table (#1–#44 plus the Phase 9 notes in §19.4). Checklists: `plan.md`
+`docs/phase{1..9}/`. Decisions: §12 table (#1–#45 plus the Phase 9 notes in §19.4). Checklists: `plan.md`
 (statuses were kept up to date through Phase 8; Phase 9's block still says "not started", update it).
 
 - **Phases 0–3** (shell host, dock, menu bar, Control/Notification Center, widgets): built; hardware-only parts
@@ -1053,28 +1053,28 @@ Reports with evidence: `docs/phase1-test-report.md` (all phases, appended in ord
   handles: cbSize 956, hWnd, uID, uFlags, callback, hIcon at 32.., tip UTF-16 at offset 32, state at 288, version at
   808, guid at 944. Payload len was 1484 (larger than the struct).
 
-**Written, compiles, lints clean, NEVER RUN (this is the first thing to test):**
-- `lumen-winapi/src/trayhost.rs`: `Shell_TrayWnd` window, `TaskbarCreated` broadcast, `write_appbar_rect`,
-  `set_work_area`, `send_tray_callback`, `window_alive`.
-- `lumen-shell/src/fullmode.rs`: handles appbar messages (NEW/REMOVE/QUERYPOS/SETPOS/GETSTATE…), recomputes the work
-  area per monitor from the registered bars, keeps the notification icons, draws each hIcon to a PNG
-  (`capture::icon`), writes `%APPDATA%\Lumen\tray.json`, posts `WM_APP+18` to the menu bar; clicks come back as
-  `HostEvent::TrayClick` (`WM_APP+4` posted by `tray::post_tray_click`) and are delivered to the icon's program.
-- `lumen-menubar`: reads `tray.json` (`full_shell_icons`), shows those icons (keys `full:<i>:<hash>`), sends clicks to
-  the shell.
-- `lumen-desktop` (new crate, supervised by the shell in Full Shell Mode, class `Progman`): wallpaper from
-  `HKCU\Control Panel\Desktop\WallPaper` (via the shell image factory), icon grid from the user's and public
-  Desktop folders (`lumen-core/src/desktop_icons.rs`, 6 tests), double-click opens, right-click menus
-  (Open / Show in File Explorer / Properties / Move to Recycle Bin; New Folder / Refresh / Display Settings /
-  Lumen Settings), dropped files copied to the Desktop folder, 5-second folder-timestamp refresh.
-  `LayeredWindow::send_to_bottom` keeps it under every window.
-- `lumen-missioncontrol`: in Full Shell Mode it takes Alt+Tab (the keyboard hook turns on by itself) and registers
-  **Win+Tab → Mission Control** (registration may fail; unknown).
-- `lumen-shell` `--full-shell`: skips hiding the Windows taskbar, creates the taskbar window **before** the tray
-  icon, calls `look::broadcast()` to ask Windows to repaint the wallpaper, starts `lumen-desktop`.
-- `lumen-restore`: reverts `shell.*` ledger entries and **starts Explorer if no `Shell_TrayWnd` exists**.
-- `lumen-guard` is a GUI-subsystem program (`#![windows_subsystem = "windows"]`, `console::attach_parent`) so no
-  console sits on the desktop at sign-in.
+**Update (same day, second session): the "never run" pieces now ran in the VM** — full list and screenshots in
+`docs/phase1-test-report.md` (Phase 9 section, `docs/phase9/05..12`). Short version:
+- **Works:** taskbar window (`Shell_TrayWnd`) with a correct work area (maximized windows start under the bar),
+  notification icons mirrored into the bar (OneDrive, Outlook), `lumen-desktop` (wallpaper, icons, menu, New Folder),
+  switcher on Win+Tab, File Explorer windows and common file dialogs, packaged apps (after a fix), start-up programs
+  (after a fix), Settings page button (code only, not clicked in the VM).
+- **Fixed by running it:** timer id 1 clash (desktop died), `shell:AppsFolder` launching without Explorer, no start-up
+  programs, own `TaskbarCreated` mistaken for an Explorer restart, `RefCell already borrowed` in the taskbar window's
+  handler (work-area change is now posted, re-entrant messages answered "not handled").
+- **Still broken or unknown:** **Windows Settings does not open at all** (no window, no error; `ms-settings:` too);
+  Spotlight's web result shows a Windows error box partly off-screen (VM has no browser; not diagnosed); clicks on
+  mirrored tray icons not confirmed; the appbar reply path (`write_appbar_rect`) not confirmed (the dock and bar
+  worked anyway because their rectangles are computed locally); Win+D/Win+R/Win+E and Alt+Tab untested.
+- **Harness changes:** the guest agent is dead for good once it says `Port is not connected`; use the keyboard route:
+  serve files from the Mac (`python3 -m http.server 8099 --bind 0.0.0.0` in a folder with `src.tar` + `boot.ps1`, and
+  an upload server on 8100), type `Win+R`, `cmd`, then `curl -so c:\lumen\boot.ps1 192.168.64.1:8099/boot.ps1` and
+  `powershell -ep bypass -f c:\lumen\boot.ps1` with `scripts/vm/vmtype-slow.sh` (small chunks; a busy guest drops or
+  repeats keys; clear a stuck Shift with `vmtype.sh -k a shift` twice). `boot.ps1` extracts the tree, renames a running
+  `lumen-guard.exe` (it locks the exe), builds, runs `lumen-guard --enable --yes`, reboots, and reports each stage with
+  `curl /st/<stage>` so the Mac log shows progress. Inside a Full Shell session, Spotlight `>cmd /k ...` opens a console.
+  These two helper files live in the session scratchpad, not the repo: recreate them from this paragraph (the idea is
+  the whole trick: a fetch of one script over HTTP).
 
 **Known design facts / decisions to confirm:**
 - Quitting Lumen in Full Shell Mode **removes the registration** (the shell's normal exit calls `look::revert_all`,
@@ -1089,7 +1089,7 @@ Reports with evidence: `docs/phase1-test-report.md` (all phases, appended in ord
 - `lumen-guard --explorer <path>` exists **for tests only** (runs that program instead of Explorer).
 
 **Still to do for Phase 9 (development):**
-1. Deploy and test everything under "never run" above in a real Full Shell session: appbar replies and work area
+1. (Mostly done, see the update above; remaining:) test in a real Full Shell session: appbar replies and work area
    (does a maximized window stop above the dock and below the bar?), notification icons appearing in the bar and
    clicks reaching programs, desktop wallpaper and icons, Win+Tab, Alt+Tab, `explorer.exe` file windows and "Show
    in File Explorer" (does explorer.exe start as a *second shell* when our `Shell_TrayWnd` exists? must not),

@@ -9,6 +9,13 @@ built as native shell surfaces rather than a theme pack.
 
 ## Status
 
+> **Update (2026-12-04):** the notes below describe Phase 1. The project is much further along: dock, menu bar, Spotlight,
+> Launchpad, window management, Control Center and notifications, a native settings app, an installer, a bar SDK and
+> an opt-in **Full Shell Mode** (replaces Explorer, with a watchdog that brings Explorer back). Everything was tested in a
+> Windows 11 arm64 VM only, never on a physical PC. See [`plan.md`](plan.md) for the phase status and
+> [`knowledge.md`](knowledge.md) section 19 for where things stand.
+
+
 **Phase 1 — the dock, shell side.** Phase 0 (workspace, capability gate, config, logging,
 restore ledger, tray host, CI) is done. Phase 1's background services are in:
 
