@@ -192,6 +192,13 @@ pub static FIELDS: &[Field] = &[
         Kind::Toggle,
         true,
     ),
+    f(
+        Page::Appearance,
+        "general.macoz_icons",
+        "f.macoz_icons",
+        Kind::Toggle,
+        false,
+    ),
     f(Page::Dock, "dock.enabled", "f.enabled", Kind::Toggle, false),
     f(
         Page::Dock,

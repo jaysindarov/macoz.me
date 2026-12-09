@@ -322,9 +322,10 @@ Reference: the Mission Control strip at the bottom of `design/reference/04-…we
       drag-to-edge zones with a macOS-style ghost preview overlay
 - [x] Foreign-window chrome without injection: `DWMWA_CAPTION_COLOR`, `DWMWA_TEXT_COLOR`,
       `DWMWA_WINDOW_CORNER_PREFERENCE` applied to other processes' HWNDs
-- [x] **Experimental** traffic-light overlay tracking the focused window's titlebar rect,
-      mapping close/minimize/zoom to `WM_SYSCOMMAND`. Off by default, per-app blocklist,
-      obvious kill switch
+- [x] Traffic-light overlay tracking the focused window's titlebar rect,
+      mapping close/minimize/zoom to `WM_SYSCOMMAND`. Per-app blocklist, obvious kill switch.
+      **2026-12-09:** replaces Windows' own buttons and is on by default (decision #46); classic
+      title bars get a full macOS bar with a centred title
 - [x] **Cmd-Tab switcher** with live thumbnails, macOS-styled (treat as required — the
       user runs AltTab on macOS today)
 - [x] Spaces: `IVirtualDesktopManagerInternal` shim table keyed per Windows 11 build

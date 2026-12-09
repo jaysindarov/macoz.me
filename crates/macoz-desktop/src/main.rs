@@ -143,7 +143,7 @@ impl Desktop {
             .entries
             .iter()
             .map(|e| {
-                icons::for_path(&e.path, (ICON * s * 1.5) as u32)
+                icons::styled_path(&e.path, (ICON * s * 1.5) as u32)
                     .ok()
                     .and_then(|b| to_pixmap(&b))
             })

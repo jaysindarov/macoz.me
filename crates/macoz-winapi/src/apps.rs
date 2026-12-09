@@ -169,7 +169,10 @@ fn known_folder_target(app_id: &str) -> Option<String> {
     }
 }
 
-fn display_name_raw(item: &IShellItem, kind: windows::Win32::UI::Shell::SIGDN) -> Option<String> {
+pub(crate) fn display_name_raw(
+    item: &IShellItem,
+    kind: windows::Win32::UI::Shell::SIGDN,
+) -> Option<String> {
     // SAFETY: the shell allocates the string; we free it with `CoTaskMemFree`, as the
     // contract requires, on every path.
     unsafe {

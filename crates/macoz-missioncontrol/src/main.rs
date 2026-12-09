@@ -386,9 +386,7 @@ impl Manager {
         } else if code == SHELL_DESTROYED {
             self.state.recent.forget(id);
             self.state.pictures.remove(&id);
-            if self.lights.target() == Some(id) {
-                self.lights.hide();
-            }
+            self.lights.forget(id);
         }
     }
 
@@ -398,6 +396,7 @@ impl Manager {
         }
         let fg = wm::foreground_snappable()
             .filter(|id| !wm::program_name(*id).is_some_and(|p| self.cfg.blocklist.contains(&p)));
+        debug!(?fg, "refresh window buttons");
         if let Some(w) = &self.location {
             w.track(fg);
         }
@@ -647,7 +646,7 @@ fn main() -> Result<()> {
         },
         switcher_mods: 0,
         mission: mission_ui::Mission::new()?,
-        lights: chrome::Lights::new()?,
+        lights: chrome::Lights::new(w.traffic_lights)?,
         bars: chrome::TitleBars::default(),
         location,
         recog: Recognizer::default(),
@@ -703,8 +702,8 @@ fn main() -> Result<()> {
                 SurfaceEvent::Hotkey(WIN_TAB_ID) => mgr.open_mission(false),
                 SurfaceEvent::Hotkey(LIGHTS_ID) => {
                     mgr.cfg.traffic_lights = false;
-                    mgr.lights.hide();
-                    info!("window buttons turned off for this session");
+                    mgr.lights.restore_all();
+                    info!("window buttons turned off for this session; Windows' own are back");
                 }
                 SurfaceEvent::Hotkey(id)
                     if (auto::HOTKEY_BASE..auto::HOTKEY_BASE + 100).contains(&id) =>
@@ -737,6 +736,14 @@ fn main() -> Result<()> {
                         mgr.lights.pointer_moved(x, y);
                     }
                 }
+                SurfaceEvent::PointerDown { x, y } if !mgr.mission.is_open() => {
+                    mgr.lights.pointer_down(x, y)
+                }
+                SurfaceEvent::PointerLeave | SurfaceEvent::CaptureLost
+                    if !mgr.mission.is_open() =>
+                {
+                    mgr.lights.pointer_left()
+                }
                 SurfaceEvent::Click { x, y, .. } => {
                     if mgr.mission.is_open() {
                         mgr.mission.click(x, y, &mut mgr.state);
@@ -747,6 +754,7 @@ fn main() -> Result<()> {
                 SurfaceEvent::Key { vk, .. } => mgr.mission.key(vk, &mut mgr.state),
                 SurfaceEvent::Deactivated => mgr.mission.close(),
                 SurfaceEvent::CloseRequested => {
+                    mgr.lights.restore_all();
                     mgr.bars.reset();
                     return Ok(());
                 }
@@ -754,6 +762,7 @@ fn main() -> Result<()> {
             }
         }
     }
+    mgr.lights.restore_all();
     mgr.bars.reset();
     Ok(())
 }

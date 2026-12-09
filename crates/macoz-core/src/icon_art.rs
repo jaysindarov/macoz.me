@@ -1,0 +1,1190 @@
+//! Macoz's own icon look: every app icon on a soft rounded-square ("squircle") tile, and
+//! original artwork for the system apps, folders and the Trash.
+//!
+//! **All artwork here is original**, drawn from code: no Apple (or Microsoft) icon is copied,
+//! traced or shipped (`assets/LICENSES.md`, `knowledge.md` §8). The shared language is generic:
+//! a continuous-corner tile, soft vertical gradients, a light rim and a drop shadow, white
+//! glyphs. Third-party logos are never redrawn; their own icons are placed on a tile instead.
+//!
+//! Pure code (pixels in, pixels out) so it is tested and previewed on any host:
+//! `cargo run -p macoz-core --example icon-sheet` writes a contact sheet.
+
+use tiny_skia::{
+    Color, FillRule, GradientStop, LinearGradient, Paint, Path, PathBuilder, Pixmap, PixmapPaint,
+    Point, Rect as SkRect, Shader, SpreadMode, Stroke, Transform,
+};
+
+/// A special folder's glyph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderKind {
+    Plain,
+    Desktop,
+    Documents,
+    Downloads,
+    Pictures,
+    Music,
+    Videos,
+}
+
+/// An icon Macoz draws itself instead of using the program's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Art {
+    /// The file manager (File Explorer).
+    Files,
+    Folder(FolderKind),
+    Trash {
+        full: bool,
+    },
+    Settings,
+    Notes,
+    Calculator,
+    Terminal,
+    Activity,
+    Calendar,
+    Clock,
+    Photos,
+    Paint,
+    Store,
+    Camera,
+    Screenshot,
+    Launchpad,
+}
+
+impl Art {
+    /// Every icon, for previews and tests.
+    pub const ALL: [Art; 22] = [
+        Art::Files,
+        Art::Folder(FolderKind::Plain),
+        Art::Folder(FolderKind::Desktop),
+        Art::Folder(FolderKind::Documents),
+        Art::Folder(FolderKind::Downloads),
+        Art::Folder(FolderKind::Pictures),
+        Art::Folder(FolderKind::Music),
+        Art::Folder(FolderKind::Videos),
+        Art::Trash { full: false },
+        Art::Trash { full: true },
+        Art::Settings,
+        Art::Notes,
+        Art::Calculator,
+        Art::Terminal,
+        Art::Activity,
+        Art::Calendar,
+        Art::Clock,
+        Art::Photos,
+        Art::Paint,
+        Art::Store,
+        Art::Camera,
+        Art::Screenshot,
+    ];
+}
+
+/// Straight (not premultiplied) RGBA8, top-down: what the icon cache stores.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rgba {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+// ---- which programs get original artwork ----------------------------------------------------
+
+/// The file name at the end of a path or path-based app ID, lower-case.
+fn file_name(s: &str) -> String {
+    s.rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(s)
+        .to_ascii_lowercase()
+}
+
+fn art_for_exe(exe: &str) -> Option<Art> {
+    Some(match exe {
+        "explorer.exe" => Art::Files,
+        "notepad.exe" => Art::Notes,
+        "calc.exe" | "calculatorapp.exe" => Art::Calculator,
+        "cmd.exe"
+        | "powershell.exe"
+        | "pwsh.exe"
+        | "windowsterminal.exe"
+        | "wt.exe"
+        | "conhost.exe"
+        | "openconsole.exe" => Art::Terminal,
+        "taskmgr.exe" | "resmon.exe" | "perfmon.exe" => Art::Activity,
+        "control.exe" | "systemsettings.exe" | "macoz-settings.exe" => Art::Settings,
+        "mspaint.exe" => Art::Paint,
+        "snippingtool.exe" => Art::Screenshot,
+        _ => return None,
+    })
+}
+
+/// Original artwork for an installed app (by AppUserModelID), if Macoz has some.
+pub fn art_for_app(aumid: &str) -> Option<Art> {
+    let a = aumid.to_ascii_lowercase();
+    let has = |p: &str| a.contains(p);
+    if has("microsoft.windows.explorer") {
+        Some(Art::Files)
+    } else if has("immersivecontrolpanel") || has("microsoft.windows.settings") {
+        Some(Art::Settings)
+    } else if has("microsoft.windowsnotepad") {
+        Some(Art::Notes)
+    } else if has("microsoft.windowscalculator") {
+        Some(Art::Calculator)
+    } else if has("microsoft.windowsterminal") || has("microsoft.powershell") {
+        Some(Art::Terminal)
+    } else if has("microsoft.windowsalarms") {
+        Some(Art::Clock)
+    } else if has("microsoft.windows.photos") {
+        Some(Art::Photos)
+    } else if has("microsoft.paint") {
+        Some(Art::Paint)
+    } else if has("microsoft.windowsstore") {
+        Some(Art::Store)
+    } else if has("microsoft.windowscamera") {
+        Some(Art::Camera)
+    } else if has("microsoft.screensketch") {
+        Some(Art::Screenshot)
+    } else if has("microsoft.windowscommunicationsapps") && has("calendar") {
+        Some(Art::Calendar)
+    } else if let Some(art) = art_for_name(&a) {
+        Some(art)
+    } else {
+        // Path-based IDs end in the program (`{GUID}\notepad.exe`).
+        art_for_exe(&file_name(&a))
+    }
+}
+
+/// Original artwork by an app's display name, for shortcuts whose ID says nothing
+/// (`Microsoft.AutoGenerated.{GUID}`): consoles and the system monitors.
+pub fn art_for_name(name: &str) -> Option<Art> {
+    let n = name.to_ascii_lowercase();
+    if n.contains("command prompt") || n.contains("powershell") || n.ends_with("terminal") {
+        Some(Art::Terminal)
+    } else if n.contains("resource monitor")
+        || n.contains("performance monitor")
+        || n.contains("task manager")
+    {
+        Some(Art::Activity)
+    } else {
+        None
+    }
+}
+
+/// Original artwork for a file or folder path, if Macoz has some. `is_dir` says whether the
+/// path is a folder (the caller knows; this module touches no file system).
+pub fn art_for_path(path: &str, is_dir: bool) -> Option<Art> {
+    let p = path.to_ascii_lowercase();
+    if p.contains("645ff040-5081-101b-9f08-00aa002f954e") {
+        return Some(Art::Trash { full: false });
+    }
+    if is_dir {
+        let kind = match file_name(p.trim_end_matches(['\\', '/'])).as_str() {
+            "desktop" => FolderKind::Desktop,
+            "documents" | "my documents" => FolderKind::Documents,
+            "downloads" => FolderKind::Downloads,
+            "pictures" | "my pictures" => FolderKind::Pictures,
+            "music" | "my music" => FolderKind::Music,
+            "videos" | "my videos" => FolderKind::Videos,
+            _ => FolderKind::Plain,
+        };
+        return Some(Art::Folder(kind));
+    }
+    art_for_exe(&file_name(&p))
+}
+
+/// Whether a file path is a program (its icon goes on a tile) rather than a document (left as
+/// Windows draws it, so file types stay recognisable).
+pub fn is_program(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    [".exe", ".lnk", ".url", ".appref-ms", ".msc", ".bat", ".cmd"]
+        .iter()
+        .any(|e| p.ends_with(e))
+}
+
+// ---- drawing helpers ---------------------------------------------------------------------------
+
+type C = (u8, u8, u8, u8);
+
+fn color(c: C) -> Color {
+    Color::from_rgba8(c.0, c.1, c.2, c.3)
+}
+
+fn solid(c: C) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color(color(c));
+    p.anti_alias = true;
+    p
+}
+
+/// A vertical gradient from `top` (at y0) to `bottom` (at y1).
+fn vgrad(y0: f32, y1: f32, top: C, bottom: C) -> Paint<'static> {
+    let shader = LinearGradient::new(
+        Point::from_xy(0.0, y0),
+        Point::from_xy(0.0, y1),
+        vec![
+            GradientStop::new(0.0, color(top)),
+            GradientStop::new(1.0, color(bottom)),
+        ],
+        SpreadMode::Pad,
+        Transform::identity(),
+    )
+    .unwrap_or(Shader::SolidColor(color(top)));
+    Paint {
+        shader,
+        anti_alias: true,
+        ..Paint::default()
+    }
+}
+
+fn mix(a: C, b: C, t: f32) -> C {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    (m(a.0, b.0), m(a.1, b.1), m(a.2, b.2), m(a.3, b.3))
+}
+
+const WHITE: C = (255, 255, 255, 255);
+
+/// A continuous-corner rounded square (superellipse, exponent 5) at (`x`, `y`), side `w`.
+pub fn squircle(x: f32, y: f32, w: f32) -> Option<Path> {
+    let (cx, cy, r) = (x + w / 2.0, y + w / 2.0, w / 2.0);
+    let n = 5.0f32;
+    let steps = 160;
+    let mut pb = PathBuilder::new();
+    for i in 0..steps {
+        let t = i as f32 / steps as f32 * std::f32::consts::TAU;
+        let (c, s) = (t.cos(), t.sin());
+        let px = cx + r * c.signum() * c.abs().powf(2.0 / n);
+        let py = cy + r * s.signum() * s.abs().powf(2.0 / n);
+        if i == 0 {
+            pb.move_to(px, py);
+        } else {
+            pb.line_to(px, py);
+        }
+    }
+    pb.close();
+    pb.finish()
+}
+
+fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
+    let r = r.min(w / 2.0).min(h / 2.0);
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.quad_to(x + w, y, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.quad_to(x + w, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.quad_to(x, y + h, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.quad_to(x, y, x + r, y);
+    pb.close();
+    pb.finish()
+}
+
+fn circle(cx: f32, cy: f32, r: f32) -> Option<Path> {
+    PathBuilder::from_circle(cx, cy, r)
+}
+
+fn poly(pts: &[(f32, f32)]) -> Option<Path> {
+    let (&(x0, y0), rest) = pts.split_first()?;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x0, y0);
+    for &(x, y) in rest {
+        pb.line_to(x, y);
+    }
+    pb.close();
+    pb.finish()
+}
+
+fn open_line(pts: &[(f32, f32)]) -> Option<Path> {
+    let (&(x0, y0), rest) = pts.split_first()?;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x0, y0);
+    for &(x, y) in rest {
+        pb.line_to(x, y);
+    }
+    pb.finish()
+}
+
+/// A canvas in "design units": 100 units across the tile body, mapped onto the pixmap.
+struct Canvas {
+    pm: Pixmap,
+    /// Pixels per unit.
+    k: f32,
+    /// Top-left of the body, in pixels.
+    ox: f32,
+    oy: f32,
+}
+
+impl Canvas {
+    fn t(&self) -> Transform {
+        Transform::from_row(self.k, 0.0, 0.0, self.k, self.ox, self.oy)
+    }
+
+    fn fill(&mut self, path: Option<Path>, paint: &Paint) {
+        if let Some(p) = path {
+            let t = self.t();
+            self.pm.fill_path(&p, paint, FillRule::Winding, t, None);
+        }
+    }
+
+    fn fill_c(&mut self, path: Option<Path>, c: C) {
+        self.fill(path, &solid(c));
+    }
+
+    fn stroke(&mut self, path: Option<Path>, c: C, width: f32) {
+        if let Some(p) = path {
+            let t = self.t();
+            let stroke = Stroke {
+                width,
+                line_cap: tiny_skia::LineCap::Round,
+                line_join: tiny_skia::LineJoin::Round,
+                ..Stroke::default()
+            };
+            self.pm.stroke_path(&p, &solid(c), &stroke, t, None);
+        }
+    }
+}
+
+/// Size of the tile body inside a `size`-pixel icon, and its top-left: the body leaves room
+/// for the drop shadow and keeps every icon on one optical grid.
+fn body_geometry(size: u32) -> (f32, f32, f32) {
+    let s = size as f32;
+    let w = s * 0.84;
+    let x = (s - w) / 2.0;
+    let y = x - s * 0.015;
+    (w, x, y)
+}
+
+fn new_canvas(size: u32) -> Option<Canvas> {
+    let pm = Pixmap::new(size.max(8), size.max(8))?;
+    let (w, x, y) = body_geometry(size.max(8));
+    Some(Canvas {
+        pm,
+        k: w / 100.0,
+        ox: x,
+        oy: y,
+    })
+}
+
+/// The soft shadow under a tile: stacked, slightly larger squircles of low alpha.
+fn shadow(cv: &mut Canvas) {
+    for i in (1..=6).rev() {
+        let g = i as f32 * 0.9;
+        let a = (14 - i * 2).max(2) as u8;
+        cv.fill_c(squircle(-g, -g + 2.2, 100.0 + 2.0 * g), (0, 0, 0, a));
+    }
+}
+
+/// A tile with a vertical gradient, a light inner rim and a shadow.
+fn tile(cv: &mut Canvas, top: C, bottom: C) {
+    shadow(cv);
+    let body = vgrad(0.0, 100.0, top, bottom);
+    cv.fill(squircle(0.0, 0.0, 100.0), &body);
+    // Rim: a faint lighter edge, like light catching the bevel.
+    if let Some(p) = squircle(0.5, 0.5, 99.0) {
+        let t = cv.t();
+        let stroke = Stroke {
+            width: 1.0,
+            ..Stroke::default()
+        };
+        cv.pm
+            .stroke_path(&p, &solid((255, 255, 255, 46)), &stroke, t, None);
+    }
+}
+
+fn finish(cv: Canvas) -> Rgba {
+    let (width, height) = (cv.pm.width(), cv.pm.height());
+    let mut data = Vec::with_capacity((width * height * 4) as usize);
+    for px in cv.pm.pixels() {
+        let c = px.demultiply();
+        data.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+    }
+    Rgba {
+        width,
+        height,
+        data,
+    }
+}
+
+// ---- the artwork ------------------------------------------------------------------------------
+
+/// Draw `art` as a `size`-pixel square icon.
+pub fn render(art: Art, size: u32) -> Option<Rgba> {
+    let mut cv = new_canvas(size)?;
+    match art {
+        Art::Files => files(&mut cv),
+        Art::Folder(kind) => folder(&mut cv, kind),
+        Art::Trash { full } => trash(&mut cv, full),
+        Art::Settings => settings(&mut cv),
+        Art::Notes => notes(&mut cv),
+        Art::Calculator => calculator(&mut cv),
+        Art::Terminal => terminal(&mut cv),
+        Art::Activity => activity(&mut cv),
+        Art::Calendar => calendar(&mut cv),
+        Art::Clock => clock(&mut cv),
+        Art::Photos => photos(&mut cv),
+        Art::Paint => paint_app(&mut cv),
+        Art::Store => store(&mut cv),
+        Art::Camera => camera(&mut cv),
+        Art::Screenshot => screenshot(&mut cv),
+        Art::Launchpad => launchpad(&mut cv),
+    }
+    Some(finish(cv))
+}
+
+fn files(cv: &mut Canvas) {
+    tile(cv, (92, 186, 255, 255), (20, 104, 230, 255));
+    // A white folder, front flap slightly open.
+    cv.fill_c(
+        poly(&[
+            (22.0, 32.0),
+            (42.0, 32.0),
+            (47.0, 38.0),
+            (78.0, 38.0),
+            (78.0, 72.0),
+            (22.0, 72.0),
+        ]),
+        (255, 255, 255, 150),
+    );
+    cv.fill(
+        poly(&[(20.0, 45.0), (80.0, 45.0), (77.0, 74.0), (23.0, 74.0)]),
+        &vgrad(45.0, 74.0, WHITE, (226, 238, 255, 255)),
+    );
+    // A small search-ring on the flap: "find your files".
+    cv.stroke(circle(50.0, 59.0, 6.5), (40, 120, 235, 255), 3.2);
+    cv.stroke(
+        open_line(&[(54.5, 63.5), (60.0, 69.0)]),
+        (40, 120, 235, 255),
+        3.2,
+    );
+}
+
+fn folder(cv: &mut Canvas, kind: FolderKind) {
+    // Folders are not tiles: a soft blue folder with a tab, as a shape of its own.
+    for i in (1..=4).rev() {
+        let g = i as f32;
+        cv.fill_c(
+            rrect(
+                6.0 - g,
+                22.0 - g + 2.0,
+                88.0 + 2.0 * g,
+                66.0 + 2.0 * g,
+                9.0 + g,
+            ),
+            (0, 0, 0, (10 - i * 2) as u8),
+        );
+    }
+    let back = (66, 150, 232, 255);
+    cv.fill(
+        poly(&[
+            (6.0, 26.0),
+            (8.0, 18.0),
+            (36.0, 18.0),
+            (42.0, 24.0),
+            (92.0, 24.0),
+            (94.0, 30.0),
+            (94.0, 60.0),
+            (6.0, 60.0),
+        ]),
+        &vgrad(18.0, 60.0, (104, 178, 245, 255), back),
+    );
+    cv.fill(
+        rrect(6.0, 32.0, 88.0, 56.0, 7.0),
+        &vgrad(32.0, 88.0, (150, 206, 252, 255), (96, 172, 244, 255)),
+    );
+    cv.fill_c(rrect(6.0, 32.0, 88.0, 2.0, 1.0), (255, 255, 255, 120));
+    let ink = (52, 128, 210, 200);
+    let (cx, cy) = (50.0, 61.0);
+    match kind {
+        FolderKind::Plain => {}
+        FolderKind::Downloads => {
+            cv.stroke(open_line(&[(cx, cy - 13.0), (cx, cy + 9.0)]), ink, 5.0);
+            cv.stroke(
+                open_line(&[(cx - 10.0, cy), (cx, cy + 10.0), (cx + 10.0, cy)]),
+                ink,
+                5.0,
+            );
+        }
+        FolderKind::Documents => {
+            cv.stroke(rrect(cx - 10.0, cy - 14.0, 20.0, 27.0, 3.0), ink, 3.6);
+            for dy in [-6.0, 0.0, 6.0] {
+                cv.stroke(
+                    open_line(&[(cx - 5.0, cy + dy), (cx + 5.0, cy + dy)]),
+                    ink,
+                    2.8,
+                );
+            }
+        }
+        FolderKind::Desktop => {
+            cv.stroke(rrect(cx - 15.0, cy - 12.0, 30.0, 19.0, 3.0), ink, 3.6);
+            cv.stroke(
+                open_line(&[(cx - 6.0, cy + 13.0), (cx + 6.0, cy + 13.0)]),
+                ink,
+                3.6,
+            );
+        }
+        FolderKind::Pictures => {
+            cv.stroke(rrect(cx - 15.0, cy - 12.0, 30.0, 24.0, 4.0), ink, 3.6);
+            cv.fill_c(
+                poly(&[
+                    (cx - 11.0, cy + 9.0),
+                    (cx - 3.0, cy - 1.0),
+                    (cx + 3.0, cy + 5.0),
+                    (cx + 7.0, cy + 1.0),
+                    (cx + 12.0, cy + 9.0),
+                ]),
+                ink,
+            );
+            cv.fill_c(circle(cx + 6.0, cy - 5.0, 2.8), ink);
+        }
+        FolderKind::Music => {
+            cv.stroke(
+                open_line(&[
+                    (cx - 6.0, cy + 8.0),
+                    (cx - 6.0, cy - 11.0),
+                    (cx + 9.0, cy - 14.0),
+                    (cx + 9.0, cy + 5.0),
+                ]),
+                ink,
+                3.6,
+            );
+            cv.fill_c(circle(cx - 9.5, cy + 8.0, 4.5), ink);
+            cv.fill_c(circle(cx + 5.5, cy + 5.0, 4.5), ink);
+        }
+        FolderKind::Videos => {
+            cv.stroke(rrect(cx - 15.0, cy - 11.0, 30.0, 22.0, 4.0), ink, 3.6);
+            cv.fill_c(
+                poly(&[(cx - 4.0, cy - 6.0), (cx + 7.0, cy), (cx - 4.0, cy + 6.0)]),
+                ink,
+            );
+        }
+    }
+}
+
+fn trash(cv: &mut Canvas, full: bool) {
+    // A frosted, slightly tapered bin: not a tile, a thing of its own.
+    for i in (1..=5).rev() {
+        let g = i as f32 * 1.2;
+        cv.fill_c(
+            poly(&[
+                (14.0 - g, 16.0),
+                (86.0 + g, 16.0),
+                (80.0 + g, 100.0 + g),
+                (20.0 - g, 100.0 + g),
+            ]),
+            (0, 0, 0, (12 - i * 2) as u8),
+        );
+    }
+    if full {
+        // Paper inside, peeking over the rim.
+        cv.fill_c(
+            poly(&[(24.0, 18.0), (32.0, -2.0), (50.0, 6.0), (46.0, 20.0)]),
+            (252, 252, 252, 255),
+        );
+        cv.fill_c(
+            poly(&[(46.0, 18.0), (60.0, -4.0), (76.0, 8.0), (70.0, 20.0)]),
+            (238, 238, 242, 255),
+        );
+        cv.fill_c(circle(40.0, 12.0, 10.0), (246, 246, 249, 255));
+        for (a, b) in [
+            ((34.0, 6.0), (42.0, 16.0)),
+            ((60.0, 2.0), (65.0, 14.0)),
+            ((43.0, 5.0), (38.0, 14.0)),
+        ] {
+            cv.stroke(open_line(&[a, b]), (196, 198, 208, 255), 1.4);
+        }
+    }
+    let body = poly(&[(16.0, 18.0), (84.0, 18.0), (78.0, 98.0), (22.0, 98.0)]);
+    cv.fill(
+        body,
+        &vgrad(18.0, 98.0, (240, 244, 250, 240), (186, 196, 212, 240)),
+    );
+    // Vertical ribs, with a light edge beside each groove.
+    for i in 0..6 {
+        let x = 26.0 + i as f32 * 9.6;
+        let taper = (x - 50.0) * 0.085;
+        cv.stroke(
+            open_line(&[(x, 30.0), (x - taper, 90.0)]),
+            (124, 136, 156, 190),
+            2.8,
+        );
+        cv.stroke(
+            open_line(&[(x + 2.0, 30.0), (x + 2.0 - taper, 90.0)]),
+            (255, 255, 255, 150),
+            1.2,
+        );
+    }
+    // A sheen down the left side.
+    cv.fill_c(
+        poly(&[(19.0, 26.0), (24.0, 26.0), (27.0, 94.0), (23.0, 94.0)]),
+        (255, 255, 255, 90),
+    );
+    // Rim.
+    cv.fill(
+        rrect(12.0, 14.0, 76.0, 11.0, 5.5),
+        &vgrad(14.0, 25.0, (252, 253, 255, 255), (198, 206, 220, 255)),
+    );
+    cv.stroke(
+        rrect(12.0, 14.0, 76.0, 11.0, 5.5),
+        (128, 138, 156, 180),
+        1.0,
+    );
+}
+
+fn gear(cv: &mut Canvas, cx: f32, cy: f32, r_out: f32, r_in: f32, teeth: usize, c: C) {
+    let mut pb = PathBuilder::new();
+    let n = teeth * 4;
+    for i in 0..n {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        let r = if (i % 4) < 2 { r_out } else { r_in };
+        let (x, y) = (cx + r * a.cos(), cy + r * a.sin());
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+    pb.close();
+    cv.fill_c(pb.finish(), c);
+}
+
+fn settings(cv: &mut Canvas) {
+    tile(cv, (176, 180, 190, 255), (104, 108, 120, 255));
+    cv.fill_c(circle(50.0, 50.0, 37.0), (78, 82, 94, 255));
+    gear(cv, 50.0, 50.0, 34.0, 27.0, 12, (226, 229, 235, 255));
+    cv.fill(
+        circle(50.0, 50.0, 22.0),
+        &vgrad(28.0, 72.0, (150, 155, 166, 255), (98, 102, 114, 255)),
+    );
+    gear(cv, 50.0, 50.0, 17.0, 13.0, 8, (236, 238, 242, 255));
+    cv.fill_c(circle(50.0, 50.0, 6.5), (98, 102, 114, 255));
+}
+
+fn notes(cv: &mut Canvas) {
+    tile(cv, (255, 255, 255, 255), (238, 238, 232, 255));
+    // A clipped band of colour across the top.
+    if let Some(mask) = band_mask(cv, 0.0, 30.0) {
+        let t = cv.t();
+        let p = vgrad(0.0, 30.0, (255, 214, 92, 255), (250, 178, 40, 255));
+        cv.pm.fill_rect(
+            SkRect::from_xywh(0.0, 0.0, 100.0, 30.0).unwrap(),
+            &p,
+            t,
+            Some(&mask),
+        );
+    }
+    for i in 0..5 {
+        let y = 44.0 + i as f32 * 10.0;
+        cv.stroke(
+            open_line(&[(16.0, y), (84.0, y)]),
+            (214, 214, 210, 255),
+            1.6,
+        );
+    }
+    cv.stroke(
+        open_line(&[(16.0, 44.0), (58.0, 44.0)]),
+        (120, 120, 120, 255),
+        2.6,
+    );
+    cv.stroke(
+        open_line(&[(16.0, 54.0), (70.0, 54.0)]),
+        (150, 150, 150, 255),
+        2.6,
+    );
+}
+
+/// A clip mask: the tile body cut to rows `y0..y1` (design units).
+fn band_mask(cv: &Canvas, y0: f32, y1: f32) -> Option<tiny_skia::Mask> {
+    let mut mask = tiny_skia::Mask::new(cv.pm.width(), cv.pm.height())?;
+    let t = cv.t();
+    let body = squircle(0.0, 0.0, 100.0)?;
+    mask.fill_path(&body, FillRule::Winding, true, t);
+    let mut band = tiny_skia::Mask::new(cv.pm.width(), cv.pm.height())?;
+    let rect = PathBuilder::from_rect(SkRect::from_xywh(-1.0, y0, 102.0, y1 - y0)?);
+    band.fill_path(&rect, FillRule::Winding, true, t);
+    // Intersect: keep the body only inside the band.
+    for (m, b) in mask.data_mut().iter_mut().zip(band.data()) {
+        *m = ((*m as u32 * *b as u32) / 255) as u8;
+    }
+    Some(mask)
+}
+
+fn calculator(cv: &mut Canvas) {
+    tile(cv, (255, 176, 92, 255), (240, 110, 48, 255));
+    let ink = WHITE;
+    let w = 6.0;
+    // + − × = in a two-by-two grid, each in a soft lighter cell.
+    for (i, (x, y)) in [(30.0, 30.0), (70.0, 30.0), (30.0, 70.0), (70.0, 70.0)]
+        .iter()
+        .enumerate()
+    {
+        cv.fill_c(
+            rrect(x - 15.0, y - 15.0, 30.0, 30.0, 9.0),
+            (255, 255, 255, 46),
+        );
+        let a = 8.5;
+        match i {
+            0 => {
+                cv.stroke(open_line(&[(x - a, *y), (x + a, *y)]), ink, w);
+                cv.stroke(open_line(&[(*x, y - a), (*x, y + a)]), ink, w);
+            }
+            1 => cv.stroke(open_line(&[(x - a, *y), (x + a, *y)]), ink, w),
+            2 => {
+                let b = a * 0.75;
+                cv.stroke(open_line(&[(x - b, y - b), (x + b, y + b)]), ink, w);
+                cv.stroke(open_line(&[(x - b, y + b), (x + b, y - b)]), ink, w);
+            }
+            _ => {
+                cv.stroke(open_line(&[(x - a, y - 4.0), (x + a, y - 4.0)]), ink, w);
+                cv.stroke(open_line(&[(x - a, y + 4.0), (x + a, y + 4.0)]), ink, w);
+            }
+        }
+    }
+}
+
+fn terminal(cv: &mut Canvas) {
+    tile(cv, (52, 60, 88, 255), (18, 20, 34, 255));
+    cv.fill_c(rrect(10.0, 10.0, 80.0, 80.0, 14.0), (255, 255, 255, 10));
+    let c = (110, 232, 214, 255);
+    cv.stroke(
+        open_line(&[(22.0, 32.0), (38.0, 46.0), (22.0, 60.0)]),
+        c,
+        7.0,
+    );
+    cv.stroke(
+        open_line(&[(46.0, 62.0), (72.0, 62.0)]),
+        (236, 240, 250, 255),
+        7.0,
+    );
+}
+
+fn activity(cv: &mut Canvas) {
+    tile(cv, (46, 50, 58, 255), (20, 22, 26, 255));
+    for i in 1..4 {
+        let y = 22.0 + i as f32 * 16.0;
+        cv.stroke(open_line(&[(14.0, y), (86.0, y)]), (255, 255, 255, 28), 1.2);
+    }
+    let line = [
+        (14.0, 66.0),
+        (28.0, 60.0),
+        (38.0, 70.0),
+        (50.0, 36.0),
+        (60.0, 54.0),
+        (70.0, 30.0),
+        (86.0, 40.0),
+    ];
+    let mut area = line.to_vec();
+    area.push((86.0, 86.0));
+    area.push((14.0, 86.0));
+    cv.fill(
+        poly(&area),
+        &vgrad(30.0, 86.0, (86, 222, 120, 110), (86, 222, 120, 0)),
+    );
+    cv.stroke(open_line(&line), (104, 236, 138, 255), 4.0);
+}
+
+fn calendar(cv: &mut Canvas) {
+    tile(cv, (255, 255, 255, 255), (240, 240, 244, 255));
+    if let Some(mask) = band_mask(cv, 0.0, 26.0) {
+        let t = cv.t();
+        let p = vgrad(0.0, 26.0, (255, 104, 96, 255), (232, 64, 60, 255));
+        cv.pm.fill_rect(
+            SkRect::from_xywh(0.0, 0.0, 100.0, 26.0).unwrap(),
+            &p,
+            t,
+            Some(&mask),
+        );
+    }
+    for r in 0..4 {
+        for c in 0..5 {
+            let (x, y) = (22.0 + c as f32 * 14.0, 40.0 + r as f32 * 13.0);
+            if r == 1 && c == 2 {
+                cv.fill_c(circle(x, y, 6.0), (232, 64, 60, 255));
+            } else {
+                cv.fill_c(circle(x, y, 2.6), (120, 124, 134, 255));
+            }
+        }
+    }
+}
+
+fn clock(cv: &mut Canvas) {
+    tile(cv, (58, 60, 68, 255), (24, 25, 30, 255));
+    cv.fill(
+        circle(50.0, 50.0, 36.0),
+        &vgrad(14.0, 86.0, WHITE, (230, 232, 238, 255)),
+    );
+    for i in 0..12 {
+        let a = i as f32 / 12.0 * std::f32::consts::TAU;
+        let (r0, r1) = if i % 3 == 0 {
+            (26.0, 32.0)
+        } else {
+            (29.0, 32.0)
+        };
+        cv.stroke(
+            open_line(&[
+                (50.0 + r0 * a.sin(), 50.0 - r0 * a.cos()),
+                (50.0 + r1 * a.sin(), 50.0 - r1 * a.cos()),
+            ]),
+            (60, 62, 70, 255),
+            2.2,
+        );
+    }
+    cv.stroke(
+        open_line(&[(50.0, 50.0), (37.0, 40.0)]),
+        (30, 30, 36, 255),
+        4.2,
+    );
+    cv.stroke(
+        open_line(&[(50.0, 50.0), (66.0, 30.0)]),
+        (30, 30, 36, 255),
+        3.0,
+    );
+    cv.stroke(
+        open_line(&[(50.0, 56.0), (50.0, 24.0)]),
+        (255, 120, 40, 255),
+        1.6,
+    );
+    cv.fill_c(circle(50.0, 50.0, 3.0), (255, 120, 40, 255));
+}
+
+fn photos(cv: &mut Canvas) {
+    tile(cv, (126, 200, 255, 255), (64, 132, 238, 255));
+    cv.fill_c(circle(68.0, 32.0, 10.0), (255, 226, 110, 255));
+    cv.fill(
+        poly(&[
+            (8.0, 92.0),
+            (36.0, 46.0),
+            (52.0, 68.0),
+            (64.0, 56.0),
+            (92.0, 92.0),
+        ]),
+        &vgrad(46.0, 92.0, (120, 220, 150, 255), (40, 150, 100, 255)),
+    );
+    cv.fill_c(
+        poly(&[(30.0, 56.0), (36.0, 46.0), (42.0, 55.0), (36.0, 53.0)]),
+        (255, 255, 255, 220),
+    );
+}
+
+fn paint_app(cv: &mut Canvas) {
+    tile(cv, (255, 255, 255, 255), (236, 238, 244, 255));
+    // A palette: rounded blob with a thumb hole and five paint dots.
+    cv.fill(
+        circle(50.0, 52.0, 34.0),
+        &vgrad(18.0, 86.0, (246, 226, 196, 255), (222, 190, 150, 255)),
+    );
+    cv.fill_c(circle(64.0, 66.0, 7.5), (240, 240, 244, 255));
+    for (x, y, c) in [
+        (34.0, 40.0, (240, 76, 76, 255)),
+        (50.0, 30.0, (255, 196, 40, 255)),
+        (67.0, 38.0, (70, 190, 110, 255)),
+        (30.0, 58.0, (64, 132, 238, 255)),
+        (44.0, 70.0, (160, 96, 230, 255)),
+    ] {
+        cv.fill_c(circle(x, y, 6.5), c);
+    }
+}
+
+fn store(cv: &mut Canvas) {
+    tile(cv, (110, 170, 255, 255), (40, 90, 220, 255));
+    // A shopping bag: a wide body, a fold line, two handles.
+    cv.stroke(circle(50.0, 38.0, 12.0), WHITE, 4.0);
+    cv.fill(
+        poly(&[(22.0, 38.0), (78.0, 38.0), (82.0, 82.0), (18.0, 82.0)]),
+        &vgrad(38.0, 82.0, WHITE, (222, 234, 255, 255)),
+    );
+    cv.stroke(
+        open_line(&[(22.0, 46.0), (78.0, 46.0)]),
+        (190, 210, 245, 255),
+        2.0,
+    );
+    cv.fill_c(circle(38.0, 44.0, 2.6), (40, 110, 230, 255));
+    cv.fill_c(circle(62.0, 44.0, 2.6), (40, 110, 230, 255));
+}
+
+fn camera(cv: &mut Canvas) {
+    tile(cv, (96, 100, 112, 255), (44, 46, 54, 255));
+    cv.fill_c(rrect(16.0, 30.0, 68.0, 46.0, 9.0), (30, 32, 38, 255));
+    cv.fill_c(rrect(38.0, 24.0, 24.0, 10.0, 4.0), (30, 32, 38, 255));
+    cv.fill(
+        circle(50.0, 53.0, 17.0),
+        &vgrad(36.0, 70.0, (210, 214, 224, 255), (130, 134, 146, 255)),
+    );
+    cv.fill(
+        circle(50.0, 53.0, 11.0),
+        &vgrad(42.0, 64.0, (40, 70, 140, 255), (10, 18, 40, 255)),
+    );
+    cv.fill_c(circle(46.0, 49.0, 3.0), (255, 255, 255, 170));
+    cv.fill_c(circle(74.0, 38.0, 2.6), (255, 196, 40, 255));
+}
+
+fn screenshot(cv: &mut Canvas) {
+    tile(cv, (196, 150, 255, 255), (120, 70, 220, 255));
+    let w = (255, 255, 255, 255);
+    // Crop corners and a dashed selection.
+    for (x, y, dx, dy) in [
+        (22.0, 22.0, 1.0, 1.0),
+        (78.0, 22.0, -1.0, 1.0),
+        (22.0, 78.0, 1.0, -1.0),
+        (78.0, 78.0, -1.0, -1.0),
+    ] {
+        cv.stroke(
+            open_line(&[(x, y + dy * 14.0), (x, y), (x + dx * 14.0, y)]),
+            w,
+            5.0,
+        );
+    }
+    for i in 0..4 {
+        let x = 38.0 + i as f32 * 7.0;
+        cv.stroke(
+            open_line(&[(x, 50.0), (x + 3.0, 50.0)]),
+            (255, 255, 255, 200),
+            3.0,
+        );
+    }
+}
+
+fn launchpad(cv: &mut Canvas) {
+    tile(cv, (74, 80, 104, 255), (34, 36, 50, 255));
+    let colours = [
+        (255, 102, 92, 255),
+        (255, 186, 64, 255),
+        (100, 214, 120, 255),
+        (78, 164, 255, 255),
+        (176, 120, 255, 255),
+        (255, 120, 190, 255),
+        (90, 210, 220, 255),
+        (255, 150, 80, 255),
+        (150, 200, 90, 255),
+    ];
+    for (i, c) in colours.iter().enumerate() {
+        let (r, col) = (i / 3, i % 3);
+        let (x, y) = (20.0 + col as f32 * 22.0, 20.0 + r as f32 * 22.0);
+        let top = mix(*c, WHITE, 0.25);
+        cv.fill(rrect(x, y, 16.0, 16.0, 5.0), &vgrad(y, y + 16.0, top, *c));
+    }
+}
+
+// ---- other programs' icons on a tile -----------------------------------------------------------
+
+/// The icon's colour: the average of its opaque, saturated pixels (grey pixels count less, so a
+/// logo's brand colour wins over its outline).
+fn dominant(rgba: &[u8]) -> C {
+    let (mut r, mut g, mut b, mut wsum) = (0f64, 0f64, 0f64, 0f64);
+    for px in rgba.chunks_exact(4) {
+        if px[3] < 160 {
+            continue;
+        }
+        let (pr, pg, pb) = (px[0] as f64, px[1] as f64, px[2] as f64);
+        let max = pr.max(pg).max(pb);
+        let min = pr.min(pg).min(pb);
+        let sat = if max > 0.0 { (max - min) / max } else { 0.0 };
+        let w = 0.08 + sat * sat;
+        r += pr * w;
+        g += pg * w;
+        b += pb * w;
+        wsum += w;
+    }
+    if wsum <= 0.0 {
+        return (160, 166, 178, 255);
+    }
+    ((r / wsum) as u8, (g / wsum) as u8, (b / wsum) as u8, 255)
+}
+
+/// How much of its bounding box an icon fills, and that box: a "plated" icon (a coloured
+/// square already, as Store apps ship) fills nearly all of a square box.
+fn coverage(rgba: &[u8], w: u32, h: u32) -> (f32, u32, u32, u32, u32) {
+    let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+    let mut solid_px = 0u32;
+    for y in 0..h {
+        for x in 0..w {
+            let a = rgba[((y * w + x) * 4 + 3) as usize];
+            if a > 24 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+            if a > 200 {
+                solid_px += 1;
+            }
+        }
+    }
+    if x1 < x0 || y1 < y0 {
+        return (0.0, 0, 0, w, h);
+    }
+    let area = ((x1 - x0 + 1) * (y1 - y0 + 1)) as f32;
+    (solid_px as f32 / area, x0, y0, x1 + 1, y1 + 1)
+}
+
+/// Put another program's icon (straight RGBA, `w` × `h`) on a Macoz tile of `size` pixels.
+///
+/// A plated icon (it is already a filled square) is cut to the tile shape and fills it. Any
+/// other icon sits centred on a soft gradient tile tinted with its own colour, so the dock reads
+/// as one family while each app keeps its own logo.
+pub fn on_tile(rgba: &[u8], w: u32, h: u32, size: u32) -> Option<Rgba> {
+    if rgba.len() != (w * h * 4) as usize || w == 0 || h == 0 {
+        return None;
+    }
+    let src = premultiplied(rgba, w, h)?;
+    let mut cv = new_canvas(size)?;
+    let (cov, x0, y0, x1, y1) = coverage(rgba, w, h);
+    let (bw, bh) = ((x1 - x0) as f32, (y1 - y0) as f32);
+    let squareish = bw > 0.0 && (bw / bh - 1.0).abs() < 0.08;
+    if cov > 0.92 && squareish && bw >= w as f32 * 0.7 {
+        shadow(&mut cv);
+        // Fill the body with the icon itself, clipped to the tile.
+        let mut mask = tiny_skia::Mask::new(cv.pm.width(), cv.pm.height())?;
+        mask.fill_path(&squircle(0.0, 0.0, 100.0)?, FillRule::Winding, true, cv.t());
+        let k = cv.k * 100.0 / bw.min(bh);
+        let t = Transform::from_row(k, 0.0, 0.0, k, cv.ox - x0 as f32 * k, cv.oy - y0 as f32 * k);
+        draw_scaled(&mut cv.pm, &src, t, Some(&mask));
+        return Some(finish(cv));
+    }
+    let d = dominant(rgba);
+    let top = mix(d, WHITE, 0.86);
+    let bottom = mix(d, WHITE, 0.66);
+    tile(&mut cv, top, bottom);
+    // The logo at 62% of the tile, by its visible box so padding in the source does not shrink it.
+    let target = 62.0 * cv.k;
+    let k = target / bw.max(bh).max(1.0);
+    let (cx, cy) = (cv.ox + 50.0 * cv.k, cv.oy + 50.0 * cv.k);
+    let t = Transform::from_row(
+        k,
+        0.0,
+        0.0,
+        k,
+        cx - (x0 as f32 + bw / 2.0) * k,
+        cy - (y0 as f32 + bh / 2.0) * k,
+    );
+    draw_scaled(&mut cv.pm, &src, t, None);
+    Some(finish(cv))
+}
+
+fn premultiplied(rgba: &[u8], w: u32, h: u32) -> Option<Pixmap> {
+    let mut data = rgba.to_vec();
+    for px in data.chunks_exact_mut(4) {
+        let a = px[3] as u32;
+        for c in &mut px[..3] {
+            *c = (*c as u32 * a / 255) as u8;
+        }
+    }
+    Pixmap::from_vec(data, tiny_skia::IntSize::from_wh(w, h)?)
+}
+
+fn draw_scaled(dst: &mut Pixmap, src: &Pixmap, t: Transform, mask: Option<&tiny_skia::Mask>) {
+    let paint = PixmapPaint {
+        quality: tiny_skia::FilterQuality::Bicubic,
+        ..PixmapPaint::default()
+    };
+    dst.draw_pixmap(0, 0, src.as_ref(), &paint, t, mask);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_artwork_renders_at_dock_sizes() {
+        for art in Art::ALL.iter().copied().chain([Art::Launchpad]) {
+            for size in [16, 48, 96, 256] {
+                let icon = render(art, size).expect("renders");
+                assert_eq!(icon.data.len(), (size * size * 4) as usize);
+                // Something is drawn, and the corners stay clear (it is a shape, not a square).
+                assert!(icon.data.chunks_exact(4).any(|p| p[3] > 200), "{art:?}");
+                assert_eq!(icon.data[3], 0, "{art:?} top-left corner");
+            }
+        }
+    }
+
+    #[test]
+    fn system_programs_get_original_artwork() {
+        assert_eq!(art_for_app("Microsoft.Windows.Explorer"), Some(Art::Files));
+        assert_eq!(
+            art_for_app("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"),
+            Some(Art::Settings)
+        );
+        assert_eq!(
+            art_for_app("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"),
+            Some(Art::Notes)
+        );
+        assert_eq!(
+            art_for_app("{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\cmd.exe"),
+            Some(Art::Terminal)
+        );
+        assert_eq!(art_for_app("Google.Chrome"), None);
+        assert_eq!(
+            art_for_app(
+                r"{A77F5D77-2E2B-44C3-A6A2-ABA601054A51}\VS\ARM64 Native Tools Command Prompt for VS 2022.lnk"
+            ),
+            Some(Art::Terminal)
+        );
+        assert_eq!(
+            art_for_path(r"C:\Windows\System32\Taskmgr.exe", false),
+            Some(Art::Activity)
+        );
+        assert_eq!(
+            art_for_path(r"C:\Users\a\Downloads", true),
+            Some(Art::Folder(FolderKind::Downloads))
+        );
+        assert_eq!(
+            art_for_path(r"C:\Users\a\Projects\", true),
+            Some(Art::Folder(FolderKind::Plain))
+        );
+        assert_eq!(
+            art_for_path("::{645FF040-5081-101B-9F08-00AA002F954E}", false),
+            Some(Art::Trash { full: false })
+        );
+        assert_eq!(art_for_path(r"C:\a\report.docx", false), None);
+    }
+
+    #[test]
+    fn programs_are_told_from_documents() {
+        assert!(is_program(r"C:\x\App.EXE"));
+        assert!(is_program(r"C:\x\Thing.lnk"));
+        assert!(!is_program(r"C:\x\notes.txt"));
+    }
+
+    #[test]
+    fn a_logo_sits_centred_on_a_tile_tinted_with_its_colour() {
+        // A red disc on transparency.
+        let (w, h) = (32u32, 32u32);
+        let mut src = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
+                if dx * dx + dy * dy < 100.0 {
+                    let i = ((y * w + x) * 4) as usize;
+                    src[i..i + 4].copy_from_slice(&[230, 30, 30, 255]);
+                }
+            }
+        }
+        let out = on_tile(&src, w, h, 128).unwrap();
+        let at = |x: u32, y: u32| {
+            let i = ((y * 128 + x) * 4) as usize;
+            (
+                out.data[i],
+                out.data[i + 1],
+                out.data[i + 2],
+                out.data[i + 3],
+            )
+        };
+        // Centre: the logo. Near the tile edge: a pale red tint. Corner: clear.
+        let c = at(64, 63);
+        assert!(c.0 > 200 && c.1 < 80, "centre {c:?}");
+        let edge = at(64, 22);
+        assert!(
+            edge.3 == 255 && edge.0 > edge.2 && edge.1 > 180,
+            "edge {edge:?}"
+        );
+        assert_eq!(at(0, 0).3, 0);
+    }
+
+    #[test]
+    fn a_plated_icon_fills_the_tile() {
+        let (w, h) = (32u32, 32u32);
+        let src: Vec<u8> = (0..w * h).flat_map(|_| [20, 120, 220, 255]).collect();
+        let out = on_tile(&src, w, h, 128).unwrap();
+        let i = ((22 * 128 + 64) * 4) as usize;
+        assert_eq!(&out.data[i..i + 3], &[20, 120, 220]);
+        assert_eq!(out.data[3], 0);
+    }
+}

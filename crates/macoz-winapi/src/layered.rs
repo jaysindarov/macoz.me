@@ -443,6 +443,26 @@ impl LayeredWindow {
         }
     }
 
+    /// Put the surface at the top of the topmost band (above another of our surfaces it must
+    /// cover), without activating it.
+    pub fn raise(&self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        // SAFETY: our own live window.
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+
     /// Allow `present` to draw again after `set_visible(false)`, without showing anything yet:
     /// the next `present` puts the new frame up and shows the window in one step, so the old
     /// frame never flashes.

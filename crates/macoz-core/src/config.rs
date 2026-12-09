@@ -68,7 +68,9 @@ pub struct Windows {
     pub edge: i32,
     /// Paint other programs' title bars to match Macoz's appearance (Windows 11, no injection).
     pub recolor_titlebars: bool,
-    /// **Experimental.** Red/yellow/green buttons over the focused window's title bar.
+    /// macOS window buttons: red/yellow/green on the focused window, in place of Windows'
+    /// minimize/maximize/close (classic title bars also get a macOS bar with a centred title).
+    /// See `titlebar`. Ctrl+Alt+Shift+T turns them off for the session.
     pub traffic_lights: bool,
     /// The material behind other programs' title bars and frames (Windows 11 22H2 and later).
     /// Needs `recolor_titlebars`; older builds ignore it.
@@ -129,7 +131,7 @@ impl Default for Windows {
             gap: 0,
             edge: 8,
             recolor_titlebars: false,
-            traffic_lights: false,
+            traffic_lights: true,
             backdrop: Backdrop::None,
             blocklist: Vec::new(),
             switcher: true,
@@ -219,6 +221,10 @@ pub struct General {
     pub system_sounds: bool,
     /// Macoz's own original wallpaper. Opt-in; reversible.
     pub wallpaper: bool,
+    /// Macoz's own icon look in the dock, Launchpad, Spotlight, desktop and switcher: original
+    /// artwork for system apps, folders and the Trash, every other app on a rounded tile
+    /// (`icon_art`). Only Macoz's own surfaces change; Windows keeps its icons.
+    pub macoz_icons: bool,
     /// `auto` follows Windows' language; or a code such as `en`, `uz`.
     pub language: String,
     /// The first-run walkthrough has been shown.
@@ -288,7 +294,7 @@ pub enum DockPosition {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            schema: 1,
+            schema: SCHEMA,
             general: General::default(),
             dock: Dock::default(),
             menubar: MenuBar::default(),
@@ -322,6 +328,7 @@ impl Default for General {
             system_cursors: false,
             system_sounds: false,
             wallpaper: false,
+            macoz_icons: true,
             language: "auto".to_string(),
             onboarded: false,
             animations: AnimationSetting::Auto,
@@ -362,6 +369,9 @@ fn default_pins() -> Vec<String> {
     .collect()
 }
 
+/// Current schema. 2: the macOS window buttons left "experimental" and are on by default.
+pub const SCHEMA: u32 = 2;
+
 impl Config {
     /// Load the config, writing a default file if none exists. A malformed file is
     /// backed up next to itself rather than deleted, and defaults are used.
@@ -397,6 +407,12 @@ impl Config {
         let mut config = toml::from_str::<Self>(text).context("parsing config.toml")?;
         if !text.contains("taskbar_imported") {
             config.dock.taskbar_imported = true;
+        }
+        // Before schema 2 the window buttons were an off-by-default experiment; a saved `false`
+        // there was the default, not a choice, so files from then get them like a new install.
+        if config.schema < 2 {
+            config.windows.traffic_lights = true;
+            config.schema = SCHEMA;
         }
         Ok(config)
     }
@@ -487,6 +503,17 @@ mod tests {
             Config::parse(text).unwrap().dock.monitor,
             DockMonitor::Focused
         );
+    }
+
+    #[test]
+    fn schema_1_files_get_the_window_buttons() {
+        let old = "schema = 1\n[windows]\ntraffic_lights = false\n";
+        let config = Config::parse(old).unwrap();
+        assert!(config.windows.traffic_lights);
+        assert_eq!(config.schema, SCHEMA);
+        // A choice made after the change is kept.
+        let new = "schema = 2\n[windows]\ntraffic_lights = false\n";
+        assert!(!Config::parse(new).unwrap().windows.traffic_lights);
     }
 
     #[test]
