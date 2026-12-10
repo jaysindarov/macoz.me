@@ -1,4 +1,4 @@
-# Builds and publishes the installer for x64 and arm64. NOT RUN YET. Signing is optional: with the secrets below
+# Builds and publishes the installer for x64 and arm64. Signing is optional: with the secrets below
 # set, every program and the installer are signed; without them the installer is built unsigned (Windows
 # SmartScreen will warn about it). Run it by pushing a tag like v0.1.0, or by hand (workflow_dispatch).
 name: release
@@ -6,9 +6,14 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+# Publishing the release needs write access; the repository's default workflow token is read-only.
+permissions:
+  contents: write
 jobs:
   windows:
     strategy:
+      # One architecture failing must not cancel the other's build.
+      fail-fast: false
       matrix:
         include:
           - { arch: x64, runs-on: windows-latest }
