@@ -1,7 +1,10 @@
 //! Update channels and version rules (`plan.md` Phase 7).
 //!
-//! A release feed is one small JSON file per place Macoz is published, listing the newest
-//! package on each channel with its SHA-256. This module decides *whether* to update and checks
+//! A release feed is one small JSON file per channel and processor architecture
+//! ([`feed_file`]: `feed-stable-x64.json`, `feed-beta-arm64.json`), listing the newest package
+//! for that architecture with its SHA-256. One file per architecture, so an Arm64 PC is never
+//! offered the x64 installer: both release builds used to write the same `feed-stable.json`, and
+//! the last one uploaded won. This module decides *whether* to update and checks
 //! the download; fetching and installing live elsewhere. Rules: never downgrade, `stable` never
 //! offers a pre-release, `beta` offers whichever of beta and stable is newer.
 
@@ -108,6 +111,30 @@ pub struct Feed {
     pub beta: Option<Release>,
 }
 
+/// The processor architecture name used in release file names (`Macoz-0.1.0-x64.exe`), for a
+/// Rust `target_arch` (`std::env::consts::ARCH`). `None` for one Macoz does not ship.
+pub fn arch_name(target_arch: &str) -> Option<&'static str> {
+    match target_arch {
+        "x86_64" => Some("x64"),
+        "aarch64" => Some("arm64"),
+        _ => None,
+    }
+}
+
+/// The feed file for `channel` on `arch` (an [`arch_name`]): `feed-stable-x64.json`.
+pub fn feed_file(channel: Channel, arch: &str) -> String {
+    let channel = match channel {
+        Channel::Stable => "stable",
+        Channel::Beta => "beta",
+    };
+    format!("feed-{channel}-{arch}.json")
+}
+
+/// The feed file this build reads, `None` on an architecture Macoz does not ship.
+pub fn own_feed_file(channel: Channel) -> Option<String> {
+    arch_name(std::env::consts::ARCH).map(|a| feed_file(channel, a))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Decision {
     UpToDate,
@@ -183,6 +210,19 @@ mod tests {
             size: 10,
             notes: String::new(),
         }
+    }
+
+    #[test]
+    fn each_architecture_has_its_own_feed() {
+        assert_eq!(arch_name("x86_64"), Some("x64"));
+        assert_eq!(arch_name("aarch64"), Some("arm64"));
+        assert_eq!(arch_name("x86"), None);
+        assert_eq!(feed_file(Channel::Stable, "x64"), "feed-stable-x64.json");
+        assert_eq!(feed_file(Channel::Beta, "arm64"), "feed-beta-arm64.json");
+        assert_ne!(
+            feed_file(Channel::Stable, "x64"),
+            feed_file(Channel::Stable, "arm64")
+        );
     }
 
     #[test]

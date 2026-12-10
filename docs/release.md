@@ -7,9 +7,9 @@ This is the plan for the parts of a release that need things this repository doe
 
 `scripts\package.ps1 -Arch arm64|x64 [-Sign] [-Channel stable|beta] [-BaseUrl ...]` builds the
 workspace, appends the program files to `macoz-setup.exe` with `macoz-pack`, optionally signs
-everything, and writes `dist\Macoz-<version>-<arch>.exe` and `dist\feed-<channel>.json`.
-`.github/workflows/release.yml` runs the same on tags (**not yet run**: it needs the secrets
-below). `.github/workflows/ci.yml` runs format, lint, tests and the guard scripts.
+everything, and writes `dist\Macoz-<version>-<arch>.exe` and `dist\feed-<channel>-<arch>.json` (one feed per architecture, so the two builds never overwrite each other).
+`.github/workflows/release.yml` runs the same on tags and publishes the GitHub release (first run:
+v0.1.0, unsigned; with the secrets below it signs). `.github/workflows/ci.yml` runs format, lint, tests and the guard scripts.
 
 ## Code signing (not done: needs a certificate)
 

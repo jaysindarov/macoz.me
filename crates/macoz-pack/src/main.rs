@@ -5,7 +5,8 @@
 //!                    [--channel stable|beta] [--notes TEXT]
 //!
 //! `setup` appends the files to the installer program so the result is one `.exe`. `feed` prints
-//! the release-feed JSON entry (with the package's SHA-256 and size) for the update channel.
+//! the release-feed JSON entry (with the package's SHA-256 and size) for the update channel;
+//! `scripts/package.ps1` saves it per architecture (`update::feed_file`).
 
 #![forbid(unsafe_code)]
 
