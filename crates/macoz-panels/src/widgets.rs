@@ -213,10 +213,6 @@ impl Scene<'_> {
     }
 }
 
-const CARD: Rgba = (255, 255, 255, 26);
-const GREEN: Rgba = (48, 209, 88, 255);
-const RED: Rgba = (255, 69, 58, 255);
-
 pub fn draw_widgets(pm: &mut Pixmap, fonts: &mut Fonts, sc: &Scene) {
     let s = sc.scale;
     for p in sc.placed {
@@ -230,13 +226,24 @@ pub fn draw_widgets(pm: &mut Pixmap, fonts: &mut Fonts, sc: &Scene) {
             p.bounds.h,
         );
         let lifted = sc.dragging.is_some_and(|(from, _)| from == p.index);
-        fill_round(
-            pm,
-            b,
-            18.0,
-            if lifted { (255, 255, 255, 12) } else { CARD },
-            s,
-        );
+        // Each kind of widget has its own card, as on macOS: blue glass for the battery, dark
+        // for the calendar, slate for the weather, navy behind the clock face, white for the
+        // digital clock, and the photo itself edge to edge.
+        let tint: Option<Rgba> = match spec.kind {
+            WidgetKind::Battery => Some((28, 74, 128, 170)),
+            WidgetKind::Calendar => Some((36, 36, 38, 228)),
+            WidgetKind::Weather => Some((44, 54, 70, 222)),
+            WidgetKind::AnalogClock => Some((24, 52, 92, 168)),
+            WidgetKind::FlipClock => Some((246, 246, 248, 252)),
+            WidgetKind::NowPlaying => Some((36, 36, 38, 228)),
+            WidgetKind::Photos => sc.data.photo.is_none().then_some((36, 36, 38, 228)),
+        };
+        if let Some(mut tint) = tint {
+            if lifted {
+                tint.3 /= 2;
+            }
+            card(pm, b, tint, s);
+        }
         if sc.dragging.is_some_and(|(_, to)| to == Some(p.index)) {
             fill_round(pm, b, 18.0, (10, 132, 255, 70), s);
         }
@@ -256,7 +263,11 @@ pub fn draw_widgets(pm: &mut Pixmap, fonts: &mut Fonts, sc: &Scene) {
     if sc.editing {
         for (kind, c) in sc.chips {
             let cb = Box2::new(c.x + sc.origin.0, c.y + sc.origin.1, c.w, c.h);
-            fill_round(pm, cb, 14.0, TILE_OFF, s);
+            if macoz_ui::glass::has_backdrop() {
+                macoz_ui::glass::glass(pm, cb, 14.0, macoz_ui::glass::TINT_CARD, s);
+            } else {
+                fill_round(pm, cb, 14.0, TILE_OFF, s);
+            }
             fill_circle(
                 pm,
                 (cb.x + 14.0) * s,
@@ -350,63 +361,150 @@ fn centred(
     text(pm, fonts, label, cx - w / 2.0, cy, size_px, alpha, max_w);
 }
 
+// --- Shared look -----------------------------------------------------------------------------
+
+/// Corner radius of a widget, as on macOS.
+pub const WIDGET_RADIUS: f32 = 22.0;
+
+/// A widget's card: glass tinted `tint` (or solid where there is no backdrop), with a faint
+/// darkening towards the bottom for depth.
+fn card(pm: &mut Pixmap, b: Box2, tint: Rgba, s: f32) {
+    macoz_ui::glass::glass(pm, b, WIDGET_RADIUS, tint, s);
+    if let Some(p) = rounded(b.x * s, b.y * s, b.w * s, b.h * s, WIDGET_RADIUS * s) {
+        let shader = tiny_skia::LinearGradient::new(
+            tiny_skia::Point::from_xy(0.0, b.y * s),
+            tiny_skia::Point::from_xy(0.0, (b.y + b.h) * s),
+            vec![
+                tiny_skia::GradientStop::new(0.0, tiny_skia::Color::from_rgba8(255, 255, 255, 10)),
+                tiny_skia::GradientStop::new(1.0, tiny_skia::Color::from_rgba8(0, 0, 0, 36)),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        );
+        if let Some(shader) = shader {
+            let p2 = tiny_skia::Paint {
+                shader,
+                anti_alias: true,
+                ..tiny_skia::Paint::default()
+            };
+            pm.fill_path(&p, &p2, FillRule::Winding, Transform::identity(), None);
+        }
+    }
+}
+
+/// Text in `c`, made heavier by drawing it twice a hair apart (the system font has one weight).
+#[allow(clippy::too_many_arguments)]
+fn bold(
+    pm: &mut Pixmap,
+    fonts: &mut Fonts,
+    t: &str,
+    x: f32,
+    cy: f32,
+    px: f32,
+    c: Rgba,
+    max_w: f32,
+) {
+    text_rgb(pm, fonts, t, x, cy, px, c, max_w);
+    text_rgb(pm, fonts, t, x + px * 0.04, cy, px, c, max_w);
+}
+
+/// [`bold`], centred on `cx`.
+#[allow(clippy::too_many_arguments)]
+fn bold_centred(
+    pm: &mut Pixmap,
+    fonts: &mut Fonts,
+    t: &str,
+    cx: f32,
+    cy: f32,
+    px: f32,
+    c: Rgba,
+    max_w: f32,
+) {
+    let w = fonts.measure(t, px).min(max_w);
+    bold(pm, fonts, t, cx - w / 2.0, cy, px, c, max_w);
+}
+
+const WHITE: Rgba = (255, 255, 255, 255);
+const SOFT: Rgba = (255, 255, 255, 150);
+const WEEKEND: Rgba = (142, 142, 147, 255);
+const MAC_RED: Rgba = (255, 69, 58, 255);
+const RAIN_BLUE: Rgba = (100, 210, 255, 255);
+
+/// How much bigger than a small widget (about 171 × 150) this box is.
+fn zoom(b: Box2) -> f32 {
+    (b.w / 171.0).min(b.h / 150.0).max(0.6)
+}
+
 // --- Calendar --------------------------------------------------------------------------------
 
-fn calendar(pm: &mut Pixmap, fonts: &mut Fonts, b: Box2, size: Size, sc: &Scene) {
+fn calendar(pm: &mut Pixmap, fonts: &mut Fonts, b: Box2, _size: Size, sc: &Scene) {
     let s = sc.scale;
     let t = sc.now;
-    let head = if size == Size::Large { 30.0 } else { 22.0 };
-    text(
+    let z = zoom(b);
+    let pad = 13.0 * z;
+    // DECEMBER, in red capitals.
+    let month = month_title(t.year, t.month)
+        .split(' ')
+        .next()
+        .unwrap_or_default()
+        .to_uppercase();
+    bold(
         pm,
         fonts,
-        &month_title(t.year, t.month),
-        (b.x + 14.0 + sc.edit_inset()) * s,
-        (b.y + head / 2.0 + 6.0) * s,
-        sc.size_px * if size == Size::Large { 1.1 } else { 0.95 },
-        255,
-        (b.w - 28.0) * s,
+        &month,
+        (b.x + pad + sc.edit_inset()) * s,
+        (b.y + 17.0 * z) * s,
+        11.5 * z * s,
+        MAC_RED,
+        (b.w - 2.0 * pad) * s,
     );
-    let grid_top = b.y + head + 10.0;
-    let rows = 7.0; // headings and six weeks
-    let row_h = (b.y + b.h - 6.0 - grid_top) / rows;
-    let col_w = (b.w - 20.0) / 7.0;
-    let small = sc.size_px * if size == Size::Large { 0.92 } else { 0.76 };
+    let grid = month_grid(t.year, t.month, sc.first_weekday);
+    let weeks = grid
+        .iter()
+        .filter(|w| w.iter().any(|d| d.is_some()))
+        .count()
+        .max(4);
+    let top = b.y + 36.0 * z;
+    let row_h = ((b.y + b.h - 10.0 * z - top) / (weeks as f32 + 1.0)).min(22.0 * z);
+    let col_w = (b.w - 2.0 * pad + 6.0 * z) / 7.0;
+    let left = b.x + pad - 3.0 * z;
+    let px = 11.0 * z * s;
+    let weekend = |c: usize| matches!((sc.first_weekday as usize + c) % 7, 0 | 6);
     for (i, h) in weekday_headings(sc.first_weekday).iter().enumerate() {
-        centred(
+        bold_centred(
             pm,
             fonts,
             h,
-            (b.x + 10.0 + col_w * (i as f32 + 0.5)) * s,
-            (grid_top + row_h / 2.0) * s,
-            small,
-            120,
+            (left + col_w * (i as f32 + 0.5)) * s,
+            (top + row_h / 2.0) * s,
+            px,
+            if weekend(i) { WEEKEND } else { WHITE },
             col_w * s,
         );
     }
-    let grid = month_grid(t.year, t.month, sc.first_weekday);
-    for (r, week) in grid.iter().enumerate() {
+    for (r, week) in grid.iter().take(weeks).enumerate() {
         for (c, day) in week.iter().enumerate() {
             let Some(day) = day else { continue };
-            let cx = (b.x + 10.0 + col_w * (c as f32 + 0.5)) * s;
-            let cy = (grid_top + row_h * (r as f32 + 1.5)) * s;
+            let cx = (left + col_w * (c as f32 + 0.5)) * s;
+            let cy = (top + row_h * (r as f32 + 1.5)) * s;
             let today = *day == t.day;
             if today {
                 fill_circle(
                     pm,
                     cx,
                     cy,
-                    (row_h * 0.5).min(col_w * 0.5) * s * 0.95,
-                    TILE_ON,
+                    (row_h * 0.5).min(col_w * 0.5) * s * 0.98,
+                    MAC_RED,
                 );
             }
-            centred(
+            bold_centred(
                 pm,
                 fonts,
                 &day.to_string(),
                 cx,
                 cy,
-                small,
-                if today { 255 } else { 215 },
+                px,
+                if today || !weekend(c) { WHITE } else { WEEKEND },
                 col_w * s,
             );
         }
@@ -415,44 +513,67 @@ fn calendar(pm: &mut Pixmap, fonts: &mut Fonts, b: Box2, size: Size, sc: &Scene)
 
 // --- Clocks ----------------------------------------------------------------------------------
 
-fn analog_face(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, t: LocalTime, s: f32) {
-    fill_circle(pm, cx, cy, r, (255, 255, 255, 22));
-    for i in 0..12 {
-        let a = (i as f32 * 30.0).to_radians();
-        let long = i % 3 == 0;
-        let (r0, r1) = (r * if long { 0.82 } else { 0.9 }, r * 0.96);
+/// A white clock face with numerals, minute ticks, black hands and an orange second hand.
+fn analog_face(pm: &mut Pixmap, fonts: &mut Fonts, cx: f32, cy: f32, r: f32, t: LocalTime, s: f32) {
+    fill_circle(pm, cx, cy, r, WHITE);
+    let ink: Rgba = (20, 20, 22, 255);
+    for i in 0..60 {
+        let a = (i as f32 * 6.0).to_radians();
+        let hour = i % 5 == 0;
+        let (r0, r1) = (r * if hour { 0.86 } else { 0.9 }, r * 0.95);
         line(
             pm,
             &[
                 (cx + r0 * a.sin(), cy - r0 * a.cos()),
                 (cx + r1 * a.sin(), cy - r1 * a.cos()),
             ],
-            (255, 255, 255, if long { 220 } else { 110 }),
-            (if long { 1.8 } else { 1.0 }) * s,
+            if hour { ink } else { (20, 20, 22, 120) },
+            (if hour { 1.6 } else { 0.9 }) * s,
+        );
+    }
+    for n in 1..=12 {
+        let a = (n as f32 * 30.0).to_radians();
+        let rr = r * 0.7;
+        bold_centred(
+            pm,
+            fonts,
+            &n.to_string(),
+            cx + rr * a.sin(),
+            cy - rr * a.cos(),
+            r * 0.24,
+            ink,
+            r,
         );
     }
     let minutes = f32::from(t.minute) + f32::from(t.second) / 60.0;
     let hours = f32::from(t.hour % 12) + minutes / 60.0;
-    let hand = |pm: &mut Pixmap, turns: f32, len: f32, w: f32, c: Rgba| {
+    let hand = |pm: &mut Pixmap, turns: f32, len: f32, tail: f32, w: f32, c: Rgba| {
         let a = (turns * 360.0).to_radians();
         line(
             pm,
-            &[(cx, cy), (cx + r * len * a.sin(), cy - r * len * a.cos())],
+            &[
+                (cx - r * tail * a.sin(), cy + r * tail * a.cos()),
+                (cx + r * len * a.sin(), cy - r * len * a.cos()),
+            ],
             c,
             w,
         );
     };
-    hand(pm, hours / 12.0, 0.5, 3.4 * s, INK);
-    hand(pm, minutes / 60.0, 0.78, 2.4 * s, INK);
-    fill_circle(pm, cx, cy, 3.0 * s, (255, 159, 10, 255));
+    hand(pm, hours / 12.0, 0.5, 0.0, r * 0.075, ink);
+    hand(pm, minutes / 60.0, 0.8, 0.0, r * 0.055, ink);
+    fill_circle(pm, cx, cy, r * 0.06, ink);
+    let orange: Rgba = (255, 149, 0, 255);
+    hand(pm, f32::from(t.second) / 60.0, 0.86, 0.16, r * 0.02, orange);
+    fill_circle(pm, cx, cy, r * 0.035, orange);
 }
 
 fn analog_clock(pm: &mut Pixmap, fonts: &mut Fonts, b: Box2, size: Size, sc: &Scene) {
     let s = sc.scale;
-    let r = (b.h / 2.0 - 12.0).min(b.w / 2.0 - 12.0);
+    let r = (b.h / 2.0 - 11.0).min(b.w / 2.0 - 11.0);
     if size == Size::Small {
         analog_face(
             pm,
+            fonts,
             (b.x + b.w / 2.0) * s,
             (b.y + b.h / 2.0) * s,
             r * s,
@@ -463,13 +584,14 @@ fn analog_clock(pm: &mut Pixmap, fonts: &mut Fonts, b: Box2, size: Size, sc: &Sc
     }
     analog_face(
         pm,
-        (b.x + 14.0 + r) * s,
+        fonts,
+        (b.x + 12.0 + r) * s,
         (b.y + b.h / 2.0) * s,
         r * s,
         sc.now,
         s,
     );
-    let x = (b.x + 14.0 + 2.0 * r + 18.0) * s;
+    let x = (b.x + 12.0 + 2.0 * r + 18.0) * s;
     let t = sc.now;
     let (h12, suffix) = if macoz_winapi::clock_power::uses_24h() {
         (u32::from(t.hour), "")
@@ -483,17 +605,18 @@ fn analog_clock(pm: &mut Pixmap, fonts: &mut Fonts, b: Box2, size: Size, sc: &Sc
             if t.hour < 12 { " AM" } else { " PM" },
         )
     };
-    text(
+    let max_w = b.x * s + (b.w - 14.0) * s - x;
+    bold(
         pm,
         fonts,
         &format!("{h12}:{:02}{suffix}", t.minute),
         x,
-        (b.y + b.h / 2.0 - 8.0) * s,
-        sc.size_px * 2.0,
-        255,
-        b.x * s + (b.w - 14.0) * s - x,
+        (b.y + b.h / 2.0 - 10.0) * s,
+        30.0 * s,
+        WHITE,
+        max_w,
     );
-    text(
+    text_rgb(
         pm,
         fonts,
         &format!(
@@ -511,132 +634,175 @@ fn analog_clock(pm: &mut Pixmap, fonts: &mut Fonts, b: Box2, size: Size, sc: &Sc
         ),
         x,
         (b.y + b.h / 2.0 + 18.0) * s,
-        sc.size_px * 0.95,
-        170,
-        b.x * s + (b.w - 14.0) * s - x,
+        13.0 * s,
+        SOFT,
+        max_w,
     );
 }
 
+/// The point where a ray from the centre of `b` at angle `a` (0 = up, clockwise) meets `b`.
+fn ray_to_edge(b: (f32, f32, f32, f32), a: f32) -> (f32, f32) {
+    let (x, y, w, h) = b;
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let (dx, dy) = (a.sin(), -a.cos());
+    let tx = if dx.abs() > 1e-6 {
+        (w / 2.0) / dx.abs()
+    } else {
+        f32::MAX
+    };
+    let ty = if dy.abs() > 1e-6 {
+        (h / 2.0) / dy.abs()
+    } else {
+        f32::MAX
+    };
+    let t = tx.min(ty);
+    (cx + dx * t, cy + dy * t)
+}
+
+/// The digital clock: a white card, a ring of minute ticks along its edge (the passed minutes
+/// darker) and the time in big heavy digits.
 fn flip_clock(pm: &mut Pixmap, fonts: &mut Fonts, b: Box2, sc: &Scene) {
     let s = sc.scale;
     let t = sc.now;
-    let (hour, suffix) = if sc.layout.settings.flip_24h {
-        (u32::from(t.hour), None)
+    let hour = if sc.layout.settings.flip_24h {
+        u32::from(t.hour)
+    } else if t.hour % 12 == 0 {
+        12
     } else {
-        (
-            if t.hour % 12 == 0 {
-                12
-            } else {
-                u32::from(t.hour % 12)
-            },
-            Some(if t.hour < 12 { "AM" } else { "PM" }),
-        )
+        u32::from(t.hour % 12)
     };
-    let digits = [format!("{hour:02}"), format!("{:02}", t.minute)];
-    let (cw, ch) = (112.0, 104.0);
-    let gap = 14.0;
-    let left = b.x + (b.w - (2.0 * cw + gap)) / 2.0;
-    let top = b.y + (b.h - ch) / 2.0;
-    for (i, d) in digits.iter().enumerate() {
-        let card = Box2::new(left + i as f32 * (cw + gap), top, cw, ch);
-        fill_round(pm, card, 12.0, (20, 20, 22, 255), s);
-        centred(
-            pm,
-            fonts,
-            d,
-            (card.x + cw / 2.0) * s,
-            (card.y + ch / 2.0) * s,
-            sc.size_px * 5.2,
-            255,
-            cw * s,
+    let inset = 9.0;
+    let edge = (
+        (b.x + inset) * s,
+        (b.y + inset) * s,
+        (b.w - 2.0 * inset) * s,
+        (b.h - 2.0 * inset) * s,
+    );
+    let inner = (
+        edge.0 + 9.0 * s,
+        edge.1 + 9.0 * s,
+        edge.2 - 18.0 * s,
+        edge.3 - 18.0 * s,
+    );
+    for i in 0..60 {
+        let a = (i as f32 * 6.0).to_radians();
+        let major = i % 5 == 0;
+        let (x1, y1) = ray_to_edge(edge, a);
+        let (x0, y0) = ray_to_edge(
+            if major {
+                inner
+            } else {
+                (
+                    inner.0 + 3.0 * s,
+                    inner.1 + 3.0 * s,
+                    inner.2 - 6.0 * s,
+                    inner.3 - 6.0 * s,
+                )
+            },
+            a,
         );
-        // The hinge.
+        let passed = i <= usize::from(t.second);
         line(
             pm,
-            &[
-                (card.x * s, (card.y + ch / 2.0) * s),
-                ((card.x + cw) * s, (card.y + ch / 2.0) * s),
-            ],
-            (0, 0, 0, 200),
-            2.0 * s,
+            &[(x0, y0), (x1, y1)],
+            if passed {
+                (28, 28, 30, 255)
+            } else {
+                (28, 28, 30, 70)
+            },
+            (if major { 1.8 } else { 1.1 }) * s,
         );
     }
-    if let Some(sfx) = suffix {
-        text(
+    let label = format!("{hour:02}:{:02}", t.minute);
+    let max_w = (b.w - 34.0) * s;
+    let mut px = (b.h * 0.5) * s;
+    let w = fonts.measure(&label, px);
+    if w > max_w {
+        px *= max_w / w;
+    }
+    let ink = (24, 24, 26, 255);
+    let w = fonts.measure(&label, px);
+    let x = (b.x + b.w / 2.0) * s - w / 2.0;
+    let cy = (b.y + b.h / 2.0 + 3.0) * s;
+    for k in 0..3 {
+        text_rgb(
             pm,
             fonts,
-            sfx,
-            (left + 2.0 * cw + gap - 26.0) * s,
-            (top + ch + 10.0) * s,
-            sc.size_px * 0.8,
-            150,
-            40.0 * s,
+            &label,
+            x + k as f32 * px * 0.025,
+            cy,
+            px,
+            ink,
+            max_w + px,
         );
     }
 }
 
 // --- Batteries -------------------------------------------------------------------------------
 
-#[allow(clippy::too_many_arguments)] // a drawing primitive
-fn ring(
+/// A laptop drawn in lines, centred on (`cx`, `cy`), `w` wide.
+fn laptop_glyph(pm: &mut Pixmap, cx: f32, cy: f32, w: f32, c: Rgba, s: f32) {
+    let h = w * 0.62;
+    if let Some(p) = rounded(cx - w * 0.38, cy - h * 0.55, w * 0.76, h * 0.8, w * 0.06) {
+        pm.stroke_path(&p, &paint(c), &stroke(1.8 * s), Transform::identity(), None);
+    }
+    line(
+        pm,
+        &[(cx - w * 0.5, cy + h * 0.33), (cx + w * 0.5, cy + h * 0.33)],
+        c,
+        2.2 * s,
+    );
+}
+
+/// A battery ring: a track, the charge in green (red when low), a device glyph inside and a
+/// small bolt on top while charging.
+fn battery_ring(
     pm: &mut Pixmap,
-    fonts: &mut Fonts,
     cx: f32,
     cy: f32,
     r: f32,
     percent: Option<u8>,
     charging: bool,
-    label: &str,
-    sc: &Scene,
+    s: f32,
 ) {
-    let s = sc.scale;
-    arc(pm, cx, cy, r, 0.0, 359.9, TRACK, 4.5 * s);
-    let center = match percent {
-        Some(p) => {
-            let c = if charging || p > 20 { GREEN } else { RED };
-            arc(
-                pm,
-                cx,
-                cy,
-                r,
-                90.0,
-                90.0 - 359.9 * f32::from(p.min(100)) / 100.0,
-                c,
-                4.5 * s,
-            );
-            format!("{p}")
-        }
-        None => "?".to_string(),
-    };
-    centred(
-        pm,
-        fonts,
-        &center,
-        cx,
-        cy,
-        sc.size_px * if r > 24.0 * s { 1.25 } else { 1.05 },
-        255,
-        r * 1.6,
-    );
-    centred(
-        pm,
-        fonts,
-        &if percent.is_none() && !label.is_empty() {
-            format!("{label} \u{b7} unknown")
+    let w = r * 0.24;
+    arc(pm, cx, cy, r, 0.0, 359.9, (255, 255, 255, 46), w);
+    if let Some(p) = percent {
+        let c = if charging || p > 20 {
+            (48, 209, 88, 255)
         } else {
-            label.to_string()
-        },
-        cx,
-        cy + r + 12.0 * s,
-        sc.size_px * 0.74,
-        150,
-        r * 3.4,
-    );
+            MAC_RED
+        };
+        arc(
+            pm,
+            cx,
+            cy,
+            r,
+            90.0,
+            90.0 - 359.9 * f32::from(p.min(100)) / 100.0,
+            c,
+            w,
+        );
+    }
+    laptop_glyph(pm, cx, cy, r * 0.95, WHITE, s);
+    if charging {
+        let (bx, by, k) = (cx, cy - r, r * 0.22);
+        line(
+            pm,
+            &[
+                (bx + k * 0.3, by - k),
+                (bx - k * 0.4, by + k * 0.1),
+                (bx + k * 0.4, by - k * 0.1),
+                (bx - k * 0.3, by + k),
+            ],
+            (48, 209, 88, 255),
+            1.8 * s,
+        );
+    }
 }
 
 fn battery(pm: &mut Pixmap, fonts: &mut Fonts, b: Box2, size: Size, sc: &Scene) {
     let s = sc.scale;
-    title(pm, fonts, b, "Batteries", sc);
     let mut items: Vec<(String, Option<u8>, bool)> = Vec::new();
     if let Some(l) = sc.data.laptop {
         items.push(("This PC".into(), l.percent, l.charging));
@@ -644,48 +810,69 @@ fn battery(pm: &mut Pixmap, fonts: &mut Fonts, b: Box2, size: Size, sc: &Scene) 
     for (name, level) in &sc.data.peripherals {
         items.push((name.clone(), *level, false));
     }
-    if items.is_empty() {
-        text(
+    if size == Size::Small || items.len() <= 1 {
+        // One big ring and the percentage underneath, as macOS shows its own battery.
+        let (pct, charging) = items.first().map_or((None, false), |i| (i.1, i.2));
+        let r = 30.0;
+        battery_ring(
             pm,
-            fonts,
-            "No batteries",
-            (b.x + 14.0) * s,
-            (b.y + b.h / 2.0) * s,
-            sc.size_px * 0.95,
-            150,
-            (b.w - 28.0) * s,
+            (b.x + 14.0 + r + sc.edit_inset()) * s,
+            (b.y + 14.0 + r) * s,
+            r * s,
+            pct,
+            charging,
+            s,
         );
+        if let Some(p) = pct {
+            text_rgb(
+                pm,
+                fonts,
+                &format!("{p}%"),
+                (b.x + 12.0) * s,
+                (b.y + b.h - 34.0) * s,
+                44.0 * s,
+                WHITE,
+                (b.w - 20.0) * s,
+            );
+        }
+        if items.is_empty() {
+            text_rgb(
+                pm,
+                fonts,
+                "No battery",
+                (b.x + 14.0) * s,
+                (b.y + b.h - 30.0) * s,
+                17.0 * s,
+                SOFT,
+                (b.w - 28.0) * s,
+            );
+        }
         return;
     }
-    let (per_row, rows) = match size {
-        Size::Small => (2, 1),
-        Size::Medium => (4, 1),
-        Size::Large => (4, 2),
+    let per_row = if size == Size::Large {
+        4
+    } else {
+        items.len().min(4)
     };
-    let area_top = b.y + 30.0;
-    let row_h = (b.h - 34.0) / rows as f32;
-    let r = ((b.w - 20.0) / per_row as f32 / 2.0 - 8.0)
-        .min(row_h / 2.0 - 14.0)
-        .min(30.0);
+    let rows = if size == Size::Large { 2 } else { 1 };
+    let row_h = (b.h - 16.0) / rows as f32;
+    let col = (b.w - 16.0) / per_row as f32;
+    let r = (col / 2.0 - 12.0).min(row_h / 2.0 - 18.0).min(30.0);
     for (i, (name, level, charging)) in items.iter().take(per_row * rows).enumerate() {
-        let (col, row) = (i % per_row, i / per_row);
-        let cx = b.x + 10.0 + (b.w - 20.0) / per_row as f32 * (col as f32 + 0.5);
-        let cy = area_top + row_h * row as f32 + row_h / 2.0 - 6.0;
-        let short = if name.chars().count() > 12 {
-            name.chars().take(11).collect::<String>() + "\u{2026}"
-        } else {
-            name.clone()
-        };
-        ring(
+        let (c, row) = (i % per_row, i / per_row);
+        let cx = b.x + 8.0 + col * (c as f32 + 0.5);
+        let cy = b.y + 8.0 + row_h * row as f32 + row_h / 2.0 - 10.0;
+        battery_ring(pm, cx * s, cy * s, r * s, *level, *charging, s);
+        let label = level.map_or_else(|| name.clone(), |p| format!("{p}%"));
+        bold_centred(
             pm,
             fonts,
+            &label,
             cx * s,
-            cy * s,
-            r * s,
-            *level,
-            *charging,
-            &short,
-            sc,
+            (cy + r + 16.0) * s,
+            13.0 * s,
+            WHITE,
+            col * s,
         );
     }
 }
@@ -766,91 +953,158 @@ pub fn glyph_condition(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, cond: Conditio
 fn weather(pm: &mut Pixmap, fonts: &mut Fonts, b: Box2, size: Size, sc: &Scene) {
     let s = sc.scale;
     let pad = 14.0;
+    let place = if sc.layout.settings.weather_place.trim().is_empty() {
+        "My Location".to_string()
+    } else {
+        sc.layout.settings.weather_place.trim().to_string()
+    };
+    let x = b.x + pad + sc.edit_inset();
     match &sc.data.weather {
         WeatherState::Ready(w) => {
-            glyph_condition(
+            let left_w = if size == Size::Small {
+                b.w - 2.0 * pad
+            } else {
+                b.w * 0.42 - pad
+            };
+            bold(
                 pm,
-                (b.x + pad + 14.0) * s,
-                (b.y + 30.0) * s,
-                15.0 * s,
-                w.condition,
+                fonts,
+                &place,
+                x * s,
+                (b.y + 20.0) * s,
+                14.0 * s,
+                WHITE,
+                left_w * s,
             );
-            text(
+            text_rgb(
                 pm,
                 fonts,
                 &degrees(w.temperature),
-                (b.x + pad) * s,
-                (b.y + 72.0) * s,
-                sc.size_px * 2.7,
-                255,
-                100.0 * s,
+                x * s,
+                (b.y + 56.0) * s,
+                44.0 * s,
+                WHITE,
+                left_w * s,
             );
-            text(
+            // What tomorrow brings, under a small glyph, as macOS words it.
+            let (glyph, words) = match w.daily.get(1) {
+                Some(d) => (
+                    d.condition,
+                    format!(
+                        "{} tomorrow",
+                        w.daily.get(1).map_or("", |d| d.condition.label())
+                    ),
+                ),
+                None => (w.condition, w.condition.label().to_string()),
+            };
+            glyph_condition(pm, (x + 9.0) * s, (b.y + b.h - 50.0) * s, 9.0 * s, glyph);
+            bold(
                 pm,
                 fonts,
-                w.condition.label(),
-                (b.x + pad) * s,
-                (b.y + 100.0) * s,
-                sc.size_px * 0.9,
-                190,
-                (b.w * if size == Size::Small { 1.0 } else { 0.4 } - 2.0 * pad) * s,
+                &words,
+                x * s,
+                (b.y + b.h - 26.0) * s,
+                12.5 * s,
+                WHITE,
+                left_w * s,
             );
-            if size != Size::Small {
-                let count = if size == Size::Large { 6 } else { 4 };
-                let (left, top) = if size == Size::Large {
-                    (b.x + pad, b.y + 116.0)
-                } else {
-                    (b.x + b.w * 0.42, b.y + 18.0)
-                };
-                let width = if size == Size::Large {
-                    b.w - 2.0 * pad
-                } else {
-                    b.w * 0.58 - pad
-                };
-                let col = width / count as f32;
-                for (i, h) in w.hourly.iter().take(count).enumerate() {
-                    let cx = (left + col * (i as f32 + 0.5)) * s;
-                    centred(
+            if let (Size::Small, Some(today)) = (size, w.daily.first()) {
+                text_rgb(
+                    pm,
+                    fonts,
+                    &format!("H:{} L:{}", degrees(today.high), degrees(today.low)),
+                    x * s,
+                    (b.y + b.h - 10.0) * s,
+                    11.5 * s,
+                    SOFT,
+                    left_w * s,
+                );
+            }
+            if size == Size::Small {
+                return;
+            }
+            // The next days: name, glyph, chance of rain, low, high.
+            let left = b.x + b.w * 0.5;
+            let right = b.x + b.w - pad;
+            let rows = if size == Size::Large { 8 } else { 5 };
+            let days: Vec<_> = w.daily.iter().take(rows).collect();
+            let row_h = (b.h - 2.0 * pad) / rows as f32;
+            for (i, d) in days.iter().enumerate() {
+                let cy = (b.y + pad + row_h * (i as f32 + 0.5)) * s;
+                bold(
+                    pm,
+                    fonts,
+                    macoz_core::weather::weekday_short(d.weekday),
+                    left * s,
+                    cy,
+                    13.0 * s,
+                    WHITE,
+                    44.0 * s,
+                );
+                glyph_condition(pm, (left + 56.0) * s, cy, 9.0 * s, d.condition);
+                if let Some(p) = d.precipitation.filter(|p| *p >= 20) {
+                    bold(
                         pm,
                         fonts,
-                        &format!("{:02}", h.hour),
-                        cx,
-                        (top + 8.0) * s,
-                        sc.size_px * 0.78,
-                        150,
-                        col * s,
-                    );
-                    glyph_condition(pm, cx, (top + 36.0) * s, 11.0 * s, h.condition);
-                    centred(
-                        pm,
-                        fonts,
-                        &degrees(h.temperature),
-                        cx,
-                        (top + 64.0) * s,
-                        sc.size_px * 0.92,
-                        230,
-                        col * s,
+                        &format!("{p}%"),
+                        (left + 70.0) * s,
+                        cy,
+                        12.0 * s,
+                        RAIN_BLUE,
+                        44.0 * s,
                     );
                 }
+                let hi = degrees(d.high);
+                let lo = degrees(d.low);
+                let hw = fonts.measure(&hi, 13.0 * s);
+                bold(
+                    pm,
+                    fonts,
+                    &hi,
+                    right * s - hw,
+                    cy,
+                    13.0 * s,
+                    WHITE,
+                    40.0 * s,
+                );
+                let lw = fonts.measure(&lo, 13.0 * s);
+                bold(
+                    pm,
+                    fonts,
+                    &lo,
+                    right * s - 38.0 * s - lw,
+                    cy,
+                    13.0 * s,
+                    SOFT,
+                    40.0 * s,
+                );
             }
         }
         WeatherState::Off => {
-            title(pm, fonts, b, "Weather", sc);
+            bold(
+                pm,
+                fonts,
+                "Weather",
+                x * s,
+                (b.y + 20.0) * s,
+                14.0 * s,
+                WHITE,
+                (b.w - 2.0 * pad) * s,
+            );
             let lines = [
-                "Weather is off.",
                 "Turning it on sends your",
                 "approximate location to",
                 "open-meteo.com.",
             ];
             for (i, l) in lines.iter().enumerate() {
-                text(
+                text_rgb(
                     pm,
                     fonts,
                     l,
                     (b.x + pad) * s,
-                    (b.y + 38.0 + i as f32 * 15.0) * s,
-                    sc.size_px * 0.82,
-                    if i == 0 { 230 } else { 150 },
+                    (b.y + 46.0 + i as f32 * 16.0) * s,
+                    12.0 * s,
+                    SOFT,
                     (b.w - 2.0 * pad) * s,
                 );
             }
@@ -868,40 +1122,53 @@ fn weather(pm: &mut Pixmap, fonts: &mut Fonts, b: Box2, size: Size, sc: &Scene) 
             );
         }
         WeatherState::Loading => {
-            title(pm, fonts, b, "Weather", sc);
-            text(
+            bold(
+                pm,
+                fonts,
+                &place,
+                x * s,
+                (b.y + 20.0) * s,
+                14.0 * s,
+                WHITE,
+                (b.w - 2.0 * pad) * s,
+            );
+            text_rgb(
                 pm,
                 fonts,
                 "Loading\u{2026}",
-                (b.x + pad) * s,
+                x * s,
                 (b.y + b.h / 2.0) * s,
-                sc.size_px,
-                170,
+                13.0 * s,
+                SOFT,
                 (b.w - 2.0 * pad) * s,
             );
         }
         WeatherState::Unavailable => {
-            title(pm, fonts, b, "Weather", sc);
-            text(
+            bold(
                 pm,
                 fonts,
-                "No forecast. Check your",
-                (b.x + pad) * s,
-                (b.y + 48.0) * s,
-                sc.size_px * 0.88,
-                190,
+                &place,
+                x * s,
+                (b.y + 20.0) * s,
+                14.0 * s,
+                WHITE,
                 (b.w - 2.0 * pad) * s,
             );
-            text(
-                pm,
-                fonts,
-                "connection and location.",
-                (b.x + pad) * s,
-                (b.y + 64.0) * s,
-                sc.size_px * 0.88,
-                190,
-                (b.w - 2.0 * pad) * s,
-            );
+            for (i, l) in ["No forecast. Check your", "connection and location."]
+                .iter()
+                .enumerate()
+            {
+                text_rgb(
+                    pm,
+                    fonts,
+                    l,
+                    x * s,
+                    (b.y + 50.0 + i as f32 * 16.0) * s,
+                    12.0 * s,
+                    SOFT,
+                    (b.w - 2.0 * pad) * s,
+                );
+            }
         }
     }
 }
@@ -948,7 +1215,7 @@ fn photos(pm: &mut Pixmap, fonts: &mut Fonts, b: Box2, sc: &Scene) {
         anti_alias: true,
         ..tiny_skia::Paint::default()
     };
-    if let Some(path) = rounded(b.x * s, b.y * s, b.w * s, b.h * s, 18.0 * s) {
+    if let Some(path) = rounded(b.x * s, b.y * s, b.w * s, b.h * s, WIDGET_RADIUS * s) {
         pm.fill_path(
             &path,
             &paint,

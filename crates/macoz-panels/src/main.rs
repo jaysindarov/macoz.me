@@ -289,6 +289,8 @@ const WIDGET_HEADER: f32 = 28.0;
 struct Panels {
     window: LayeredWindow,
     monitor: Monitor,
+    /// The panel window is on screen (so a new backdrop picture must hide it first).
+    window_shown: bool,
     scale: f32,
     fonts: Fonts,
     open: Option<PanelKind>,
@@ -338,6 +340,7 @@ impl Panels {
             window,
             scale: monitor.scale(),
             monitor,
+            window_shown: false,
             fonts: Fonts::load_system(),
             open: None,
             model: ControlCenterModel::default(),
@@ -492,6 +495,7 @@ impl Panels {
             self.wdata.laptop = clock_power::battery();
         }
         self.relayout();
+        self.take_backdrop();
         self.window.set_visible(true);
         self.render();
         self.window.set_timer(DISMISS_TIMER, DISMISS_MS);
@@ -500,7 +504,27 @@ impl Panels {
         self.start_read();
     }
 
+    /// Picture what is behind the panel for its frosted glass, while the panel is hidden.
+    fn take_backdrop(&mut self) {
+        if self.window_shown {
+            // Switching panels: get ours out of the picture first.
+            self.window.set_visible(false);
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        let r = self.monitor.rect;
+        let pic = macoz_winapi::capture::screen(
+            r,
+            (r.width() / 4).max(1) as u32,
+            (r.height() / 4).max(1) as u32,
+        );
+        ui::glass::set_backdrop(pic.and_then(|p| {
+            ui::glass::Backdrop::from_capture(&p.rgba, p.width, p.height, r.left, r.top, r.width())
+        }));
+        self.window_shown = true;
+    }
+
     fn close(&mut self) {
+        self.window_shown = false;
         if self.open.take().is_none() {
             return;
         }
@@ -534,10 +558,31 @@ impl Panels {
         };
         let s = self.scale;
         let body = Box2::new(SHADOW * s, SHADOW * s, self.width() * s, self.height * s);
-        ui::panel_body(&mut pm, body, PANEL_RADIUS, s);
+        ui::glass::set_surface_origin(x, y);
+        let floating =
+            self.open == Some(PanelKind::NotificationCenter) && ui::glass::has_backdrop();
+        if floating {
+            // Notification Center has no panel of its own: its cards float on the desktop.
+            // A barely-there fill keeps the gaps between them clickable and scrollable.
+            ui::fill_round(
+                &mut pm,
+                Box2::new(body.x / s, body.y / s, body.w / s, body.h / s),
+                PANEL_RADIUS,
+                (0, 0, 0, 2),
+                s,
+            );
+        } else {
+            ui::panel_body(&mut pm, body, PANEL_RADIUS, s);
+        }
         let size_px = 13.0 * s;
         match self.open {
-            Some(PanelKind::NotificationCenter) => self.draw_nc(&mut pm, size_px),
+            Some(PanelKind::NotificationCenter) => {
+                // The content is drawn into its own pixmap placed `SHADOW` in from the window.
+                let o = (SHADOW * s) as i32;
+                ui::glass::set_surface_origin(x + o, y + o);
+                self.draw_nc(&mut pm, size_px);
+                ui::glass::set_surface_origin(x, y);
+            }
             _ => control_center::draw(
                 &mut pm,
                 &mut self.fonts,
@@ -579,40 +624,24 @@ impl Panels {
             (0.0, -self.scroll * s),
             size_px,
         );
-        let h = self.header;
-        let hy = h.y - self.scroll;
-        ui::text(
-            &mut content,
-            &mut self.fonts,
-            "Widgets",
-            (h.x + 2.0) * s,
-            (hy + h.h / 2.0) * s,
-            size_px * 1.2,
-            255,
-            200.0 * s,
-        );
-        let pill = Box2::new(h.x + h.w - 58.0, hy + 2.0, 58.0, 24.0);
-        ui::fill_round(
-            &mut content,
-            pill,
-            12.0,
-            if self.editing {
-                ui::TILE_ON
-            } else {
-                ui::TILE_OFF
-            },
-            s,
-        );
-        let label = if self.editing { "Done" } else { "Edit" };
-        let lw = self.fonts.measure(label, size_px * 0.9);
+        // "Edit Widgets" (or "Done"): a small glass pill centred above the widgets, as on macOS.
+        let pill = self.edit_pill();
+        let pill = Box2::new(pill.x, pill.y - self.scroll, pill.w, pill.h);
+        if self.editing {
+            ui::fill_round(&mut content, pill, 13.0, ui::TILE_ON, s);
+        } else {
+            ui::glass::glass(&mut content, pill, 13.0, ui::glass::TINT_CARD, s);
+        }
+        let label = if self.editing { "Done" } else { "Edit Widgets" };
+        let lw = self.fonts.measure(label, size_px * 0.95);
         ui::text(
             &mut content,
             &mut self.fonts,
             label,
             (pill.x + pill.w / 2.0) * s - lw / 2.0,
             (pill.y + pill.h / 2.0) * s,
-            size_px * 0.9,
-            255,
+            size_px * 0.95,
+            235,
             pill.w * s,
         );
         let scene = widgets::Scene {
@@ -707,15 +736,7 @@ impl Panels {
                         out.push((e.bounds, Target::Nc(a)));
                     }
                 }
-                out.push((
-                    Box2::new(
-                        self.header.x + self.header.w - 58.0,
-                        self.header.y + 2.0,
-                        58.0,
-                        24.0,
-                    ),
-                    Target::Edit,
-                ));
+                out.push((self.edit_pill(), Target::Edit));
                 let pad = macoz_core::panels::PANEL_PADDING;
                 let at = |b: Box2| Box2::new(b.x + pad, b.y + self.canvas_top, b.w, b.h);
                 for p in &self.placed {
@@ -1028,17 +1049,22 @@ impl Panels {
         }
     }
 
+    /// The "Edit Widgets" / "Done" pill, centred in the widget header (before scrolling).
+    fn edit_pill(&self) -> Box2 {
+        let w = if self.editing { 64.0 } else { 112.0 };
+        Box2::new(
+            self.header.x + (self.header.w - w) / 2.0,
+            self.header.y + 1.0,
+            w,
+            26.0,
+        )
+    }
+
     /// A click on the Notification Center's widget header or canvas. `true` if it was one.
     fn nc_widget_click(&mut self, px: f32, py: f32) -> bool {
         let pad = macoz_core::panels::PANEL_PADDING;
         let cy = py + self.scroll;
-        let pill = Box2::new(
-            self.header.x + self.header.w - 58.0,
-            self.header.y + 2.0,
-            58.0,
-            24.0,
-        );
-        if pill.contains(px, cy) {
+        if self.edit_pill().contains(px, cy) {
             self.editing = !self.editing;
             self.widget_drag = None;
             return true;

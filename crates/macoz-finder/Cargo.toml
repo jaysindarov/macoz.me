@@ -1,0 +1,18 @@
+[package]
+name = "macoz-finder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "macoz-finder"
+path = "src/main.rs"
+
+[dependencies]
+macoz-core.workspace = true
+macoz-winapi.workspace = true
+macoz-ui.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tiny-skia = "0.12.0"

@@ -19,8 +19,22 @@ fn main() -> Result<()> {
     macoz_winapi::console::attach_parent();
     // `--quiet`: no message boxes (the uninstaller runs us and shows its own).
     let quiet = std::env::args().any(|a| a == "--quiet");
+    // The elevated half of putting Windows' folder icon back: do it and exit.
+    if let Some(code) = macoz_winapi::folder_icons::run_elevated_from_args() {
+        std::process::exit(code);
+    }
+    let folders = restore_folder_icons();
     let mut ledger = RestoreLedger::load()?;
 
+    if let Some(line) = &folders {
+        println!("{line}");
+    }
+    if ledger.is_empty() && folders.is_some() {
+        if !quiet {
+            macoz_winapi::dialog::info("Macoz restore", folders.as_deref().unwrap_or_default());
+        }
+        return Ok(());
+    }
     if ledger.is_empty() {
         let message = "Macoz has not changed anything on this system.\nNothing to restore.";
         println!("{message}");
@@ -61,7 +75,7 @@ fn main() -> Result<()> {
         Ok(0) => {}
         Ok(n) => reverted.push((
             "windows look".to_string(),
-            format!("{n} setting(s) put back (theme, accent, cursors, sounds, wallpaper)"),
+            format!("{n} setting(s) put back (theme, accent, cursors, sounds, wallpaper, Recycle Bin icon)"),
         )),
         Err(err) => skipped.push(format!("windows look: {err}")),
     }
@@ -92,6 +106,9 @@ fn main() -> Result<()> {
     for (id, what) in &reverted {
         summary.push_str(&format!("\n  {id}: {what}"));
     }
+    if let Some(line) = &folders {
+        summary.push_str(&format!("\n  {line}"));
+    }
     if !skipped.is_empty() {
         summary.push_str(&format!(
             "\n\n{} change(s) this build cannot revert yet:",
@@ -107,4 +124,24 @@ fn main() -> Result<()> {
         macoz_winapi::dialog::info("Macoz restore", &summary);
     }
     Ok(())
+}
+
+/// The machine-wide folder icon (opt-in, `folder_icons`): put Windows' back, which needs Windows'
+/// administrator prompt. A line for the summary when there was something to do.
+fn restore_folder_icons() -> Option<String> {
+    use macoz_winapi::folder_icons::{self, Outcome};
+    if !folder_icons::is_on() {
+        return None;
+    }
+    Some(match folder_icons::request(false) {
+        Ok(Outcome::Changed) => {
+            let _ = folder_icons::restart_explorer();
+            "folder icons: Windows' own folder icon is back".to_string()
+        }
+        Ok(Outcome::AlreadySo) => "folder icons: already Windows' own".to_string(),
+        Ok(Outcome::Declined) => {
+            "folder icons: still Macoz's (the administrator prompt was declined); run this again to put them back".to_string()
+        }
+        Err(err) => format!("folder icons: {err:#}"),
+    })
 }

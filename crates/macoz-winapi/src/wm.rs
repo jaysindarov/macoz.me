@@ -423,6 +423,68 @@ pub fn sys_command(id: WindowId, cmd: SysCommand) -> bool {
     }
 }
 
+/// Move `id` by (`dx`, `dy`) physical pixels without resizing, activating or restacking it.
+pub fn move_by(id: WindowId, dx: i32, dy: i32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOSIZE;
+    let hwnd = hwnd_of(id);
+    // SAFETY: `r` is a local out-parameter; a stale HWND makes both calls fail harmlessly.
+    unsafe {
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut r) == 0 {
+            return false;
+        }
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            r.left + dx,
+            r.top + dy,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        ) != 0
+    }
+}
+
+/// [`sys_command`], but waiting (up to half a second) until the window has done it, so its new
+/// size can be read straight after.
+pub fn sys_command_now(id: WindowId, cmd: SysCommand) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_SYSCOMMAND,
+    };
+    const SC_MINIMIZE: usize = 0xF020;
+    const SC_MAXIMIZE: usize = 0xF030;
+    const SC_RESTORE: usize = 0xF120;
+    const SC_CLOSE: usize = 0xF060;
+    let code = match cmd {
+        SysCommand::Close => SC_CLOSE,
+        SysCommand::Minimize => SC_MINIMIZE,
+        SysCommand::Zoom if is_maximized(id) => SC_RESTORE,
+        SysCommand::Zoom => SC_MAXIMIZE,
+    };
+    let mut out = 0usize;
+    // SAFETY: a stale or hung HWND makes the call fail or time out harmlessly.
+    unsafe {
+        SendMessageTimeoutW(
+            hwnd_of(id),
+            WM_SYSCOMMAND,
+            code,
+            0,
+            SMTO_ABORTIFHUNG,
+            500,
+            &mut out,
+        ) != 0
+    }
+}
+
+/// The window's full rectangle, invisible resize borders included.
+pub fn outer_rect(id: WindowId) -> Option<Rect> {
+    // SAFETY: `r` is a local out-parameter.
+    unsafe {
+        let mut r: RECT = std::mem::zeroed();
+        (GetWindowRect(hwnd_of(id), &mut r) != 0).then(|| from_win(r))
+    }
+}
+
 /// Height of the title bar in physical pixels for this window's monitor.
 pub fn caption_height(id: WindowId) -> i32 {
     use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};

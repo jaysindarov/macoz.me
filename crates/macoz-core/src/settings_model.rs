@@ -199,6 +199,20 @@ pub static FIELDS: &[Field] = &[
         Kind::Toggle,
         false,
     ),
+    f(
+        Page::Appearance,
+        "general.folder_icons_everywhere",
+        "f.folder_icons_everywhere",
+        Kind::Toggle,
+        true,
+    ),
+    f(
+        Page::Appearance,
+        "general.finder",
+        "f.finder",
+        Kind::Toggle,
+        true,
+    ),
     f(Page::Dock, "dock.enabled", "f.enabled", Kind::Toggle, false),
     f(
         Page::Dock,

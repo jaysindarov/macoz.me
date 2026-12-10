@@ -259,6 +259,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "macoz-finder"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "macoz-core",
+ "macoz-ui",
+ "macoz-winapi",
+ "tiny-skia",
+ "tracing",
+]
+
+[[package]]
 name = "macoz-guard"
 version = "0.1.0"
 dependencies = [
@@ -394,6 +406,7 @@ dependencies = [
  "anyhow",
  "macoz-core",
  "serde_json",
+ "tiny-skia",
  "tracing",
  "windows",
  "windows-collections",

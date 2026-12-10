@@ -10,7 +10,7 @@ use macoz_core::titlebar::{self, Facts, Frame, Light};
 use macoz_core::window::WindowId;
 use macoz_ui::{fill_circle, fill_round, line, text_rgb, Rgba};
 use macoz_winapi::layered::LayeredWindow;
-use macoz_winapi::wm::{self, ButtonsOff, Chrome, Corners, SysCommand};
+use macoz_winapi::wm::{self, ButtonsOff, Chrome, Corners};
 use tiny_skia::{FillRule, PathBuilder, Pixmap, Transform};
 use tracing::{debug, info, warn};
 
@@ -210,8 +210,18 @@ pub struct Lights {
     hover: bool,
     pressed: Option<Light>,
     scale: f32,
-    /// Colour behind the buttons on a custom title bar, sampled from the screen once per window.
-    mask: Option<(WindowId, Rect, bool, Rgba)>,
+    /// Colour behind the buttons on a custom title bar, sampled from the screen: per window,
+    /// size and theme, and again during the first moments (a window still animating open shows
+    /// the wallpaper where its title bar will be).
+    mask: Option<(WindowId, Rect, bool, Rgba, std::time::Instant)>,
+    /// The whole-strip macOS title bar on File Explorer: its title and whether it is maximized.
+    full: Option<(String, bool)>,
+    /// When the bar was last pressed away from the buttons, for double-click-to-zoom.
+    last_down: Option<std::time::Instant>,
+    /// A drag of the whole-strip title bar: where the pointer was, on screen, last time.
+    moving: Option<(i32, i32)>,
+    /// Whether a window's program replaces its title strip (`titlebar::replaces_strip`).
+    strip_cache: std::collections::HashMap<WindowId, (bool, String)>,
     /// Windows whose own buttons are switched off, to give back on exit.
     stripped: HashSet<WindowId>,
     /// Windows that refused (run as administrator): masked instead, never asked again.
@@ -266,6 +276,10 @@ impl Lights {
             pressed: None,
             scale: 1.0,
             mask: None,
+            full: None,
+            last_down: None,
+            moving: None,
+            strip_cache: std::collections::HashMap::new(),
             stripped: left_over,
             refused: HashSet::new(),
             bare: HashSet::new(),
@@ -307,6 +321,7 @@ impl Lights {
         }
         self.refused.remove(&id);
         self.bare.remove(&id);
+        self.strip_cache.remove(&id);
         if self.mask.is_some_and(|m| m.0 == id) {
             self.mask = None;
         }
@@ -325,14 +340,23 @@ impl Lights {
     }
 
     /// Read what classify needs about `id`.
-    fn facts(&self, id: WindowId, visible: Rect, scale: f32) -> Option<Facts> {
+    fn facts(&mut self, id: WindowId, visible: Rect, scale: f32) -> Option<Facts> {
         let t = wm::title_facts(id)?;
+        let replace_strip = self
+            .strip_cache
+            .entry(id)
+            .or_insert_with(|| {
+                let program = wm::program_name(id).unwrap_or_default();
+                (titlebar::replaces_strip(&program), program)
+            })
+            .0;
         Some(Facts {
             visible,
             title_bar: t.title_bar,
             client_top: t.client_top,
             buttons: t.buttons,
             native_buttons_off: self.stripped.contains(&id) || self.bare.contains(&id),
+            replace_strip,
             scale,
         })
     }
@@ -389,6 +413,7 @@ impl Lights {
         match frame {
             Frame::Classic { bar } => {
                 self.classic = true;
+                self.full = None;
                 self.round_corner = false;
                 self.draw_bar(id, bar, light, wm::is_maximized(id));
                 let area = Rect::new(
@@ -399,8 +424,26 @@ impl Lights {
                 );
                 self.place_buttons(area, None, light);
             }
+            Frame::Full { bar } => {
+                // File Explorer: its tab row becomes a macOS title bar in the colour of the
+                // toolbar under it, so the two read as one, as in Finder.
+                self.classic = true;
+                self.round_corner = false;
+                self.bar.hide();
+                let sample = (bar.left + (6.0 * s) as i32, bar.bottom + (4.0 * s) as i32);
+                let colour = self.mask_colour(id, bar, sample, light);
+                let program = self
+                    .strip_cache
+                    .get(&id)
+                    .map(|c| c.1.clone())
+                    .unwrap_or_default();
+                let title = titlebar::display_title(&wm::title(id), &program);
+                self.full = Some((title, wm::is_maximized(id)));
+                self.place_buttons(bar, Some(colour), light);
+            }
             Frame::Custom { buttons } => {
                 self.classic = false;
+                self.full = None;
                 // Leave the window's own 1 px top border visible above the cover.
                 let edge = (s.round() as i32).max(1);
                 let buttons = Rect::new(
@@ -410,7 +453,12 @@ impl Lights {
                     buttons.bottom,
                 );
                 self.bar.hide();
-                let colour = self.mask_colour(id, buttons, light);
+                // Just left of the buttons, a little below the top edge: the empty drag area.
+                let sample = (
+                    buttons.left - (4.0 * s) as i32,
+                    buttons.top + (buttons.height() / 2).min((8.0 * s) as i32),
+                );
+                let colour = self.mask_colour(id, buttons, sample, light);
                 // The cover meets the window's rounded top-right corner; round it to match.
                 self.round_corner = !wm::is_maximized(id) && buttons.right >= visible.right - 1;
                 self.place_buttons(buttons, Some(colour), light);
@@ -422,22 +470,33 @@ impl Lights {
         }
     }
 
-    /// The title-bar colour around a program's own buttons, read once per window and size.
-    fn mask_colour(&mut self, id: WindowId, buttons: Rect, light: bool) -> Rgba {
-        if let Some((mid, rect, was_light, c)) = self.mask {
-            let same_size = rect.width() == buttons.width() && rect.height() == buttons.height();
-            if mid == id && same_size && was_light == light {
+    /// The program's own colour at screen point `sample`, for painting over part of its title
+    /// strip. Read once per window, size and theme, and read again while the window is new.
+    fn mask_colour(&mut self, id: WindowId, area: Rect, sample: (i32, i32), light: bool) -> Rgba {
+        if let Some((mid, rect, was_light, c, at)) = self.mask {
+            let same_size = rect.width() == area.width() && rect.height() == area.height();
+            if mid == id && same_size && was_light == light && !young(at) {
                 return c;
             }
         }
-        let s = self.scale;
-        // Just left of the buttons, a little below the top edge: the empty drag area.
-        let x = buttons.left - (4.0 * s) as i32;
-        let y = buttons.top + (buttons.height() / 2).min((8.0 * s) as i32);
-        let (r, g, b) = wm::screen_pixel(x, y).unwrap_or(if light { BAR_LIGHT } else { BAR_DARK });
+        let (r, g, b) = wm::screen_pixel(sample.0, sample.1).unwrap_or(if light {
+            BAR_LIGHT
+        } else {
+            BAR_DARK
+        });
         let c = (r, g, b, 255);
-        self.mask = Some((id, buttons, light, c));
+        let at = match self.mask {
+            Some((mid, _, _, _, at)) if mid == id => at,
+            _ => std::time::Instant::now(),
+        };
+        self.mask = Some((id, area, light, c, at));
         c
+    }
+
+    /// Whether the colour under the buttons is still being settled: the caller should refresh
+    /// again shortly.
+    pub fn wants_refresh(&self) -> bool {
+        self.target.is_some() && self.mask.is_some_and(|m| young(m.4))
     }
 
     fn draw_bar(&mut self, id: WindowId, bar: Rect, light: bool, maximized: bool) {
@@ -491,13 +550,37 @@ impl Lights {
             h: area.height(),
             light,
             detail: format!(
-                "{hover}{pressed:?}{mask:?}{}{}",
-                self.classic, self.round_corner
+                "{hover}{pressed:?}{mask:?}{}{}{:?}",
+                self.classic, self.round_corner, self.full
             ),
         };
         let corner = if self.round_corner { CORNER_R * s } else { 0.0 };
+        let full = self.full.clone();
+        let fonts = &mut self.fonts;
         self.buttons.show(area, key, |pm| {
-            if let Some(c) = mask {
+            if let (Some(c), Some((title, maximized))) = (mask, &full) {
+                // A whole macOS title bar: rounded top corners, the name centred.
+                let (w, h) = (pm.width() as f32, pm.height() as f32);
+                let radius = if *maximized { 0.0 } else { CORNER_R * s };
+                if let Some(path) = top_rounded(w, h, radius) {
+                    pm.fill_path(
+                        &path,
+                        &macoz_ui::paint(c),
+                        FillRule::Winding,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+                let px = TITLE_PX * s;
+                let clear = titlebar::group_width(s) as f32 + 8.0 * s;
+                let max_w = (w - 2.0 * clear).max(0.0);
+                if max_w > 20.0 * s && !title.is_empty() {
+                    let fitted = fonts.fit(title, px, max_w);
+                    let tw = fonts.measure(&fitted, px);
+                    let ink = if light { TITLE_LIGHT } else { TITLE_DARK };
+                    text_rgb(pm, fonts, &fitted, (w - tw) / 2.0, h / 2.0, px, ink, max_w);
+                }
+            } else if let Some(c) = mask {
                 let (w, h) = (pm.width() as f32, pm.height() as f32);
                 if let Some(path) = top_right_rounded(w, h, corner) {
                     pm.fill_path(
@@ -528,7 +611,7 @@ impl Lights {
             return;
         }
         let light = wm::system_prefers_light();
-        let mask = if self.classic {
+        let mask = if self.classic && self.full.is_none() {
             None
         } else {
             self.mask.map(|m| m.3)
@@ -541,8 +624,17 @@ impl Lights {
         if self.target.is_none() {
             return;
         }
+        if self.moving.is_some() {
+            self.drag_to_pointer();
+            return;
+        }
         // macOS shows the glyphs on all three as soon as the pointer is over the group.
-        let over = (0..self.area.width()).contains(&x) && (0..self.area.height()).contains(&y);
+        let width = if self.full.is_some() {
+            titlebar::group_width(self.scale)
+        } else {
+            self.area.width()
+        };
+        let over = (0..width).contains(&x) && (0..self.area.height()).contains(&y);
         if over != self.hover {
             self.hover = over;
             self.redraw_buttons();
@@ -550,6 +642,11 @@ impl Lights {
     }
 
     pub fn pointer_left(&mut self) {
+        if self.moving.is_some() {
+            // Leaving the bar mid-drag is normal (the pointer outruns the redraw); the capture
+            // keeps the moves coming.
+            return;
+        }
         if self.hover || self.pressed.is_some() {
             self.hover = false;
             self.pressed = None;
@@ -561,25 +658,77 @@ impl Lights {
         self.pressed = titlebar::hit(&self.centres, x as f32, y as f32, self.scale);
         if self.pressed.is_some() {
             self.redraw_buttons();
+            return;
         }
+        // Elsewhere on a whole-strip title bar: drag the window, or zoom on a double-click.
+        let (Some(id), true) = (self.target, self.full.is_some()) else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        let double = self
+            .last_down
+            .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(450));
+        if double {
+            self.last_down = None;
+            self.moving = None;
+            self.buttons.window.release_capture();
+            macoz_winapi::window_anim::zoom(id, || self.hide());
+        } else {
+            self.last_down = Some(now);
+            // Move the window ourselves while the button is held (Explorer ignores a move
+            // handed over from another program). A maximized window stays put, as on macOS.
+            if !wm::is_maximized(id) {
+                self.moving = macoz_winapi::pointer::cursor();
+            }
+        }
+    }
+
+    /// Follow the pointer while the whole-strip title bar is being dragged.
+    fn drag_to_pointer(&mut self) {
+        let (Some(id), Some((px, py))) = (self.target, self.moving) else {
+            return;
+        };
+        let Some((x, y)) = macoz_winapi::pointer::cursor() else {
+            return;
+        };
+        if (x, y) != (px, py) {
+            wm::move_by(id, x - px, y - py);
+            self.moving = Some((x, y));
+        }
+    }
+
+    /// The press ended or was taken away: stop moving the window.
+    pub fn end_press(&mut self) {
+        self.moving = None;
     }
 
     /// A click at surface coordinates: the button it lands on does its job. As on macOS, a
     /// press that slides off its button before release does nothing.
     pub fn click(&mut self, x: i32, y: i32) {
         let Some(id) = self.target else { return };
+        if self.moving.take().is_some() {
+            return;
+        }
         let hit = titlebar::hit(&self.centres, x as f32, y as f32, self.scale);
         let pressed = self.pressed.take();
         if let Some(light) = hit.filter(|h| pressed.map_or(true, |p| p == *h)) {
-            let cmd = match light {
-                Light::Close => SysCommand::Close,
-                Light::Minimize => SysCommand::Minimize,
-                Light::Zoom => SysCommand::Zoom,
-            };
-            wm::sys_command(id, cmd);
+            use macoz_winapi::window_anim;
+            match light {
+                // Our bar stays up until the animation's picture covers the window, so
+                // Windows' own frame never shows in between.
+                Light::Close => window_anim::close(id, || self.hide()),
+                Light::Minimize => window_anim::minimize(id, None, || self.hide()),
+                Light::Zoom => window_anim::zoom(id, || self.hide()),
+            }
+            return;
         }
         self.redraw_buttons();
     }
+}
+
+/// Less than a second and a bit since `at`.
+fn young(at: std::time::Instant) -> bool {
+    at.elapsed() < std::time::Duration::from_millis(1200)
 }
 
 /// A rectangle whose top two corners are rounded by `r`.

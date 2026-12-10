@@ -22,8 +22,10 @@ pub enum Change {
         value: String,
         previous: Option<String>,
     },
-    /// A registry value under `HKEY_CURRENT_USER` we wrote (Macoz never writes machine-wide
-    /// keys). `previous: None` means the value did not exist and is deleted on restore.
+    /// A registry value under `HKEY_CURRENT_USER` we wrote. The one machine-wide change, the
+    /// opt-in folder icon, keeps its own record next to the icon (`folder_icons`), since any
+    /// administrator may undo it. `previous: None` means the value did not exist and is deleted
+    /// on restore.
     Registry {
         key: String,
         value: String,

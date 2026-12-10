@@ -44,6 +44,30 @@ pub enum Frame {
     Classic { bar: Rect },
     /// The program draws its own: cover Windows' buttons (`buttons`) and draw ours there.
     Custom { buttons: Rect },
+    /// The program draws its own title strip, and Macoz replaces all of it (`bar`) with a
+    /// macOS title bar: buttons on the left, the name centred, draggable. For programs whose
+    /// strip holds nothing a macOS window has (File Explorer's tab row).
+    Full { bar: Rect },
+}
+
+/// Height of File Explorer's tab row in logical pixels (Windows 11 23H2 to 26H2): what
+/// [`Frame::Full`] covers.
+pub const EXPLORER_STRIP: f32 = 40.0;
+
+/// Programs whose own title strip is replaced whole by a macOS title bar.
+pub fn replaces_strip(program: &str) -> bool {
+    program.eq_ignore_ascii_case("explorer.exe")
+}
+
+/// The name a macOS title bar shows for a window title: File Explorer's
+/// `New folder - File Explorer` becomes `New folder`, as Finder shows only the folder.
+pub fn display_title(title: &str, program: &str) -> String {
+    if replaces_strip(program) {
+        if let Some(i) = title.rfind(" - ") {
+            return title[..i].to_string();
+        }
+    }
+    title.to_string()
 }
 
 /// What the window manager knows about a window, in physical screen pixels.
@@ -59,6 +83,8 @@ pub struct Facts {
     pub buttons: Option<Rect>,
     /// Whether Windows' buttons were switched off (`WS_SYSMENU` removed) on this window.
     pub native_buttons_off: bool,
+    /// The program's own title strip is to be replaced whole ([`replaces_strip`]).
+    pub replace_strip: bool,
     /// Physical pixels per logical pixel.
     pub scale: f32,
 }
@@ -86,6 +112,12 @@ pub fn classify(f: Facts) -> Option<Frame> {
     if classic && f.native_buttons_off {
         return Some(Frame::Classic {
             bar: Rect::new(v.left, v.top, v.right, caption_bottom),
+        });
+    }
+    if !classic && f.replace_strip {
+        let h = (EXPLORER_STRIP * s).round() as i32;
+        return Some(Frame::Full {
+            bar: Rect::new(v.left, v.top, v.right, v.top + h),
         });
     }
     let fallback_w = (3.0 * NATIVE_BUTTON_W * s) as i32;
@@ -158,8 +190,32 @@ mod tests {
             client_top: 131,
             buttons: Some(Rect::new(762, 100, 900, 131)),
             native_buttons_off: true,
+            replace_strip: false,
             scale: 1.0,
         }
+    }
+
+    #[test]
+    fn file_explorer_gets_a_whole_macos_title_bar() {
+        let f = Facts {
+            client_top: 100,
+            native_buttons_off: false,
+            replace_strip: true,
+            ..facts()
+        };
+        assert_eq!(
+            classify(f),
+            Some(Frame::Full {
+                bar: Rect::new(100, 100, 900, 140)
+            })
+        );
+        assert!(replaces_strip("Explorer.EXE"));
+        assert!(!replaces_strip("chrome.exe"));
+        assert_eq!(
+            display_title("New folder - File Explorer", "explorer.exe"),
+            "New folder"
+        );
+        assert_eq!(display_title("a - b", "notepad.exe"), "a - b");
     }
 
     #[test]

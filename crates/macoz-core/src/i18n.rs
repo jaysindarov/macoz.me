@@ -61,6 +61,22 @@ pub const TABLE: &[(&str, &str, &str)] = &[
     ("f.system_sounds", "Macoz sounds", "Macoz tovushlari"),
     ("f.wallpaper", "Macoz wallpaper", "Macoz fon rasmi"),
     ("f.macoz_icons", "Macoz app icons", "Macoz ilova belgilari"),
+    (
+        "f.folder_icons_everywhere",
+        "Macoz folder icons in Explorer (admin, all users)",
+        "Explorer'da Macoz papka belgilari (administrator, barcha foydalanuvchilar)",
+    ),
+    (
+        "folders.restart",
+        "File Explorer restarts now to show the folder icon change. Open folder windows will close.",
+        "Papka belgilari oʻzgarishini koʻrsatish uchun Explorer hozir qayta ishga tushadi. Ochiq papka oynalari yopiladi.",
+    ),
+    (
+        "folders.declined",
+        "Folder icons were not changed: Windows' administrator prompt was declined.",
+        "Papka belgilari oʻzgartirilmadi: administrator so'rovi rad etildi.",
+    ),
+    ("f.finder", "Open folders in Finder", "Papkalarni Finder'da ochish"),
     ("f.icon_size", "Icon size", "Belgi hajmi"),
     ("f.magnification", "Magnify on hover", "Ustiga borganda kattalashtirish"),
     ("f.magnified_size", "Magnified size", "Kattalashgan hajm"),

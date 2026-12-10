@@ -4,9 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use macoz_core::launchpad::{
-    cells, page_count, Arrangement, Category, Cell, Entry, InstalledApp, Tab,
-};
+use macoz_core::launchpad::{cells, Arrangement, Category, Cell, Entry, InstalledApp, Tab};
 use macoz_core::panels::Box2;
 
 pub const VK_LEFT: u32 = 0x25;
@@ -22,9 +20,10 @@ const VK_TAB: u32 = 0x09;
 
 /// A drag counts once the pointer has moved this far.
 const DRAG_SLOP: f32 = 6.0;
-/// Dwell at a screen edge before a dragged icon turns the page.
-const EDGE_DWELL: Duration = Duration::from_millis(650);
-const EDGE: f32 = 48.0;
+/// A dragged icon held this close to the top or bottom of the grid scrolls it.
+const EDGE: f32 = 56.0;
+/// How far one notch of the mouse wheel scrolls the grid, logical pixels.
+const WHEEL_STEP: f32 = 110.0;
 
 /// Grid geometry for a screen of `w` x `h` logical pixels.
 #[derive(Clone, Copy, Debug)]
@@ -32,7 +31,6 @@ pub struct Geo {
     pub w: f32,
     pub h: f32,
     pub cols: usize,
-    pub rows: usize,
     pub cell_w: f32,
     pub cell_h: f32,
     pub x0: f32,
@@ -42,7 +40,6 @@ pub struct Geo {
 impl Geo {
     pub fn new(w: f32, h: f32) -> Self {
         let cols = (((w - 120.0) / 170.0) as usize).clamp(3, 8);
-        let rows = (((h - 240.0) / 150.0) as usize).clamp(2, 5);
         let cell_w = ((w - 120.0) / cols as f32).min(190.0);
         let cell_h = 150.0;
         let gw = cell_w * cols as f32;
@@ -50,7 +47,6 @@ impl Geo {
             w,
             h,
             cols,
-            rows,
             cell_w,
             cell_h,
             x0: (w - gw) / 2.0,
@@ -58,36 +54,49 @@ impl Geo {
         }
     }
 
-    pub fn per_page(&self) -> usize {
-        self.cols * self.rows
+    /// Bottom of the area the grid scrolls in (the top is `y0`).
+    pub fn view_bottom(&self) -> f32 {
+        self.h - 36.0
     }
 
-    /// The box of the `i`th cell on a page.
-    pub fn cell(&self, i: usize) -> Box2 {
+    /// How far the grid of `n` cells can scroll.
+    pub fn max_scroll(&self, n: usize) -> f32 {
+        let rows = n.div_ceil(self.cols) as f32;
+        (rows * self.cell_h - (self.view_bottom() - self.y0) + 24.0).max(0.0)
+    }
+
+    /// The box of the `i`th cell of the grid, scrolled up by `scroll`. The grid is one long
+    /// column of rows that scrolls downwards, as in the latest macOS, not pages side by side.
+    pub fn cell(&self, i: usize, scroll: f32) -> Box2 {
         let (c, r) = (i % self.cols, i / self.cols);
         Box2::new(
             self.x0 + c as f32 * self.cell_w,
-            self.y0 + r as f32 * self.cell_h,
+            self.y0 + r as f32 * self.cell_h - scroll,
             self.cell_w,
             self.cell_h,
         )
     }
 
-    /// Which page slot is at (x, y), and whether the point is in the middle of it (a drop there
-    /// makes a folder) rather than at its edges (a drop there reorders).
-    pub fn slot_at(&self, x: f32, y: f32) -> Option<(usize, bool)> {
+    /// Which cell is at (x, y) with the grid scrolled by `scroll`, and whether the point is in
+    /// the middle of it (a drop there makes a folder) rather than at its edges (a drop there
+    /// reorders). Points outside the scrolling area hit nothing.
+    pub fn slot_at(&self, x: f32, y: f32, scroll: f32) -> Option<(usize, bool)> {
+        if y < self.y0 || y > self.view_bottom() {
+            return None;
+        }
         let gx = x - self.x0;
-        let gy = y - self.y0;
+        let gy = y - self.y0 + scroll;
         if gx < 0.0 || gy < 0.0 {
             return None;
         }
         let (c, r) = ((gx / self.cell_w) as usize, (gy / self.cell_h) as usize);
-        if c >= self.cols || r >= self.rows {
+        if c >= self.cols {
             return None;
         }
-        let b = self.cell(r * self.cols + c);
+        let i = r * self.cols + c;
+        let b = self.cell(i, scroll);
         let centre = (x - (b.x + b.w / 2.0)).abs() < b.w * 0.25 && (y - (b.y + 50.0)).abs() < 40.0;
-        Some((r * self.cols + c, centre))
+        Some((i, centre))
     }
 }
 
@@ -137,7 +146,6 @@ pub struct Drag {
     pub start: (f32, f32),
     pub at: (f32, f32),
     pub active: bool,
-    edge_since: Option<Instant>,
 }
 
 /// What the caller must do after an event.
@@ -171,7 +179,8 @@ pub struct Pad {
     pub arr: Arrangement,
     pub tab: Tab,
     pub query: String,
-    pub page: usize,
+    /// How far the grid is scrolled down, logical pixels.
+    pub scroll: f32,
     pub cells: Vec<Cell>,
     /// Keyboard highlight: index into `cells`.
     pub sel: Option<usize>,
@@ -195,7 +204,7 @@ impl Pad {
             arr,
             tab: Tab::All,
             query: String::new(),
-            page: 0,
+            scroll: 0.0,
             cells: Vec::new(),
             sel: None,
             folder: None,
@@ -222,13 +231,43 @@ impl Pad {
         self.rebuild();
     }
 
-    pub fn pages(&self) -> usize {
-        page_count(self.cells.len(), self.geo.per_page())
+    pub fn max_scroll(&self) -> f32 {
+        self.geo.max_scroll(self.cells.len())
+    }
+
+    /// Scroll by `dy` logical pixels (positive: further down the list). Returns whether it moved.
+    pub fn scroll_by(&mut self, dy: f32) -> bool {
+        let next = (self.scroll + dy).clamp(0.0, self.max_scroll());
+        let moved = (next - self.scroll).abs() > 0.1;
+        self.scroll = next;
+        moved
+    }
+
+    /// A mouse-wheel turn of `delta` (120 per notch, positive away from the user: up the list).
+    pub fn wheel(&mut self, delta: i32) -> Out {
+        if self.folder.is_some() {
+            return Out::default();
+        }
+        if self.scroll_by(-(delta as f32) / 120.0 * WHEEL_STEP) {
+            Out::redraw()
+        } else {
+            Out::default()
+        }
+    }
+
+    /// Scroll just enough to show cell `i`.
+    fn reveal(&mut self, i: usize) {
+        let b = self.geo.cell(i, self.scroll);
+        if b.y < self.geo.y0 {
+            self.scroll_by(b.y - self.geo.y0);
+        } else if b.y + b.h > self.geo.view_bottom() {
+            self.scroll_by(b.y + b.h - self.geo.view_bottom());
+        }
     }
 
     pub fn rebuild(&mut self) {
         self.cells = cells(&self.arr, &self.apps, self.tab, &self.query);
-        self.page = self.page.min(self.pages() - 1);
+        self.scroll = self.scroll.clamp(0.0, self.max_scroll());
         if let Some(s) = self.sel {
             if s >= self.cells.len() {
                 self.sel = self.cells.len().checked_sub(1);
@@ -242,14 +281,16 @@ impl Pad {
         }
     }
 
-    /// The cells on the current page with their global index.
-    pub fn page_cells(&self) -> impl Iterator<Item = (usize, &Cell)> {
-        let per = self.geo.per_page();
+    /// The cells at least partly in view, with their index.
+    pub fn visible_cells(&self) -> impl Iterator<Item = (usize, &Cell)> {
+        let cols = self.geo.cols;
+        let first_row = (self.scroll / self.geo.cell_h).floor() as usize;
+        let rows = ((self.geo.view_bottom() - self.geo.y0) / self.geo.cell_h).ceil() as usize + 1;
         self.cells
             .iter()
             .enumerate()
-            .skip(self.page * per)
-            .take(per)
+            .skip(first_row * cols)
+            .take(rows * cols)
     }
 
     pub fn app(&self, aumid: &str) -> Option<&InstalledApp> {
@@ -259,7 +300,7 @@ impl Pad {
     /// Apps whose icons the current view needs.
     pub fn visible_aumids(&self) -> Vec<String> {
         let mut v = Vec::new();
-        for (_, c) in self.page_cells() {
+        for (_, c) in self.visible_cells() {
             match c {
                 Cell::App(a) => v.push(a.clone()),
                 Cell::Folder { apps, .. } => v.extend(apps.iter().take(9).cloned()),
@@ -292,29 +333,19 @@ impl Pad {
             self.toast = None;
             out.redraw = true;
         }
-        // A dragged icon held at a screen edge turns the page.
-        if let Some(d) = &mut self.drag {
-            if d.active {
-                let side = if d.at.0 < EDGE {
-                    -1
-                } else if d.at.0 > self.geo.w - EDGE {
-                    1
-                } else {
-                    0
-                };
-                if side == 0 {
-                    d.edge_since = None;
-                } else if d.edge_since.is_some_and(|t| t.elapsed() > EDGE_DWELL) {
-                    let pages = page_count(self.cells.len(), self.geo.per_page()) as i32;
-                    let next = (self.page as i32 + side).clamp(0, pages - 1) as usize;
-                    if next != self.page {
-                        self.page = next;
-                        out.redraw = true;
-                    }
-                    d.edge_since = Some(Instant::now());
-                } else if d.edge_since.is_none() {
-                    d.edge_since = Some(Instant::now());
-                }
+        // A dragged icon held near the top or bottom of the grid scrolls it.
+        let edge = self.drag.as_ref().filter(|d| d.active).map(|d| {
+            if d.at.1 < self.geo.y0 + EDGE {
+                -1.0
+            } else if d.at.1 > self.geo.view_bottom() - EDGE {
+                1.0
+            } else {
+                0.0
+            }
+        });
+        if let Some(side) = edge {
+            if side != 0.0 && self.scroll_by(side * self.geo.cell_h * 0.35) {
+                out.redraw = true;
             }
         }
         out
@@ -339,7 +370,7 @@ impl Pad {
         }
         if self.query.chars().count() < 60 {
             self.query.push(c);
-            self.page = 0;
+            self.scroll = 0.0;
             self.sel = Some(0);
             self.rebuild();
         }
@@ -417,7 +448,7 @@ impl Pad {
             }
             VK_BACK => {
                 self.query.pop();
-                self.page = 0;
+                self.scroll = 0.0;
                 self.rebuild();
                 Out::redraw()
             }
@@ -434,13 +465,11 @@ impl Pad {
                 Out::redraw()
             }
             VK_PRIOR | VK_NEXT => {
-                let pages = self.pages();
-                self.page = if vk == VK_PRIOR {
-                    self.page.saturating_sub(1)
-                } else {
-                    (self.page + 1).min(pages - 1)
-                };
-                self.sel = Some(self.page * self.geo.per_page());
+                let view = self.geo.view_bottom() - self.geo.y0 - self.geo.cell_h;
+                self.scroll_by(if vk == VK_PRIOR { -view } else { view });
+                let first_row = (self.scroll / self.geo.cell_h).ceil() as usize;
+                self.sel =
+                    Some((first_row * self.geo.cols).min(self.cells.len().saturating_sub(1)));
                 Out::redraw()
             }
             _ => Out::default(),
@@ -451,9 +480,9 @@ impl Pad {
         if self.cells.is_empty() {
             return;
         }
-        let per = self.geo.per_page() as i32;
         let cols = self.geo.cols as i32;
-        let cur = self.sel.unwrap_or(self.page * per as usize) as i32;
+        let first_row = (self.scroll / self.geo.cell_h).ceil() as usize;
+        let cur = self.sel.unwrap_or(first_row * cols as usize) as i32;
         let n = self.cells.len() as i32;
         let next = match vk {
             VK_LEFT => cur - 1,
@@ -467,7 +496,7 @@ impl Pad {
             next.clamp(0, n - 1)
         };
         self.sel = Some(next as usize);
-        self.page = next as usize / per as usize;
+        self.reveal(next as usize);
     }
 
     fn activate_selection(&mut self) -> Out {
@@ -488,7 +517,7 @@ impl Pad {
 
     pub fn set_tab(&mut self, tab: Tab) {
         self.tab = tab;
-        self.page = 0;
+        self.scroll = 0.0;
         self.sel = None;
         self.rebuild();
     }
@@ -509,8 +538,7 @@ impl Pad {
             let _ = f;
             return None;
         }
-        let (slot, _) = self.geo.slot_at(x, y)?;
-        let global = self.page * self.geo.per_page() + slot;
+        let (global, _) = self.geo.slot_at(x, y, self.scroll)?;
         match self.cells.get(global)? {
             Cell::App(a) => Some((DragSrc::Cell(global), a.clone())),
             Cell::Folder { .. } => None,
@@ -528,7 +556,6 @@ impl Pad {
                 start: (x, y),
                 at: (x, y),
                 active: false,
-                edge_since: None,
             });
         }
         Out::default()
@@ -648,8 +675,7 @@ impl Pad {
             }
         }
         // Cells.
-        if let Some((slot, _)) = self.geo.slot_at(x, y) {
-            let global = self.page * self.geo.per_page() + slot;
+        if let Some((global, _)) = self.geo.slot_at(x, y, self.scroll) {
             return match self.cells.get(global).cloned() {
                 Some(Cell::App(a)) => Out {
                     launch: Some(a),
@@ -662,16 +688,6 @@ impl Pad {
                 }
                 None => self.empty_click(),
             };
-        }
-        // Page dots.
-        if y > self.geo.h - 70.0 && self.pages() > 1 {
-            let n = self.pages() as f32;
-            let left = self.geo.w / 2.0 - n * 11.0;
-            let i = ((x - left) / 22.0).floor();
-            if i >= 0.0 && (i as usize) < self.pages() {
-                self.page = i as usize;
-                return Out::redraw();
-            }
         }
         self.empty_click()
     }
@@ -724,10 +740,8 @@ impl Pad {
             if !panel.contains(x, y) {
                 let to = self
                     .geo
-                    .slot_at(x, y)
-                    .map_or(self.arr.items.len(), |(s, _)| {
-                        self.page * self.geo.per_page() + s
-                    });
+                    .slot_at(x, y, self.scroll)
+                    .map_or(self.arr.items.len(), |(s, _)| s);
                 self.arr.take_out(f, aumid, to);
                 self.folder = None;
                 self.rebuild();
@@ -742,11 +756,10 @@ impl Pad {
         if !self.reorderable() {
             return Out::redraw();
         }
-        let Some((slot, centre)) = self.geo.slot_at(x, y) else {
+        let Some((slot, centre)) = self.geo.slot_at(x, y, self.scroll) else {
             return Out::redraw();
         };
-        let to =
-            (self.page * self.geo.per_page() + slot).min(self.arr.items.len().saturating_sub(1));
+        let to = slot.min(self.arr.items.len().saturating_sub(1));
         if to == from {
             return Out::redraw();
         }

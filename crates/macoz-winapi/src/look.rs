@@ -111,6 +111,44 @@ pub fn broadcast() {
     }
 }
 
+/// Ask Explorer to draw icons again (after their registry entries changed).
+pub fn refresh_icons() {
+    use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+    // SAFETY: SHCNE_ASSOCCHANGED takes no items; both pointers may be null.
+    unsafe {
+        SHChangeNotify(
+            SHCNE_ASSOCCHANGED as i32,
+            SHCNF_IDLIST,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+}
+
+/// Windows' own Recycle Bin icon (desktop, File Explorer) in Macoz's look while
+/// `general.macoz_icons` is on, Windows' again when it is off. Recorded in the restore ledger.
+/// Returns whether anything changed.
+pub fn sync_icons(config: &Config) -> Result<bool> {
+    let mut ledger = RestoreLedger::load()?;
+    let changed = if config.general.macoz_icons {
+        let dir = look_dir()?;
+        for (name, bytes) in look::icon_files() {
+            let p = dir.join(name);
+            if !p.exists() {
+                std::fs::write(&p, bytes).with_context(|| format!("writing {}", p.display()))?;
+            }
+        }
+        apply(&look::icon_writes(&dir.to_string_lossy()), &mut ledger)?
+    } else {
+        revert_prefix("look.icons", &mut ledger)?
+    };
+    if changed {
+        info!(on = config.general.macoz_icons, "Recycle Bin icon updated");
+        refresh_icons();
+    }
+    Ok(changed)
+}
+
 fn look_dir() -> Result<std::path::PathBuf> {
     let dir = paths::data_dir()?.join("look");
     std::fs::create_dir_all(&dir).context("creating the look folder")?;
@@ -256,6 +294,7 @@ pub fn sync(config: &Config) -> Result<()> {
         info!("Windows look updated");
         broadcast();
     }
+    sync_icons(config)?;
     Ok(())
 }
 
@@ -265,6 +304,7 @@ pub fn revert_all(ledger: &mut RestoreLedger) -> Result<usize> {
     let before = ledger.changes.len();
     if revert_prefix("look.", ledger)? {
         broadcast();
+        refresh_icons();
     }
     revert_prefix("shell.", ledger)?;
     Ok(before - ledger.changes.len())

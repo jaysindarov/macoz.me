@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use macoz_core::launchpad::{Cell, Tab};
 use macoz_core::panels::Box2;
 use macoz_core::text::Fonts;
-use macoz_ui::{arc, fill_circle, fill_round, line, text, INK, TILE_ON};
+use macoz_ui::{arc, fill_round, line, text, INK, TILE_ON};
 use tiny_skia::{Pixmap, PixmapPaint, Transform};
 
 use crate::pad::{
@@ -100,7 +100,14 @@ pub fn draw(
     icons: &HashMap<String, Pixmap>,
     s: f32,
 ) {
-    pm.fill(tiny_skia::Color::from_rgba8(8, 10, 18, 226));
+    // The desktop, heavily frosted and dimmed, as macOS shows behind its app grid.
+    let full = tiny_skia::PathBuilder::from_rect(
+        tiny_skia::Rect::from_xywh(0.0, 0.0, pm.width() as f32, pm.height() as f32)
+            .expect("a non-empty screen"),
+    );
+    if !macoz_ui::glass::fill_glass(pm, &full, (12, 14, 24, 96)) {
+        pm.fill(tiny_skia::Color::from_rgba8(8, 10, 18, 226));
+    }
     let geo = pad.geo;
     pad.hits.tabs.clear();
     pad.hits.folder_title = None;
@@ -212,9 +219,15 @@ pub fn draw(
         .as_ref()
         .filter(|d| d.active)
         .map(|d| d.src.clone());
-    let per = geo.per_page();
-    for (global, cell) in pad.page_cells() {
-        let b = geo.cell(global - pad.page * per);
+    // Drawn into its own layer, then laid down through a mask that fades it out at the top
+    // and bottom of the scrolling area.
+    let outer = pm;
+    let Some(mut layer) = Pixmap::new(outer.width(), outer.height()) else {
+        return;
+    };
+    let pm = &mut layer;
+    for (global, cell) in pad.visible_cells() {
+        let b = geo.cell(global, pad.scroll);
         let cx = b.x + b.w / 2.0;
         if pad.sel == Some(global) {
             fill_round(
@@ -271,6 +284,51 @@ pub fn draw(
             }
         }
     }
+    {
+        let pm = outer;
+        if let Some(mask) = fade_mask(pm.width(), pm.height(), geo.y0, geo.view_bottom(), s) {
+            pm.draw_pixmap(
+                0,
+                0,
+                layer.as_ref(),
+                &tiny_skia::PixmapPaint::default(),
+                tiny_skia::Transform::identity(),
+                Some(&mask),
+            );
+        }
+        // A slim scroll indicator on the right while there is more to see.
+        let max = pad.max_scroll();
+        if max > 0.0 {
+            let track = geo.view_bottom() - geo.y0 - 20.0;
+            let content = track + max;
+            let thumb = (track * track / content).max(36.0);
+            let top = geo.y0 + 10.0 + (track - thumb) * pad.scroll / max;
+            fill_round(
+                pm,
+                Box2::new(geo.w - 22.0, top, 5.0, thumb),
+                2.5,
+                (255, 255, 255, 90),
+                s,
+            );
+        }
+        draw_rest(pm, fonts, pad, icons, s);
+    }
+}
+
+/// Everything drawn over the grid: the empty message, an open folder, menus, toasts.
+fn draw_rest(
+    pm: &mut Pixmap,
+    fonts: &mut Fonts,
+    pad: &mut Pad,
+    icons: &HashMap<String, Pixmap>,
+    s: f32,
+) {
+    let geo = pad.geo;
+    let dragging = pad
+        .drag
+        .as_ref()
+        .filter(|d| d.active)
+        .map(|d| d.src.clone());
     if pad.cells.is_empty() {
         let msg = if pad.query.is_empty() {
             "No apps here yet"
@@ -288,21 +346,6 @@ pub fn draw(
             400.0,
             s,
         );
-    }
-
-    // ---- page dots ----
-    let pages = pad.pages();
-    if pages > 1 {
-        let left = geo.w / 2.0 - pages as f32 * 11.0 + 11.0;
-        for i in 0..pages {
-            fill_circle(
-                pm,
-                (left + i as f32 * 22.0) * s,
-                (geo.h - 44.0) * s,
-                4.5 * s,
-                (255, 255, 255, if i == pad.page { 230 } else { 70 }),
-            );
-        }
     }
 
     // ---- open folder ----
@@ -467,4 +510,20 @@ pub fn draw(
         label(pm, fonts, msg, geo.w / 2.0, b.y + 19.0, 14.0, 245, w, s);
     }
     let _ = INK;
+}
+
+/// Opaque between `top` and `bottom` (logical pixels), fading to clear over about 28 pixels at
+/// each end, so icons scroll in and out softly instead of being cut off.
+fn fade_mask(w: u32, h: u32, top: f32, bottom: f32, s: f32) -> Option<tiny_skia::Mask> {
+    let mut mask = tiny_skia::Mask::new(w, h)?;
+    let fade = 28.0 * s;
+    let (t, b) = (top * s - 8.0 * s, bottom * s);
+    let data = mask.data_mut();
+    for y in 0..h as usize {
+        let yf = y as f32;
+        let a = ((yf - t) / fade).min((b - yf) / fade).clamp(0.0, 1.0);
+        let v = (a * 255.0) as u8;
+        data[y * w as usize..(y + 1) * w as usize].fill(v);
+    }
+    Some(mask)
 }

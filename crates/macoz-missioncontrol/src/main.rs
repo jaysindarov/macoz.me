@@ -73,6 +73,7 @@ const LIGHTS_ID: i32 = 44;
 const WIN_TAB_ID: i32 = 45;
 const SWITCH_TIMER: usize = 4;
 const CORNER_TIMER: usize = 3;
+const LIGHTS_TIMER: usize = 9;
 const SHELL_CREATED: u32 = 1;
 const SHELL_DESTROYED: u32 = 2;
 const SHELL_ACTIVATED: [u32; 2] = [4, 0x8004];
@@ -405,6 +406,10 @@ impl Manager {
             .and_then(monitor_of)
             .map_or(1.0, |m| m.scale());
         self.lights.show_on(fg, scale);
+        // A new window's colours settle as it finishes opening: look again shortly.
+        if self.lights.wants_refresh() {
+            self.host.set_timer(LIGHTS_TIMER, 400);
+        }
     }
 
     // ---- automations ------------------------------------------------------------------------
@@ -727,6 +732,10 @@ fn main() -> Result<()> {
                 SurfaceEvent::Timer(DRAG_TIMER) => mgr.drag_tick(),
                 SurfaceEvent::Timer(SWITCH_TIMER) => mgr.switcher_tick(),
                 SurfaceEvent::Timer(CORNER_TIMER) => mgr.corner_tick(),
+                SurfaceEvent::Timer(LIGHTS_TIMER) => {
+                    mgr.host.kill_timer(LIGHTS_TIMER);
+                    mgr.refresh_lights();
+                }
                 SurfaceEvent::ShellHook { code, handle } => mgr.shell_event(code, handle),
                 SurfaceEvent::Touchpad => mgr.touchpad(),
                 SurfaceEvent::PointerMove { x, y } => {
@@ -739,11 +748,11 @@ fn main() -> Result<()> {
                 SurfaceEvent::PointerDown { x, y } if !mgr.mission.is_open() => {
                     mgr.lights.pointer_down(x, y)
                 }
-                SurfaceEvent::PointerLeave | SurfaceEvent::CaptureLost
-                    if !mgr.mission.is_open() =>
-                {
+                SurfaceEvent::CaptureLost if !mgr.mission.is_open() => {
+                    mgr.lights.end_press();
                     mgr.lights.pointer_left()
                 }
+                SurfaceEvent::PointerLeave if !mgr.mission.is_open() => mgr.lights.pointer_left(),
                 SurfaceEvent::Click { x, y, .. } => {
                     if mgr.mission.is_open() {
                         mgr.mission.click(x, y, &mut mgr.state);

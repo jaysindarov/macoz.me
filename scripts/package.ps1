@@ -22,7 +22,7 @@ $target = if ($Arch -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc
 cargo build --release --workspace --target $target
 $bin = "target\$target\release"
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
-$programs = 'macoz-shell','macoz-dock','macoz-menubar','macoz-panels','macoz-spotlight','macoz-missioncontrol','macoz-settings','macoz-restore','macoz-guard','macoz-desktop' | ForEach-Object { "$bin\$_.exe" }
+$programs = 'macoz-shell','macoz-dock','macoz-menubar','macoz-panels','macoz-spotlight','macoz-missioncontrol','macoz-settings','macoz-restore','macoz-guard','macoz-desktop','macoz-finder' | ForEach-Object { "$bin\$_.exe" }
 
 function Sign-File($path) {
   if (-not $env:MACOZ_SIGN_CERT_THUMBPRINT) { throw 'Set MACOZ_SIGN_CERT_THUMBPRINT to a code-signing certificate.' }

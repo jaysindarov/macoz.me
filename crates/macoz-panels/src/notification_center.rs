@@ -60,7 +60,7 @@ pub fn draw(
         );
         let (bx, by, bw, bh) = (b.x * s, b.y * s, b.w * s, b.h * s);
         match &el.shape {
-            NcShape::Title(t) => text(
+            NcShape::Title(t) => text_on_glass(
                 pm,
                 fonts,
                 t,
@@ -71,7 +71,11 @@ pub fn draw(
                 bw,
             ),
             NcShape::FocusToggle { on } => {
-                fill_round(pm, b, 14.0, if *on { TILE_ON } else { TILE_OFF }, s);
+                if !*on && glass::has_backdrop() {
+                    glass::glass(pm, b, 14.0, glass::TINT_CARD, s);
+                } else {
+                    fill_round(pm, b, 14.0, if *on { TILE_ON } else { TILE_OFF }, s);
+                }
                 glyph_moon(pm, bx + 16.0 * s, by + bh / 2.0, 6.5 * s, INK);
                 text(
                     pm,
@@ -85,7 +89,11 @@ pub fn draw(
                 );
             }
             NcShape::ClearAllButton => {
-                fill_round(pm, b, 14.0, TILE_OFF, s);
+                if glass::has_backdrop() {
+                    glass::glass(pm, b, 14.0, glass::TINT_CARD, s);
+                } else {
+                    fill_round(pm, b, 14.0, TILE_OFF, s);
+                }
                 text(
                     pm,
                     fonts,
@@ -135,16 +143,19 @@ pub fn draw(
                 time,
                 stacked,
             } => {
-                if *stacked {
-                    fill_round(
-                        pm,
-                        macoz_core::panels::Box2::new(b.x + 8.0, b.y + 6.0, b.w - 16.0, b.h),
-                        12.0,
-                        (255, 255, 255, 14),
-                        s,
-                    );
+                let back = macoz_core::panels::Box2::new(b.x + 8.0, b.y + 6.0, b.w - 16.0, b.h);
+                if glass::has_backdrop() {
+                    // Each notification is its own pane of glass, as on macOS.
+                    if *stacked {
+                        glass::glass(pm, back, 16.0, glass::TINT_CARD, s);
+                    }
+                    glass::glass(pm, b, 16.0, glass::TINT_CARD, s);
+                } else {
+                    if *stacked {
+                        fill_round(pm, back, 12.0, (255, 255, 255, 14), s);
+                    }
+                    fill_round(pm, b, 12.0, (255, 255, 255, 30), s);
                 }
-                fill_round(pm, b, 12.0, (255, 255, 255, 30), s);
                 let tw = fonts.measure(time, size_px * 0.78);
                 text(
                     pm,

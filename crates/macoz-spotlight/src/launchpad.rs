@@ -56,6 +56,7 @@ impl Spotlight {
         {
             self.load_apps();
         }
+        self.take_backdrop();
         self.window.unhide();
         self.render_pad();
         self.window.activate();
@@ -80,6 +81,7 @@ impl Spotlight {
         let Some(mut pm) = Pixmap::new(w, h) else {
             return;
         };
+        macoz_ui::glass::set_surface_origin(r.left, r.top);
         pad_view::draw(&mut pm, &mut self.fonts, pad, &self.pad_icons, s);
         self.pixels.clear();
         self.pixels.extend_from_slice(pm.data());
@@ -137,23 +139,7 @@ impl Spotlight {
                 y,
                 button: Button::Right,
             } => pad.right_click(x as f32 / s, y as f32 / s),
-            SurfaceEvent::Wheel { delta, .. } => {
-                let pages = pad.pages();
-                let next = if delta > 0 {
-                    pad.page.saturating_sub(1)
-                } else {
-                    (pad.page + 1).min(pages - 1)
-                };
-                if next != pad.page {
-                    pad.page = next;
-                    Out {
-                        redraw: true,
-                        ..Out::default()
-                    }
-                } else {
-                    Out::default()
-                }
-            }
+            SurfaceEvent::Wheel { delta, .. } => pad.wheel(delta),
             SurfaceEvent::Timer(PAD_TIMER) => pad.tick(),
             _ => return false,
         };

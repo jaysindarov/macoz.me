@@ -1,7 +1,8 @@
 //! `macoz-setup` — install and uninstall Macoz (`plan.md` Phase 7).
 //!
 //! One `.exe`: the release build appends the program files to it (`macoz-pack setup`). Run with no
-//! arguments it installs for the current user (no administrator rights, nothing machine-wide);
+//! arguments it installs for the current user (no administrator rights, nothing machine-wide,
+//! unless the person says yes to the optional folder icon question, `--folder-icons` when silent);
 //! `--uninstall` stops Macoz, runs the restore tool so Windows is exactly as it was, and removes
 //! everything it put there. `--silent` asks nothing; `--purge` also deletes Macoz's settings.
 
@@ -19,6 +20,10 @@ use tracing::{info, warn};
 
 fn main() -> Result<()> {
     let _log = logging::init("setup").ok();
+    // The elevated half of the folder icon question: do it and exit.
+    if let Some(code) = macoz_winapi::folder_icons::run_elevated_from_args() {
+        std::process::exit(code);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |f: &str| args.iter().any(|a| a == f);
     let _com = ComApartment::enter()?;
@@ -26,7 +31,12 @@ fn main() -> Result<()> {
     let result = if has("--uninstall") {
         uninstall(has("--silent"), has("--purge"), lang)
     } else {
-        install_now(has("--silent"), has("--no-launch"), lang)
+        install_now(
+            has("--silent"),
+            has("--no-launch"),
+            has("--folder-icons"),
+            lang,
+        )
     };
     if let Err(err) = &result {
         warn!(error = %err, "setup failed");
@@ -77,7 +87,7 @@ fn hidden(program: &str) -> std::process::Command {
     c
 }
 
-fn install_now(silent: bool, no_launch: bool, _lang: i18n::Lang) -> Result<()> {
+fn install_now(silent: bool, no_launch: bool, folder_icons: bool, _lang: i18n::Lang) -> Result<()> {
     let me = std::env::current_exe().context("finding the installer")?;
     let exe = std::fs::read(&me).context("reading the installer")?;
     let Some(payload) = bundle::find(&exe) else {
@@ -115,6 +125,20 @@ fn install_now(silent: bool, no_launch: bool, _lang: i18n::Lang) -> Result<()> {
     let config = macoz_core::Config::load_or_create()?;
     install::set_start_at_login(config.general.start_at_login, &dir.join("macoz-shell.exe"))?;
 
+    // Opt-in, never by default: the one machine-wide change, behind Windows' administrator prompt.
+    let wants_folders = folder_icons
+        || (!silent
+            && dialog::confirm(
+                "Macoz",
+                "Also use the Macoz folder icon in File Explorer and on the desktop?\n\n\
+                 Windows will ask for administrator permission. This changes folder icons for \
+                 every account on this PC, and File Explorer restarts for a moment. You can turn \
+                 it off any time in Macoz Settings > Appearance.",
+            ));
+    if wants_folders {
+        set_folder_icons(silent);
+    }
+
     if !no_launch {
         std::process::Command::new(dir.join("macoz-shell.exe"))
             .current_dir(&dir)
@@ -128,6 +152,35 @@ fn install_now(silent: bool, no_launch: bool, _lang: i18n::Lang) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Ask for administrator rights, switch the folder icon on, record the choice, restart Explorer.
+/// A refusal or a failure leaves Macoz installed without it.
+fn set_folder_icons(silent: bool) {
+    use macoz_winapi::folder_icons::{self, Outcome};
+    match folder_icons::request(true) {
+        Ok(Outcome::Declined) => info!("folder icons declined at the administrator prompt"),
+        Ok(outcome) => {
+            if let Ok(mut c) = macoz_core::Config::load_or_create() {
+                c.general.folder_icons_everywhere = true;
+                let _ = c.save();
+            }
+            if outcome == Outcome::Changed {
+                if let Err(err) = folder_icons::restart_explorer() {
+                    warn!(error = %err, "could not restart File Explorer");
+                }
+            }
+        }
+        Err(err) => {
+            warn!(error = %format!("{err:#}"), "folder icons were not switched on");
+            if !silent {
+                dialog::error(
+                    "Macoz",
+                    &format!("The folder icons could not be changed: {err:#}\n\nMacoz itself is installed."),
+                );
+            }
+        }
+    }
 }
 
 fn uninstall(silent: bool, purge: bool, _lang: i18n::Lang) -> Result<()> {

@@ -55,11 +55,30 @@ pub struct HourPoint {
     pub condition: Condition,
 }
 
+/// One day of the forecast.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DayPoint {
+    /// 0 = Sunday … 6 = Saturday.
+    pub weekday: u8,
+    pub low: f32,
+    pub high: f32,
+    pub condition: Condition,
+    /// Chance of rain or snow, percent, when the service gives one.
+    pub precipitation: Option<u8>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Weather {
     pub temperature: f32,
     pub condition: Condition,
     pub hourly: Vec<HourPoint>,
+    /// Today first, then the days after (empty when the response has no daily part).
+    pub daily: Vec<DayPoint>,
+}
+
+/// `Sun` … `Sat`.
+pub fn weekday_short(weekday: u8) -> &'static str {
+    ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][usize::from(weekday % 7)]
 }
 
 #[derive(Deserialize)]
@@ -77,9 +96,30 @@ struct Hourly {
 }
 
 #[derive(Deserialize)]
+struct Daily {
+    time: Vec<String>,
+    weather_code: Vec<u32>,
+    temperature_2m_max: Vec<f32>,
+    temperature_2m_min: Vec<f32>,
+    #[serde(default)]
+    precipitation_probability_max: Vec<Option<f32>>,
+}
+
+#[derive(Deserialize)]
 struct Response {
     current: Current,
     hourly: Hourly,
+    #[serde(default)]
+    daily: Option<Daily>,
+}
+
+/// Weekday of an ISO date like `2026-12-09`.
+fn weekday_of_iso(iso: &str) -> Option<u8> {
+    let mut it = iso.get(..10)?.split('-');
+    let y: u16 = it.next()?.parse().ok()?;
+    let m: u8 = it.next()?.parse().ok()?;
+    let d: u8 = it.next()?.parse().ok()?;
+    Some(crate::menubar::weekday_of(y, m, d))
 }
 
 /// Hour (0–23) of an ISO time like `2026-12-02T14:15`.
@@ -107,10 +147,32 @@ pub fn parse_open_meteo(json: &str, hours: usize) -> Option<Weather> {
             })
         })
         .collect();
+    let daily = r
+        .daily
+        .map(|d| {
+            (0..d.time.len())
+                .filter_map(|i| {
+                    Some(DayPoint {
+                        weekday: weekday_of_iso(d.time.get(i)?)?,
+                        low: *d.temperature_2m_min.get(i)?,
+                        high: *d.temperature_2m_max.get(i)?,
+                        condition: Condition::from_wmo(*d.weather_code.get(i)?),
+                        precipitation: d
+                            .precipitation_probability_max
+                            .get(i)
+                            .copied()
+                            .flatten()
+                            .map(|p| p.clamp(0.0, 100.0).round() as u8),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Some(Weather {
         temperature: r.current.temperature_2m,
         condition: Condition::from_wmo(r.current.weather_code),
         hourly,
+        daily,
     })
 }
 
@@ -119,7 +181,7 @@ pub fn parse_open_meteo(json: &str, hours: usize) -> Option<Weather> {
 pub fn forecast_url(latitude: f64, longitude: f64, celsius: bool) -> String {
     let round = |v: f64| (v * 10.0).round() / 10.0;
     format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={:.1}&longitude={:.1}&current=temperature_2m,weather_code&hourly=temperature_2m,weather_code&forecast_days=2&timezone=auto{}",
+        "https://api.open-meteo.com/v1/forecast?latitude={:.1}&longitude={:.1}&current=temperature_2m,weather_code&hourly=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=6&timezone=auto{}",
         round(latitude),
         round(longitude),
         if celsius { "" } else { "&temperature_unit=fahrenheit" }
@@ -192,6 +254,21 @@ mod tests {
         assert!(forecast_url(1.0, 2.0, false).contains("fahrenheit"));
         assert_eq!(degrees(17.6), "18\u{b0}");
         assert_eq!(degrees(-0.4), "0\u{b0}");
+    }
+
+    #[test]
+    fn the_daily_forecast_parses_when_present() {
+        let json = r#"{"current":{"temperature_2m":6.0,"weather_code":3,"time":"2026-12-09T10:00"},
+            "hourly":{"time":["2026-12-09T10:00","2026-12-09T11:00"],"temperature_2m":[6,7],"weather_code":[3,3]},
+            "daily":{"time":["2026-12-09","2026-12-10"],"weather_code":[3,61],
+                "temperature_2m_max":[11,8],"temperature_2m_min":[1,3],
+                "precipitation_probability_max":[null,100]}}"#;
+        let w = parse_open_meteo(json, 8).expect("parses");
+        assert_eq!(w.daily.len(), 2);
+        assert_eq!(weekday_short(w.daily[0].weekday), "Wed");
+        assert_eq!(w.daily[1].condition, Condition::Rain);
+        assert_eq!(w.daily[1].precipitation, Some(100));
+        assert_eq!(w.daily[0].precipitation, None);
     }
 
     #[test]

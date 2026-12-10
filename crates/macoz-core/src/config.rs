@@ -223,8 +223,16 @@ pub struct General {
     pub wallpaper: bool,
     /// Macoz's own icon look in the dock, Launchpad, Spotlight, desktop and switcher: original
     /// artwork for system apps, folders and the Trash, every other app on a rounded tile
-    /// (`icon_art`). Only Macoz's own surfaces change; Windows keeps its icons.
+    /// (`icon_art`). Windows' own Recycle Bin icon follows too (`look::icon_writes`).
     pub macoz_icons: bool,
+    /// Macoz's folder icon in File Explorer and on Windows' desktop, for every account on the
+    /// PC. Needs administrator rights, so it is off until the person turns it on and says yes to
+    /// Windows' prompt; this records the choice, the machine holds the state
+    /// (`folder_icons::is_on`).
+    pub folder_icons_everywhere: bool,
+    /// Folders opened from the dock, desktop, Spotlight and Launchpad open in Macoz's Finder
+    /// window (Windows' own file view in a macOS frame) instead of File Explorer.
+    pub finder: bool,
     /// `auto` follows Windows' language; or a code such as `en`, `uz`.
     pub language: String,
     /// The first-run walkthrough has been shown.
@@ -329,6 +337,8 @@ impl Default for General {
             system_sounds: false,
             wallpaper: false,
             macoz_icons: true,
+            folder_icons_everywhere: false,
+            finder: true,
             language: "auto".to_string(),
             onboarded: false,
             animations: AnimationSetting::Auto,
