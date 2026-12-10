@@ -117,6 +117,101 @@ pub fn wallpaper_writes(path: &str) -> Vec<Write> {
     ]
 }
 
+/// The Recycle Bin's icon as Explorer shows it (desktop, navigation pane), per user. The same
+/// key Windows' own "Desktop icon settings > Change Icon" writes.
+const RECYCLE_BIN_ICON: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}\DefaultIcon";
+
+/// The icon files [`icon_files`] makes. The number changes with the artwork, so Explorer's icon
+/// cache (keyed by path) picks up new art.
+pub const TRASH_EMPTY_ICO: &str = "trash-empty-1.ico";
+pub const TRASH_FULL_ICO: &str = "trash-full-1.ico";
+
+/// Point Windows' own Recycle Bin icon, empty and full, at Macoz's Trash in `dir`.
+pub fn icon_writes(dir: &str) -> Vec<Write> {
+    let empty = RegData::Text(format!(r"{dir}\{TRASH_EMPTY_ICO},0"));
+    let full = RegData::Text(format!(r"{dir}\{TRASH_FULL_ICO},0"));
+    vec![
+        w("icons", RECYCLE_BIN_ICON, "", empty.clone()),
+        w("icons", RECYCLE_BIN_ICON, "empty", empty),
+        w("icons", RECYCLE_BIN_ICON, "full", full),
+    ]
+}
+
+/// Sizes in each `.ico`: what Explorer asks for from small icons to extra large, at 100–200 %.
+const ICO_SIZES: [u32; 10] = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
+
+/// One piece of Macoz artwork as an `.ico` file at every size Explorer asks for.
+fn art_ico(art: crate::icon_art::Art) -> Vec<u8> {
+    let images: Vec<(u32, Vec<u8>)> = ICO_SIZES
+        .iter()
+        .filter_map(|&n| crate::icon_art::render(art, n).map(|r| (n, encode_png(&r.data, n, n))))
+        .collect();
+    ico_from_pngs(&images)
+}
+
+/// The Trash icons for Windows, as `.ico` files (name, bytes).
+pub fn icon_files() -> Vec<(&'static str, Vec<u8>)> {
+    use crate::icon_art::Art;
+    vec![
+        (TRASH_EMPTY_ICO, art_ico(Art::Trash { full: false })),
+        (TRASH_FULL_ICO, art_ico(Art::Trash { full: true })),
+    ]
+}
+
+// ---- machine-wide folder icons (opt-in, administrator) ------------------------------------
+
+/// Under `HKEY_LOCAL_MACHINE`: Windows' replacements for its stock shell icons. Value `3` is the
+/// closed folder, `4` the open one. The only place Windows takes a generic folder icon from; the
+/// same names under `HKEY_CURRENT_USER` are ignored (tested on Windows 11, `knowledge.md` #50).
+pub const SHELL_ICONS_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons";
+/// The stock icons Macoz replaces: closed and open folder.
+pub const FOLDER_SHELL_ICONS: [&str; 2] = ["3", "4"];
+/// The folder icon file, in `%ProgramData%\Macoz\icons` so every account can read it. The number
+/// changes with the artwork (Explorer caches icons by path).
+pub const FOLDER_ICO: &str = "folder-1.ico";
+/// What the values held before Macoz wrote them, kept next to the icon so whoever turns the
+/// setting off (any administrator, the uninstaller, `macoz-restore`) can put them back.
+pub const FOLDER_RECORD: &str = "folder-icons-previous.json";
+
+/// The folder icon for Windows, as an `.ico` file.
+pub fn folder_ico() -> Vec<u8> {
+    art_ico(crate::icon_art::Art::Folder(
+        crate::icon_art::FolderKind::Plain,
+    ))
+}
+
+/// The machine-wide values before Macoz changed them: `None` means the value did not exist.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FolderIconsRecord {
+    pub previous: Vec<(String, Option<String>)>,
+}
+
+/// The value Macoz writes for the folder icon at `ico`.
+pub fn folder_icon_value(ico: &str) -> String {
+    format!("{ico},0")
+}
+
+/// An `.ico` file holding square 32-bit PNG images (Windows Vista and later read PNG-in-ICO).
+pub fn ico_from_pngs(images: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let count = images.len() as u16;
+    let mut out = vec![0, 0, 1, 0]; // reserved, type 1 = icon
+    out.extend(count.to_le_bytes());
+    let mut offset = 6 + 16 * images.len() as u32;
+    for (size, png) in images {
+        let side = if *size >= 256 { 0 } else { *size as u8 }; // 0 means 256
+        out.extend([side, side, 0, 0]); // width, height, colours, reserved
+        out.extend(1u16.to_le_bytes()); // planes
+        out.extend(32u16.to_le_bytes()); // bits per pixel
+        out.extend((png.len() as u32).to_le_bytes());
+        out.extend(offset.to_le_bytes());
+        offset += png.len() as u32;
+    }
+    for (_, png) in images {
+        out.extend(png);
+    }
+    out
+}
+
 // ---- generated assets -----------------------------------------------------------------------
 
 /// A `.cur` file holding one 32-bit PNG image (Windows Vista and later read PNG-in-CUR).
@@ -380,6 +475,7 @@ mod tests {
         all.extend(cursor_writes(r"C:\x"));
         all.extend(sound_writes(r"C:\x"));
         all.extend(wallpaper_writes(r"C:\x\w.png"));
+        all.extend(icon_writes(r"C:\x"));
         for (i, a) in all.iter().enumerate() {
             assert!(
                 all[i + 1..].iter().all(|b| b.id != a.id),
@@ -405,6 +501,55 @@ mod tests {
             assert!(buf.chunks_exact(4).any(|p| p[3] == 255), "{name} is empty");
             assert_eq!(buf[3], 0, "{name} top-left corner should be transparent");
         }
+    }
+
+    #[test]
+    fn trash_icons_are_valid_ico_files() {
+        for (name, bytes) in icon_files() {
+            assert_eq!(&bytes[..4], &[0, 0, 1, 0], "{name}");
+            let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+            assert_eq!(count, ICO_SIZES.len(), "{name}");
+            for i in 0..count {
+                let e = &bytes[6 + 16 * i..6 + 16 * (i + 1)];
+                let len = u32::from_le_bytes(e[8..12].try_into().unwrap()) as usize;
+                let off = u32::from_le_bytes(e[12..16].try_into().unwrap()) as usize;
+                assert!(off + len <= bytes.len());
+                assert_eq!(&bytes[off..off + 4], b"\x89PNG", "{name} image {i}");
+            }
+            // The last entry is 256 px, written as 0.
+            let last = 6 + 16 * (count - 1);
+            assert_eq!(bytes[last], 0);
+        }
+    }
+
+    #[test]
+    fn folder_icon_is_a_full_ico_and_the_record_round_trips() {
+        let ico = folder_ico();
+        assert_eq!(&ico[..4], &[0, 0, 1, 0]);
+        assert_eq!(
+            u16::from_le_bytes([ico[4], ico[5]]) as usize,
+            ICO_SIZES.len()
+        );
+        let rec = FolderIconsRecord {
+            previous: vec![("3".into(), None), ("4".into(), Some(r"C:\x.ico,0".into()))],
+        };
+        let json = serde_json::to_string(&rec).unwrap();
+        assert_eq!(
+            serde_json::from_str::<FolderIconsRecord>(&json).unwrap(),
+            rec
+        );
+        assert_eq!(folder_icon_value(r"C:\i\f.ico"), r"C:\i\f.ico,0");
+    }
+
+    #[test]
+    fn recycle_bin_icon_points_at_both_states() {
+        let ws = icon_writes(r"C:\look");
+        assert_eq!(ws.len(), 3);
+        assert!(ws.iter().all(|x| x.key.ends_with(r"}\DefaultIcon")));
+        assert!(ws.iter().any(|x| x.value == "full"
+            && x.data == RegData::Text(format!(r"C:\look\{TRASH_FULL_ICO},0"))));
+        assert!(ws.iter().any(|x| x.value.is_empty()
+            && x.data == RegData::Text(format!(r"C:\look\{TRASH_EMPTY_ICO},0"))));
     }
 
     #[test]

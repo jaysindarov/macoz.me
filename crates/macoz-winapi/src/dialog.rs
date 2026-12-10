@@ -10,12 +10,22 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::wide::to_wide;
 
+/// Topmost and foreground, like [`confirm`]: Macoz's own windows are topmost layered surfaces,
+/// and an ordinary message box opened from one comes up hidden behind it.
 pub fn info(title: &str, text: &str) {
-    show(title, text, MB_OK | MB_ICONINFORMATION);
+    show(
+        title,
+        text,
+        MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND | MB_TOPMOST,
+    );
 }
 
 pub fn error(title: &str, text: &str) {
-    show(title, text, MB_OK | MB_ICONERROR);
+    show(
+        title,
+        text,
+        MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
+    );
 }
 
 /// Ask a yes/no question; the default button is No, so a stray Enter does nothing. The box is

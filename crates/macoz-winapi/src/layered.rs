@@ -85,6 +85,11 @@ pub enum SurfaceEvent {
     },
     /// The shell reported a change in the Recycle Bin (`recycle_bin::RecycleBinWatch`).
     RecycleBinChanged,
+    /// The window's client area changed size (Finder window): new width and height.
+    Resized {
+        width: i32,
+        height: i32,
+    },
     /// The window moved to a monitor with a different DPI, or the DPI changed.
     DpiChanged(u32),
     /// Resolution or monitor layout changed.
@@ -440,6 +445,35 @@ impl LayeredWindow {
         unsafe {
             let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
             SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT as isize);
+        }
+    }
+
+    /// Stop holding the pointer (it is captured while the left button is down over the surface),
+    /// so another window can take the press, as when a drag is handed to the window underneath.
+    pub fn release_capture(&self) {
+        // SAFETY: no arguments; releases only this thread's capture.
+        unsafe {
+            ReleaseCapture();
+        }
+    }
+
+    /// Put the surface at the top of the topmost band (above another of our surfaces it must
+    /// cover), without activating it.
+    pub fn raise(&self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        // SAFETY: our own live window.
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
         }
     }
 

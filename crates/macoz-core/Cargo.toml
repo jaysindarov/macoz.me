@@ -16,3 +16,4 @@ tracing-appender.workspace = true
 directories.workspace = true
 png.workspace = true
 ab_glyph = "0.2.32"
+tiny-skia = "0.12.0"

@@ -228,6 +228,7 @@ dependencies = [
  "png 0.17.16",
  "serde",
  "serde_json",
+ "tiny-skia",
  "toml",
  "tracing",
  "tracing-appender",
@@ -252,6 +253,18 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "macoz-core",
+ "macoz-winapi",
+ "tiny-skia",
+ "tracing",
+]
+
+[[package]]
+name = "macoz-finder"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "macoz-core",
+ "macoz-ui",
  "macoz-winapi",
  "tiny-skia",
  "tracing",
@@ -393,6 +406,7 @@ dependencies = [
  "anyhow",
  "macoz-core",
  "serde_json",
+ "tiny-skia",
  "tracing",
  "windows",
  "windows-collections",

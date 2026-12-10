@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod glass;
+
 use macoz_core::panels::Box2;
 use macoz_core::text::Fonts;
 use tiny_skia::{
@@ -143,6 +145,23 @@ pub fn text(
     );
 }
 
+/// [`text`] with a soft dark shadow under it, for labels that sit on bare glass or desktop.
+#[allow(clippy::too_many_arguments)]
+pub fn text_on_glass(
+    pm: &mut Pixmap,
+    fonts: &mut Fonts,
+    s: &str,
+    x: f32,
+    cy: f32,
+    size_px: f32,
+    alpha: u8,
+    max_w: f32,
+) {
+    let d = (size_px / 14.0).max(1.0);
+    text_rgb(pm, fonts, s, x, cy + d, size_px, (0, 0, 0, 110), max_w);
+    text(pm, fonts, s, x, cy, size_px, alpha, max_w);
+}
+
 /// The panel body with a soft shadow, filling `body` (physical pixels).
 pub fn panel_body(pm: &mut Pixmap, body: Box2, radius: f32, s: f32) {
     for i in 1..=5 {
@@ -164,13 +183,16 @@ pub fn panel_body(pm: &mut Pixmap, body: Box2, radius: f32, s: f32) {
         }
     }
     if let Some(p) = rounded(body.x, body.y, body.w, body.h, radius * s) {
-        pm.fill_path(
-            &p,
-            &paint(PANEL),
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
+        // Frosted glass when the surface installed a backdrop (`glass`), solid otherwise.
+        if !glass::fill_glass(pm, &p, glass::TINT_DARK) {
+            pm.fill_path(
+                &p,
+                &paint(PANEL),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
         pm.stroke_path(
             &p,
             &paint(EDGE),

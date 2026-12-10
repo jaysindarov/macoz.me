@@ -18,6 +18,8 @@ pub mod controls;
 pub mod desktops;
 pub mod dialog;
 pub mod dpi;
+pub mod finder_host;
+pub mod folder_icons;
 pub mod handle;
 pub mod hotkey;
 pub mod icons;
@@ -48,6 +50,7 @@ pub mod trayhost;
 pub mod uia;
 pub mod uninstall;
 pub mod wide;
+pub mod window_anim;
 pub mod window_list;
 pub mod wm;
 

@@ -751,7 +751,20 @@ impl Dock {
                 continue;
             }
             if item.key == ItemKey::Launchpad {
-                if let Some(pixmap) = render::launchpad_icon(px) {
+                let pixmap = if macoz_winapi::icons::macoz_icons() {
+                    macoz_core::icon_art::render(macoz_core::icon_art::Art::Launchpad, px).and_then(
+                        |a| {
+                            render::icon_pixmap(&macoz_core::CachedIcon {
+                                width: a.width,
+                                height: a.height,
+                                rgba: a.data,
+                            })
+                        },
+                    )
+                } else {
+                    render::launchpad_icon(px)
+                };
+                if let Some(pixmap) = pixmap {
                     self.icons.insert(item.key.clone(), pixmap);
                 }
                 continue;

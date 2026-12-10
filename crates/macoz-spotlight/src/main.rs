@@ -91,6 +91,8 @@ pub enum Msg {
 struct Spotlight {
     window: LayeredWindow,
     monitor: Monitor,
+    /// The window is on screen (so a new backdrop picture must hide it first).
+    backdrop_shown: bool,
     scale: f32,
     fonts: Fonts,
     open: bool,
@@ -165,6 +167,7 @@ impl Spotlight {
             window,
             scale: monitor.scale(),
             monitor,
+            backdrop_shown: false,
             fonts: Fonts::load_system(),
             open: false,
             query: String::new(),
@@ -289,6 +292,32 @@ impl Spotlight {
         }
     }
 
+    /// Picture the screen behind Spotlight and Launchpad for their frosted glass. Taken while
+    /// the window is hidden (hiding it first when switching between the two).
+    pub fn take_backdrop(&mut self) {
+        if self.backdrop_shown {
+            self.window.set_visible(false);
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let r = self.monitor.rect;
+        let pic = macoz_winapi::capture::screen(
+            r,
+            (r.width() / 4).max(1) as u32,
+            (r.height() / 4).max(1) as u32,
+        );
+        macoz_ui::glass::set_backdrop(pic.and_then(|p| {
+            macoz_ui::glass::Backdrop::from_capture(
+                &p.rgba,
+                p.width,
+                p.height,
+                r.left,
+                r.top,
+                r.width(),
+            )
+        }));
+        self.backdrop_shown = true;
+    }
+
     fn show(&mut self) {
         info!("opening");
         self.mode = Mode::Search;
@@ -310,6 +339,7 @@ impl Spotlight {
         {
             self.load_apps();
         }
+        self.take_backdrop();
         self.window.unhide();
         self.render();
         self.window.activate();
@@ -326,6 +356,7 @@ impl Spotlight {
         }
         info!("closing");
         self.open = false;
+        self.backdrop_shown = false;
         self.pad = None;
         self.window.kill_timer(PAD_TIMER);
         self.window.kill_timer(FOCUS_TIMER);
@@ -460,6 +491,13 @@ impl Spotlight {
         let Some(mut pm) = Pixmap::new(w, h) else {
             return;
         };
+        // Centred horizontally, a fifth of the way down.
+        let r = self.monitor.rect;
+        let mw = (r.right - r.left) as f32;
+        let mh = (r.bottom - r.top) as f32;
+        let x = r.left + ((mw - w as f32) / 2.0) as i32;
+        let y = r.top + (mh * 0.2 - view::SHADOW * s) as i32;
+        macoz_ui::glass::set_surface_origin(x, y);
         let status = if self.sources.apps.is_empty() {
             "Reading your apps\u{2026}"
         } else {
@@ -483,12 +521,6 @@ impl Spotlight {
         for px in self.pixels.chunks_exact_mut(4) {
             px.swap(0, 2);
         }
-        // Centred horizontally, a fifth of the way down.
-        let r = self.monitor.rect;
-        let mw = (r.right - r.left) as f32;
-        let mh = (r.bottom - r.top) as f32;
-        let x = r.left + ((mw - w as f32) / 2.0) as i32;
-        let y = r.top + (mh * 0.2 - view::SHADOW * s) as i32;
         if let Err(err) = self.window.present(x, y, w as i32, h as i32, &self.pixels) {
             warn!(error = %err, "could not present Spotlight");
         }

@@ -60,7 +60,13 @@ pub struct App {
 
 impl App {
     fn new(onboarding: bool) -> Result<Self> {
-        let config = Config::load_or_create()?;
+        let mut config = Config::load_or_create()?;
+        // The machine holds the folder icon state (another administrator may have changed it).
+        let machine = macoz_winapi::folder_icons::is_on();
+        if config.general.folder_icons_everywhere != machine {
+            config.general.folder_icons_everywhere = machine;
+            let _ = config.save();
+        }
         let window = LayeredWindow::create_input(WINDOW_CLASS, "Macoz Settings")?;
         window.set_visible(false);
         let mon = monitor::primary()?;
@@ -173,6 +179,10 @@ impl App {
         let fld = model::field(index);
         let current = settings_model::get(&self.config, fld.path);
         match fld.kind {
+            Kind::Toggle if fld.path == FOLDER_ICONS => {
+                let on = matches!(current, Setting::Bool(true));
+                self.switch_folder_icons(!on);
+            }
             Kind::Toggle => {
                 let on = matches!(current, Setting::Bool(true));
                 self.change(fld.path, Setting::Bool(!on));
@@ -254,6 +264,33 @@ impl App {
         }
     }
 
+    /// Machine-wide folder icons: Windows' administrator prompt first, then the setting, then
+    /// an Explorer restart so they show. A declined prompt leaves everything as it was.
+    fn switch_folder_icons(&mut self, on: bool) {
+        use macoz_winapi::folder_icons::{self, Outcome};
+        match folder_icons::request(on) {
+            Ok(Outcome::Declined) => {
+                let text = self.t("folders.declined").to_string();
+                self.toast(text);
+                return;
+            }
+            Ok(Outcome::AlreadySo) => {}
+            Ok(Outcome::Changed) => {
+                dialog::info(self.t("app.title"), self.t("folders.restart"));
+                if let Err(err) = folder_icons::restart_explorer() {
+                    warn!(error = %err, "could not restart File Explorer");
+                    self.toast(format!("{err}"));
+                }
+            }
+            Err(err) => {
+                warn!(error = %format!("{err:#}"), "folder icons were not switched");
+                dialog::error(self.t("app.title"), &format!("{err:#}"));
+                return;
+            }
+        }
+        self.change(FOLDER_ICONS, Setting::Bool(on));
+    }
+
     /// Ask the watchdog program to switch Full Shell Mode: it shows its own warning before turning it on.
     fn toggle_full_shell(&mut self) {
         let Some(guard) = macoz_core::paths::sibling_exe("macoz-guard.exe") else {
@@ -288,6 +325,12 @@ impl App {
         }
         let ran = macoz_core::paths::sibling_exe("macoz-restore.exe")
             .and_then(|p| std::process::Command::new(p).status().ok());
+        // The restore tool may have put Windows' folder icon back.
+        let machine = macoz_winapi::folder_icons::is_on();
+        if self.config.general.folder_icons_everywhere != machine {
+            self.config.general.folder_icons_everywhere = machine;
+            let _ = self.config.save();
+        }
         self.refresh_palette();
         info!(?ran, "restore run from settings");
     }
@@ -432,9 +475,16 @@ impl App {
     }
 }
 
+/// The machine-wide folder icon setting, handled by [`App::switch_folder_icons`].
+const FOLDER_ICONS: &str = "general.folder_icons_everywhere";
+
 fn main() -> Result<()> {
     dpi::enable_per_monitor_awareness();
     let _log = logging::init("settings")?;
+    // The elevated half of the folder icon switch: do it and exit.
+    if let Some(code) = macoz_winapi::folder_icons::run_elevated_from_args() {
+        std::process::exit(code);
+    }
     let onboarding = std::env::args().any(|a| a == "--onboarding");
     // `--crash-test`: panic on purpose, to see the scrubbed report it leaves in the crashes folder.
     if std::env::args().any(|a| a == "--crash-test") {

@@ -83,7 +83,7 @@ pub fn to_bgra(pm: &Pixmap, out: &mut Vec<u8>) {
 
 /// An app icon from an executable path, ready to draw.
 pub fn icon_for(exe: &str) -> Option<Pixmap> {
-    let bmp = macoz_winapi::icons::for_path(exe, 96).ok()?;
+    let bmp = macoz_winapi::icons::styled_path(exe, 96).ok()?;
     to_pixmap(&Picture {
         rgba: bmp.rgba,
         width: bmp.width,

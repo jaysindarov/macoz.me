@@ -69,6 +69,11 @@ fn main() -> Result<()> {
     let config = Config::load_or_create()?;
     info!(config_file = %paths::config_file()?.display(), "config loaded");
 
+    // Windows' own Recycle Bin icon follows `general.macoz_icons` (recorded in the ledger).
+    if let Err(err) = macoz_winapi::look::sync_icons(&config) {
+        warn!(error = %err, "could not update the Recycle Bin icon");
+    }
+
     let mut ledger = RestoreLedger::load()?;
     info!(
         recorded_changes = ledger.changes.len(),

@@ -423,6 +423,68 @@ pub fn sys_command(id: WindowId, cmd: SysCommand) -> bool {
     }
 }
 
+/// Move `id` by (`dx`, `dy`) physical pixels without resizing, activating or restacking it.
+pub fn move_by(id: WindowId, dx: i32, dy: i32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SWP_NOSIZE;
+    let hwnd = hwnd_of(id);
+    // SAFETY: `r` is a local out-parameter; a stale HWND makes both calls fail harmlessly.
+    unsafe {
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut r) == 0 {
+            return false;
+        }
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            r.left + dx,
+            r.top + dy,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        ) != 0
+    }
+}
+
+/// [`sys_command`], but waiting (up to half a second) until the window has done it, so its new
+/// size can be read straight after.
+pub fn sys_command_now(id: WindowId, cmd: SysCommand) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_SYSCOMMAND,
+    };
+    const SC_MINIMIZE: usize = 0xF020;
+    const SC_MAXIMIZE: usize = 0xF030;
+    const SC_RESTORE: usize = 0xF120;
+    const SC_CLOSE: usize = 0xF060;
+    let code = match cmd {
+        SysCommand::Close => SC_CLOSE,
+        SysCommand::Minimize => SC_MINIMIZE,
+        SysCommand::Zoom if is_maximized(id) => SC_RESTORE,
+        SysCommand::Zoom => SC_MAXIMIZE,
+    };
+    let mut out = 0usize;
+    // SAFETY: a stale or hung HWND makes the call fail or time out harmlessly.
+    unsafe {
+        SendMessageTimeoutW(
+            hwnd_of(id),
+            WM_SYSCOMMAND,
+            code,
+            0,
+            SMTO_ABORTIFHUNG,
+            500,
+            &mut out,
+        ) != 0
+    }
+}
+
+/// The window's full rectangle, invisible resize borders included.
+pub fn outer_rect(id: WindowId) -> Option<Rect> {
+    // SAFETY: `r` is a local out-parameter.
+    unsafe {
+        let mut r: RECT = std::mem::zeroed();
+        (GetWindowRect(hwnd_of(id), &mut r) != 0).then(|| from_win(r))
+    }
+}
+
 /// Height of the title bar in physical pixels for this window's monitor.
 pub fn caption_height(id: WindowId) -> i32 {
     use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
@@ -445,7 +507,8 @@ thread_local! {
     static TRACKED: Cell<isize> = const { Cell::new(0) };
 }
 
-/// Posts `WM_APP + LOCATION_CHANGED` to the host whenever the tracked window moves or resizes.
+/// Posts `WM_APP + LOCATION_CHANGED` to the host whenever the tracked window moves, resizes or
+/// changes its title.
 /// Every window's move fires the underlying event; the callback drops all but one window with a
 /// single integer compare.
 pub struct LocationWatch {
@@ -454,13 +517,16 @@ pub struct LocationWatch {
 
 impl LocationWatch {
     pub fn start(host: &impl OwnedWindow) -> Result<Self> {
-        use windows_sys::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_LOCATIONCHANGE;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_NAMECHANGE,
+        };
         LOC_HOST.with(|h| h.set(host.raw_hwnd().0 as isize));
         // SAFETY: the callback reads thread-locals and posts a message; removed on drop.
         let hook = unsafe {
             SetWinEventHook(
                 EVENT_OBJECT_LOCATIONCHANGE,
-                EVENT_OBJECT_LOCATIONCHANGE,
+                // The next event: a title change, so the centred title follows (Explorer folders).
+                EVENT_OBJECT_NAMECHANGE,
                 std::ptr::null_mut(),
                 Some(on_location),
                 0,
@@ -604,4 +670,165 @@ unsafe extern "system" fn on_key(code: i32, wparam: usize, lparam: isize) -> isi
         }
     }
     CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
+}
+
+// ---- macOS window buttons ----------------------------------------------------------------------
+
+const WS_SYSMENU_BIT: isize = windows_sys::Win32::UI::WindowsAndMessaging::WS_SYSMENU as isize;
+
+/// Tell Windows a window's frame changed so it redraws its title bar (after a style change).
+fn frame_changed(hwnd: HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE};
+    // SAFETY: a stale HWND makes the call fail harmlessly.
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Switch off the minimize, maximize and close buttons Windows draws in a window's title bar
+/// (and its title-bar icon and system menu), by removing `WS_SYSMENU`. The minimize/maximize
+/// style bits stay, so double-click-to-zoom, Win+Up/Down and `WM_SYSCOMMAND` keep working.
+///
+/// Programs running as administrator refuse the change (UI Privilege Isolation) and keep their
+/// buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonsOff {
+    /// We switched them off; [`restore_native_buttons`] gives them back.
+    Changed,
+    /// The window never had them: nothing to give back.
+    AlreadyOff,
+    /// The window refused.
+    Refused,
+}
+
+pub fn hide_native_buttons(id: WindowId) -> ButtonsOff {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW;
+    let hwnd = hwnd_of(id);
+    // SAFETY: style reads and writes on a window handle; a stale handle fails harmlessly.
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        if style == 0 {
+            return ButtonsOff::Refused;
+        }
+        if style & WS_SYSMENU_BIT == 0 {
+            return ButtonsOff::AlreadyOff;
+        }
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style & !WS_SYSMENU_BIT);
+        let now = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        if now & WS_SYSMENU_BIT != 0 {
+            return ButtonsOff::Refused;
+        }
+        frame_changed(hwnd);
+        ButtonsOff::Changed
+    }
+}
+
+/// Give a window back the buttons [`hide_native_buttons`] took away.
+pub fn restore_native_buttons(id: WindowId) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SetWindowLongPtrW};
+    let hwnd = hwnd_of(id);
+    // SAFETY: as above.
+    unsafe {
+        if IsWindow(hwnd) == 0 {
+            return;
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        if style != 0 && style & WS_SYSMENU_BIT == 0 {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_SYSMENU_BIT);
+            frame_changed(hwnd);
+        }
+    }
+}
+
+/// What [`macoz_core::titlebar::classify`] needs to know about a window, in screen pixels:
+/// Windows' title-bar rectangle, where the client area starts, and Windows' caption-button area.
+/// All read from outside the program (`GetTitleBarInfo`, `ClientToScreen`, DWM), no messages sent.
+pub struct TitleFacts {
+    pub title_bar: Option<Rect>,
+    pub client_top: i32,
+    pub buttons: Option<Rect>,
+}
+
+pub fn title_facts(id: WindowId) -> Option<TitleFacts> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Dwm::DWMWA_CAPTION_BUTTON_BOUNDS;
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetTitleBarInfo, TITLEBARINFO};
+    let hwnd = hwnd_of(id);
+    // SAFETY: every out-parameter is a local of the size the call expects; `cbSize` is set.
+    unsafe {
+        let mut tbi: TITLEBARINFO = std::mem::zeroed();
+        tbi.cbSize = std::mem::size_of::<TITLEBARINFO>() as u32;
+        let title_bar = (GetTitleBarInfo(hwnd, &mut tbi) != 0)
+            .then(|| from_win(tbi.rcTitleBar))
+            .filter(|r| r.height() > 0);
+        let mut origin = POINT { x: 0, y: 0 };
+        if ClientToScreen(hwnd, &mut origin) == 0 {
+            return None;
+        }
+        // Caption-button bounds come window-relative (to the outer window rectangle).
+        let mut b: RECT = std::mem::zeroed();
+        let mut outer: RECT = std::mem::zeroed();
+        let buttons = (DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_BUTTON_BOUNDS as u32,
+            &mut b as *mut RECT as *mut _,
+            std::mem::size_of::<RECT>() as u32,
+        ) == 0
+            && GetWindowRect(hwnd, &mut outer) != 0
+            && b.right > b.left)
+            .then(|| {
+                Rect::new(
+                    outer.left + b.left,
+                    outer.top + b.top,
+                    outer.left + b.right,
+                    outer.top + b.bottom,
+                )
+            });
+        Some(TitleFacts {
+            title_bar,
+            client_top: origin.y,
+            buttons,
+        })
+    }
+}
+
+/// A window's title text (empty when it has none).
+pub fn title(id: WindowId) -> String {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowTextLengthW, GetWindowTextW};
+    let hwnd = hwnd_of(id);
+    // SAFETY: `buf` is sized from the reported length plus the terminator.
+    unsafe {
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return String::new();
+        }
+        let mut buf = vec![0u16; len as usize + 1];
+        let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+}
+
+/// The colour of one screen pixel as `(r, g, b)`, for painting over a program's own buttons in
+/// the colour of the title bar around them.
+pub fn screen_pixel(x: i32, y: i32) -> Option<(u8, u8, u8)> {
+    use windows_sys::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC, CLR_INVALID};
+    // SAFETY: the screen DC is released before returning.
+    unsafe {
+        let dc = GetDC(std::ptr::null_mut());
+        if dc.is_null() {
+            return None;
+        }
+        let c = GetPixel(dc, x, y);
+        ReleaseDC(std::ptr::null_mut(), dc);
+        (c != CLR_INVALID).then_some((c as u8, (c >> 8) as u8, (c >> 16) as u8))
+    }
 }

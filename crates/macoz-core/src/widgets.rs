@@ -43,11 +43,11 @@ impl WidgetKind {
     /// Sizes this widget can take (a month grid does not fit in a small square).
     pub fn sizes(self) -> &'static [Size] {
         match self {
-            WidgetKind::Calendar => &[Size::Medium, Size::Large],
+            WidgetKind::Calendar => &[Size::Small, Size::Medium, Size::Large],
             WidgetKind::Weather => &[Size::Small, Size::Medium, Size::Large],
             WidgetKind::Photos | WidgetKind::Battery => &[Size::Small, Size::Medium, Size::Large],
             WidgetKind::AnalogClock => &[Size::Small, Size::Medium],
-            WidgetKind::FlipClock => &[Size::Medium],
+            WidgetKind::FlipClock => &[Size::Small, Size::Medium],
             WidgetKind::NowPlaying => &[Size::Small, Size::Medium],
         }
     }
@@ -89,6 +89,9 @@ pub struct WidgetSettings {
     /// Folder of pictures for the Photos widget; empty means the Pictures folder.
     pub photos_folder: String,
     pub flip_24h: bool,
+    /// The place name the Weather widget shows (typed in; Macoz never looks it up). Empty shows
+    /// "My Location".
+    pub weather_place: String,
 }
 
 impl Default for WidgetSettings {
@@ -100,6 +103,7 @@ impl Default for WidgetSettings {
             celsius: true,
             photos_folder: String::new(),
             flip_24h: true,
+            weather_place: String::new(),
         }
     }
 }
@@ -218,7 +222,8 @@ impl WidgetLayout {
     }
 }
 
-pub const COLUMN_GAP: f32 = 8.0;
+/// Space between widgets, as on macOS: they float apart rather than tile.
+pub const COLUMN_GAP: f32 = 14.0;
 pub const ROW_HEIGHT: f32 = 150.0;
 
 /// A widget placed on the canvas: its index in the layout and its box, relative to the canvas's
@@ -432,17 +437,20 @@ mod tests {
     }
 
     #[test]
-    fn the_calendar_cannot_be_small() {
+    fn a_size_a_widget_cannot_take_is_corrected_and_duplicates_dropped() {
         let l = WidgetLayout {
             widgets: vec![
+                spec(WidgetKind::AnalogClock, Size::Large),
+                spec(WidgetKind::AnalogClock, Size::Small),
+                // The calendar can be small, as on macOS.
                 spec(WidgetKind::Calendar, Size::Small),
-                spec(WidgetKind::Calendar, Size::Large),
             ],
             ..WidgetLayout::default()
         }
         .normalised();
-        assert_eq!(l.widgets.len(), 1);
-        assert_eq!(l.widgets[0].size, Size::Medium);
+        assert_eq!(l.widgets.len(), 2);
+        assert!(WidgetKind::AnalogClock.sizes().contains(&l.widgets[0].size));
+        assert_eq!(l.widgets[1].size, Size::Small);
     }
 
     #[test]

@@ -169,7 +169,10 @@ fn known_folder_target(app_id: &str) -> Option<String> {
     }
 }
 
-fn display_name_raw(item: &IShellItem, kind: windows::Win32::UI::Shell::SIGDN) -> Option<String> {
+pub(crate) fn display_name_raw(
+    item: &IShellItem,
+    kind: windows::Win32::UI::Shell::SIGDN,
+) -> Option<String> {
     // SAFETY: the shell allocates the string; we free it with `CoTaskMemFree`, as the
     // contract requires, on every path.
     unsafe {
@@ -186,11 +189,40 @@ fn display_name_raw(item: &IShellItem, kind: windows::Win32::UI::Shell::SIGDN) -
 /// launch runs on a short-lived thread with its own COM apartment instead; failures are
 /// logged there.
 pub fn launch_detached(aumid: &str) {
+    // File Explorer opens as Macoz's Finder window, at the home folder.
+    if aumid.eq_ignore_ascii_case("Microsoft.Windows.Explorer") {
+        let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".into());
+        if open_in_finder(&home) {
+            return;
+        }
+    }
     shell_open_detached(format!("{APPS_FOLDER}\\{aumid}"));
+}
+
+/// Whether folders open in Macoz's Finder window (`general.finder`, read once per process).
+pub fn finder_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        macoz_core::Config::read_existing()
+            .map(|c| c.general.finder)
+            .unwrap_or(true)
+    })
+}
+
+/// Open `folder` in Macoz's Finder window. False when it is off or missing (then the caller
+/// falls back to File Explorer).
+pub fn open_in_finder(folder: &str) -> bool {
+    finder_enabled() && macoz_core::paths::spawn_sibling("macoz-finder.exe", &[folder])
 }
 
 /// Open any shell target (`shell:` folder, file, AppsFolder item) on a short-lived thread.
 pub fn shell_open_detached(target: String) {
+    let folder = target.eq_ignore_ascii_case("shell:RecycleBinFolder")
+        || target.eq_ignore_ascii_case("shell:MyComputerFolder")
+        || (!target.starts_with("shell:") && std::path::Path::new(&target).is_dir());
+    if folder && open_in_finder(&target) {
+        return;
+    }
     let spawned = std::thread::Builder::new()
         .name("macoz-launch".into())
         .spawn(move || {
